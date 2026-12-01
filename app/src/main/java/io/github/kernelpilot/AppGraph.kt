@@ -12,6 +12,7 @@ import io.github.kernelpilot.data.BootConfig
 import io.github.kernelpilot.data.CustomTunables
 import io.github.kernelpilot.data.GovernorProfiles
 import io.github.kernelpilot.data.JsonStore
+import io.github.kernelpilot.data.KernelSourceConfig
 import io.github.kernelpilot.data.ProfilesConfig
 import io.github.kernelpilot.data.PropConfig
 import io.github.kernelpilot.data.PersistentNodeGuard
@@ -33,6 +34,8 @@ import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.ValueKind
 import io.github.kernelpilot.monitor.Monitor
+import io.github.kernelpilot.flash.Flasher
+import io.github.kernelpilot.flash.FlashOps
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
@@ -77,6 +80,8 @@ class AppGraph(context: Context) {
         val moduleNames = File("/sys/module").list()?.sorted()?.joinToString(",").orEmpty()
         "$kernelIdentity\u0000$bootCount\u0000$moduleNames"
     }
+    val flasher = Flasher(app, priv)
+    val flashOps = FlashOps(app, scope) { flasher.logsDir }
 
     private fun file(name: String) = File(app.filesDir, name)
     val boot = JsonStore(file("boot.json"), BootConfig.serializer(), BootConfig())
@@ -85,11 +90,12 @@ class AppGraph(context: Context) {
     val governorProfiles = JsonStore(file("governor_profiles.json"), GovernorProfiles.serializer(), GovernorProfiles())
     val profiles = JsonStore(file("profiles.json"), ProfilesConfig.serializer(), ProfilesConfig())
     val tiles = JsonStore(file("tiles.json"), QuickTiles.serializer(), QuickTiles())
+    val kernelSource = JsonStore(file("kernel_source.json"), KernelSourceConfig.serializer(), KernelSourceConfig())
 
     /** All JSON documents included in settings backup, by file name. */
     val backupStores: Map<String, JsonStore<*>> = mapOf(
         "boot" to boot, "custom" to custom, "props" to props, "governor_profiles" to governorProfiles,
-        "profiles" to profiles, "tiles" to tiles, 
+        "profiles" to profiles, "tiles" to tiles, "kernel_source" to kernelSource,
     )
 
     private val topoMutex = Mutex()

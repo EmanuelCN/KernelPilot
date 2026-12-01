@@ -10,6 +10,8 @@ import kotlinx.serialization.Serializable
 
 // Top-level destinations (navigation rail)
 @Serializable data object Dashboard : Route
+@Serializable data object Flasher : Route
+@Serializable data object Backups : Route
 @Serializable data object KernelModules : Route
 @Serializable data object CpuGpu : Route
 @Serializable data object KernelSettings : Route
@@ -34,6 +36,9 @@ import kotlinx.serialization.Serializable
 @Serializable data class SchedulerTunables(val group: String) : Route
 @Serializable data object BusControl : Route
 @Serializable data class IoTunables(val device: String) : Route
+@Serializable data object ManualFlasher : Route
+@Serializable data object KernelConfigDocs : Route
+@Serializable data object SchemaGenerator : Route
 @Serializable data class ScriptEditor(val name: String?) : Route
 @Serializable data class ProfileEditor(val name: String?) : Route
 @Serializable data class PathBrowser(val start: String) : Route
@@ -52,5 +57,5 @@ object KernelPage {
 /** Ids used by the "start-up page" setting. */
 val startPages = linkedMapOf<String, Route>(
     "dashboard" to Dashboard, "live_monitor" to LiveMonitor, "cpu_gpu" to KernelSection(KernelPage.CPU), "kernel" to KernelSettings,
-    "profiles" to Profiles, "scripts" to ScriptsRoute, "props" to PropsRoute,
+    "flasher" to Flasher, "backups" to Backups, "profiles" to Profiles, "scripts" to ScriptsRoute, "props" to PropsRoute,
 )

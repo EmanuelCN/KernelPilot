@@ -9,9 +9,13 @@ CPU, GPU, memory, storage, thermal and power readings.
 - Manage kernel modules where supported by the running kernel.
 - Apply per-app profiles through the optional Accessibility service.
 - Run saved shell scripts directly or from Quick Settings tiles.
+- Back up, restore and flash supported boot partitions and images,
+  including dedicated recovery where present. The flasher supports
+  compatible AnyKernel3 packages.
 
 Basic readings are available without root. A compatible `su` provider
-enables protected telemetry and kernel tuning.
+enables protected telemetry and kernel tuning. Partition operations
+require root.
 
 Kernel interfaces vary with the installed kernel and vendor. Adapters
 cover Qualcomm, MediaTek, Samsung Exynos, Google Tensor and compatible

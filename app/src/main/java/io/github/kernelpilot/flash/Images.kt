@@ -1,0 +1,152 @@
+package io.github.kernelpilot.flash
+
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipFile
+
+/**
+ * Header parsing for partition images (AOSP system/tools/mkbootimg bootimg.h):
+ * - boot/init_boot/recovery: magic "ANDROID!", kernel_size @8, header_version @40 (v0..v4 keep it there).
+ *   v3/v4 ramdisk_size @12; v0..v2 ramdisk_size @16. init_boot is a v4 header with no kernel.
+ * - vendor_boot / vendor_kernel_boot: magic "VNDRBOOT", header_version @8.
+ * - dtbo: dt_table_header magic 0xd7b7ab1e (big-endian) @0.
+ * - vbmeta "AVB0" is recognised only to refuse it.
+ */
+enum class ImageKind(val partitions: List<String>) {
+    BOOT(listOf("boot")),
+    INIT_BOOT(listOf("init_boot")),
+    RECOVERY_RAMDISK(emptyList()),
+    VENDOR_BOOT(listOf("vendor_boot", "vendor_kernel_boot")),
+    DTBO(listOf("dtbo")),
+    VBMETA(emptyList()),
+    UNKNOWN(emptyList()),
+}
+
+data class ImageInfo(
+    val kind: ImageKind,
+    val headerVersion: Int?,
+    val kernelSize: Long,
+    val ramdiskSize: Long,
+    val kernelFormat: String?,
+    val hasAvbFooter: Boolean,
+    val size: Long,
+    val supportsRecovery: Boolean = false,
+)
+
+object Images {
+    private val recoveryName = Regex("""recovery(?:[_. (\-].*)?""", RegexOption.IGNORE_CASE)
+
+    internal fun isRecoveryName(name: String): Boolean =
+        recoveryName.matches(name.substringBeforeLast('.'))
+
+    internal fun manualPartitions(info: ImageInfo, name: String): List<String> = when {
+        isRecoveryName(name) -> if (info.supportsRecovery) listOf("recovery") else emptyList()
+        info.kind.partitions.any { it.equals(name.substringBeforeLast('.'), ignoreCase = true) } -> info.kind.partitions
+        info.supportsRecovery -> info.kind.partitions + "recovery"
+        else -> info.kind.partitions
+    }
+
+    fun parse(header: ByteArray, totalSize: Long, tail: ByteArray? = null): ImageInfo {
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        fun u32(off: Int) = if (header.size >= off + 4) bb.getInt(off).toLong() and 0xffffffffL else 0L
+        val magic8 = header.copyOfRange(0, minOf(8, header.size)).decodeToString()
+        val avb = tail != null && tail.size >= 64 && tail.copyOfRange(tail.size - 64, tail.size - 60).decodeToString() == "AVBf"
+        return when {
+            magic8 == "ANDROID!" -> {
+                val ver = u32(40).toInt()
+                val kernel = u32(8)
+                val ramdisk = if (ver >= 3) u32(12) else u32(16)
+                val declaredPageSize = if (ver >= 3) 4096L else u32(36)
+                val pageSize = declaredPageSize.takeIf { it in 2048..65536 }?.toInt() ?: 2048
+                val kFmt = if (kernel > 0 && header.size >= pageSize + 64) kernelFormat(header.copyOfRange(pageSize, pageSize + 64)) else null
+                // A dedicated recovery image can contain just a ramdisk on A/B devices.
+                val ramdiskOffset = pageSize + ((kernel + pageSize - 1) / pageSize) * pageSize
+                val supportsRecovery = ver in 0..4 && header.size >= 44 && ramdisk > 0 &&
+                    declaredPageSize == pageSize.toLong() && pageSize.countOneBits() == 1 &&
+                    ramdiskOffset + ramdisk <= totalSize
+                val kind = when {
+                    ver >= 4 && kernel == 0L && ramdisk > 0 -> ImageKind.INIT_BOOT
+                    kernel > 0 -> ImageKind.BOOT
+                    supportsRecovery -> ImageKind.RECOVERY_RAMDISK
+                    else -> ImageKind.UNKNOWN
+                }
+                ImageInfo(kind, ver, kernel, ramdisk, kFmt, avb, totalSize, supportsRecovery)
+            }
+            magic8 == "VNDRBOOT" -> ImageInfo(ImageKind.VENDOR_BOOT, u32(8).toInt(), 0, 0, null, avb, totalSize)
+            header.size >= 4 && ByteBuffer.wrap(header, 0, 4).order(ByteOrder.BIG_ENDIAN).int == 0xd7b7ab1e.toInt() ->
+                ImageInfo(ImageKind.DTBO, null, 0, 0, null, avb, totalSize)
+            magic8.startsWith("AVB0") -> ImageInfo(ImageKind.VBMETA, null, 0, 0, null, false, totalSize)
+            else -> ImageInfo(ImageKind.UNKNOWN, null, 0, 0, null, avb, totalSize)
+        }
+    }
+
+    fun kernelFormat(b: ByteArray): String = when {
+        b.size >= 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte() -> "gzip"
+        b.size >= 4 && b[0] == 0x02.toByte() && b[1] == 0x21.toByte() && b[2] == 0x4c.toByte() && b[3] == 0x18.toByte() -> "lz4 (legacy)"
+        b.size >= 4 && b[0] == 0x04.toByte() && b[1] == 0x22.toByte() && b[2] == 0x4d.toByte() && b[3] == 0x18.toByte() -> "lz4"
+        b.size >= 0x3c && b.copyOfRange(0x38, 0x3c).decodeToString() == "ARMd" -> "raw (arm64 Image)"
+        else -> "unknown"
+    }
+
+    fun parseFile(f: File): ImageInfo = RandomAccessFile(f, "r").use { r ->
+        val head = ByteArray(minOf(16384L, r.length()).toInt()); r.readFully(head)
+        val tail = ByteArray(minOf(64L, r.length()).toInt()); r.seek(r.length() - tail.size); r.readFully(tail)
+        parse(head, r.length(), tail)
+    }
+}
+
+/** AnyKernel3 package inspection. The zip is executable content; nothing runs until the user confirms. */
+data class Ak3Info(
+    val kernelString: String?,
+    val deviceCheck: Boolean,
+    val devices: List<String>,
+    val supportedVersions: String?,
+)
+
+sealed interface Ak3Check {
+    data class Valid(val info: Ak3Info) : Ak3Check
+    data class Invalid(val reason: String) : Ak3Check
+}
+
+object AnyKernel {
+    const val MAX_ENTRIES = 20_000
+    const val MAX_UNCOMPRESSED = 1L shl 30 // 1 GiB guards against zip bombs
+
+    fun inspect(zip: File): Ak3Check = runCatching {
+        ZipFile(zip).use { z ->
+            var total = 0L; var count = 0
+            val names = HashSet<String>()
+            for (e in z.entries()) {
+                count++
+                if (count > MAX_ENTRIES) return Ak3Check.Invalid("Too many entries")
+                val n = e.name
+                if (n.startsWith("/") || n.split('/', '\\').any { it == ".." } || n.contains('\u0000'))
+                    return Ak3Check.Invalid("Unsafe entry path: $n")
+                if (e.size > 0) total += e.size
+                if (total > MAX_UNCOMPRESSED) return Ak3Check.Invalid("Package expands beyond 1 GiB")
+                names += n
+            }
+            if ("anykernel.sh" !in names) return Ak3Check.Invalid("Not an AnyKernel package (anykernel.sh missing)")
+            if ("META-INF/com/google/android/update-binary" !in names) return Ak3Check.Invalid("update-binary missing")
+            if ("tools/ak3-core.sh" !in names) return Ak3Check.Invalid("Only AnyKernel3 packages are supported (tools/ak3-core.sh missing)")
+            if ("tools/busybox" !in names) return Ak3Check.Invalid("tools/busybox missing")
+            val script = z.getInputStream(z.getEntry("anykernel.sh")).use { it.readBytes().decodeToString() }
+            Ak3Check.Valid(parseProps(script))
+        }
+    }.getOrElse { Ak3Check.Invalid("Unreadable zip: ${it.message}") }
+
+    /** Reads the `properties()` block values (kernel.string=, do.devicecheck=, device.nameN=, ...). */
+    fun parseProps(script: String): Ak3Info {
+        val props = HashMap<String, String>()
+        Regex("^\\s*([a-zA-Z0-9_.]+)=(.*)$", RegexOption.MULTILINE).findAll(script).forEach { m ->
+            props.putIfAbsent(m.groupValues[1], m.groupValues[2].trim().trim(';').trim().trim('\'', '"'))
+        }
+        val devices = props.filterKeys { it.startsWith("device.name") }.toSortedMap().values.filter { it.isNotBlank() }
+        return Ak3Info(props["kernel.string"], props["do.devicecheck"] == "1", devices, props["supported.versions"]?.takeIf { it.isNotBlank() })
+    }
+
+    fun deviceMatches(info: Ak3Info, deviceNames: Collection<String>): Boolean =
+        !info.deviceCheck || info.devices.any { d -> deviceNames.any { it.equals(d, ignoreCase = true) } }
+}

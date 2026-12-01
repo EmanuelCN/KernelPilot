@@ -404,7 +404,7 @@ fun SettingsScreen() {
     val bootCount by graph.boot.state.collectAsStateWithLifecycle()
     val themeNames = mapOf("system" to stringResource(R.string.theme_system), "light" to stringResource(R.string.theme_light), "dark" to stringResource(R.string.theme_dark))
     val pageNames = mapOf("dashboard" to R.string.nav_dashboard, "live_monitor" to R.string.live_monitor, "cpu_gpu" to R.string.cpu_settings, "kernel" to R.string.nav_kernel,
-        "profiles" to R.string.nav_profiles, "scripts" to R.string.nav_scripts, "props" to R.string.nav_props)
+        "flasher" to R.string.nav_flasher, "backups" to R.string.nav_backups, "profiles" to R.string.nav_profiles, "scripts" to R.string.nav_scripts, "props" to R.string.nav_props)
         .mapValues { res.getString(it.value) }
     val tabNames = MonitorPage.entries.associate { it.preferenceId to res.getString(it.label) }
     val startTab = MonitorPage.fromPreference(tab).preferenceId
@@ -493,6 +493,8 @@ fun AboutScreen() {
         "libsu" to "Apache License 2.0 — topjohnwu",
         "AndroidX, Jetpack Compose, Material 3" to "Apache License 2.0 — The Android Open Source Project",
         "kotlinx.coroutines, kotlinx.serialization" to "Apache License 2.0 — JetBrains",
+        "KernelFlasher" to "MIT — capntrips. Reference for partition discovery, backups and the AnyKernel3 invocation.",
+        "AnyKernel3" to "osm0sis. Packages run their own update-binary and busybox; nothing is bundled.",
     )
     ScreenScaffold { pad ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {

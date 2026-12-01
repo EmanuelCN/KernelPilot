@@ -133,6 +133,8 @@ private val destinationGroups = listOf(
     R.string.nav_group_kernel_tools to listOf(
         Destination(KernelModules, R.string.nav_kernel_modules, Icons.Rounded.Extension),
         Destination(Profiles, R.string.nav_profiles, Icons.AutoMirrored.Rounded.Label),
+        Destination(Flasher, R.string.nav_flasher, Icons.Rounded.Bolt),
+        Destination(Backups, R.string.nav_backups, Icons.Rounded.Backup),
     ),
     R.string.nav_group_utilities to listOf(
         Destination(ScriptsRoute, R.string.nav_scripts, Icons.Rounded.Terminal),
