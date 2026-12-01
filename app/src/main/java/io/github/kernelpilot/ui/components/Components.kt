@@ -200,6 +200,7 @@ fun Segment(
     horizontalPadding: Dp = Space.gutter,
     supportingContent: (@Composable () -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    headlineColor: Color = Color.Unspecified,
 ) {
     val shapes = ListItemDefaults.segmentedShapes(index, count)
     val sup: (@Composable () -> Unit)? = supportingContent ?: supporting?.let {
@@ -211,10 +212,10 @@ fun Segment(
     if (onClick != null) {
         SegmentedListItem(onClick = onClick, shapes = shapes, modifier = m, enabled = enabled, leadingContent = leading, trailingContent = trailing,
             overlineContent = over, supportingContent = sup, onLongClick = onLongClick, colors = colors,
-            verticalAlignment = verticalAlignment) { Text(headline) }
+            verticalAlignment = verticalAlignment) { Text(headline, color = headlineColor) }
     } else {
         SegmentedListItem(shapes = shapes, modifier = m, enabled = enabled, leadingContent = leading, trailingContent = trailing,
-            overlineContent = over, supportingContent = sup, colors = colors, verticalAlignment = verticalAlignment) { Text(headline) }
+            overlineContent = over, supportingContent = sup, colors = colors, verticalAlignment = verticalAlignment) { Text(headline, color = headlineColor) }
     }
 }
 

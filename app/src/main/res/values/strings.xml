@@ -256,7 +256,9 @@
     <string name="profile_apply_result">%1$s: %2$d applied, %3$d not applied</string>
     <string name="delete_confirm">Delete %1$s?</string>
     <string name="core_control">Core control</string>
-    <string name="hotplug_note">Taking cores offline saves little power on modern chips and vendor services may bring them back. CPUs without a control (often CPU 0) cannot be offlined.</string>
+    <string name="core_online_count">%1$d of %2$d online</string>
+    <string name="core_control_locked">Core control unavailable</string>
+    <string name="hotplug_note">Taking cores offline saves little power. Vendor services may bring them back.</string>
     <string name="no_hotplug">This kernel exposes no CPU hotplug controls.</string>
     <string name="cgroups_title">Cpusets, Stune &amp; Uclamp</string>
     <string name="no_cgroups">No cpuset, schedtune or uclamp groups were found.</string>

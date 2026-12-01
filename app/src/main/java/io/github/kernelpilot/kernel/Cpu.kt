@@ -167,6 +167,26 @@ object Cpu {
 
     private val governorName = Regex("[A-Za-z0-9_-]+")
 
+    /** The online mask also describes CPUs without an individual hotplug control. */
+    suspend fun onlineStates(io: KernelIo, cpus: List<Int>): Map<Int, Boolean> {
+        if (cpus.isEmpty()) return emptyMap()
+        val online = Parse.cpuList(io.read("$BASE/online")).toHashSet()
+        if (online.isNotEmpty()) return cpus.associateWith { it in online }
+
+        val values = io.readMany(cpus.map(::onlinePath) + "/proc/stat")
+        val procCpus = Parse.procStat(values["/proc/stat"]).keys - "cpu"
+        return buildMap {
+            for (cpu in cpus) {
+                val state = when (values[onlinePath(cpu)]) {
+                    "0" -> false
+                    "1" -> true
+                    else -> if (procCpus.isNotEmpty()) "cpu$cpu" in procCpus else null
+                }
+                if (state != null) put(cpu, state)
+            }
+        }
+    }
+
     /** CPU hotplug nodes. CPUs without an `online` node (often cpu0) cannot be offlined. */
     suspend fun hotplugSpecs(io: KernelIo, topo: CpuTopology): List<TunableSpec> {
         val present = io.readMany(topo.possible.map { "$BASE/cpu$it/online" })
