@@ -78,6 +78,7 @@ import io.github.kernelpilot.data.SavedProp
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Props
+import io.github.kernelpilot.scripts.Scripts
 import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.AppDialog
@@ -94,6 +95,7 @@ import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.LocalNavigate
+import io.github.kernelpilot.ui.nav.ScriptEditor
 import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
@@ -106,6 +108,186 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+
+// ---------------------------------------------------------------- Scripts
+
+@Composable
+fun ScriptsScreen() {
+    val ctx = LocalContext.current
+    val res = androidx.compose.ui.platform.LocalResources.current
+    val navigate = LocalNavigate.current
+    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
+    val scripts = remember { Scripts(ctx) }
+    var version by remember { mutableIntStateOf(0) }
+    val files = remember(version) { scripts.list() }
+    val legacy = remember(version) { scripts.legacy() }
+    var reviewing by remember { mutableStateOf<Pair<File, String>?>(null) }
+    val tiles by graph.tiles.state.collectAsStateWithLifecycle()
+    var tilePick by remember { mutableStateOf<Int?>(null) }
+    var output by remember { mutableStateOf<Pair<String, ShellResult>?>(null) }
+    var running by remember { mutableStateOf<String?>(null) }
+    var actions by remember { mutableStateOf<File?>(null) }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "script"
+                    scripts.import(name, ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+                }
+            }
+            version++
+            snackbar.showSnackbar(r.fold({ res.getString(R.string.script_imported, it.name) }, { res.getString(R.string.import_failed, it.message) }))
+        }
+    }
+    var showTiles by rememberSaveable { mutableStateOf(false) }
+    ScreenScaffold { pad ->
+        LazyColumn(Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.s, bottom = pad.calculateBottomPadding() + Space.s),
+            verticalArrangement = if (files.isEmpty() && legacy.isEmpty()) CenterEmptyListItem else Arrangement.Top) {
+            item("actions") {
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.s),
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                ) {
+                    Button(onClick = { navigate(ScriptEditor(null)) }) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                        Text(stringResource(R.string.new_script), Modifier.padding(start = Space.s))
+                    }
+                    FilledTonalButton(onClick = { importer.launch(arrayOf("*/*")) }) {
+                        Icon(Icons.Rounded.UploadFile, null, Modifier.size(18.dp))
+                        Text(stringResource(R.string.import_script), Modifier.padding(start = Space.s))
+                    }
+                }
+            }
+            item("shortcuts") {
+                Segment(0, 1, stringResource(R.string.quick_tiles), leading = { Icon(Icons.Rounded.Settings, null) },
+                    onClick = { showTiles = !showTiles }, trailing = {
+                        Icon(if (showTiles) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                    })
+            }
+            if (showTiles) {
+                item("shortcut-help") {
+                    Text(stringResource(R.string.quick_tiles_info), Modifier.padding(horizontal = Space.gutter, vertical = Space.s),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(3, key = { "shortcut-$it" }) { index ->
+                    Segment(index, 3, stringResource(R.string.tile_n, index + 1),
+                        supporting = tiles.scripts.getOrNull(index)?.removeSuffix(".sh") ?: stringResource(R.string.not_set),
+                        onClick = { tilePick = index })
+                }
+            }
+            if (files.isEmpty()) item("empty") { EmptyState(Icons.Rounded.Description, stringResource(R.string.no_scripts)) }
+            else section(R.string.scripts)
+            itemsIndexed(files, key = { _, f -> f.name }) { i, f ->
+                Segment(i, files.size, f.name, supporting = if (running == f.name) stringResource(R.string.running) else null,
+                    leading = { Icon(Icons.Rounded.Code, null, tint = MaterialTheme.colorScheme.primary) },
+                    onClick = { actions = f }, trailing = {
+                        if (running == f.name) CircularProgressIndicator(Modifier.padding(Space.m).size(20.dp), strokeWidth = 2.dp)
+                        else FilledTonalIconButton(enabled = running == null, onClick = {
+                            running = f.name
+                            scope.launch {
+                                try { output = f.name to scripts.run(f) } finally { running = null }
+                            }
+                        }) { Icon(Icons.Rounded.PlayArrow, stringResource(R.string.run)) }
+                    })
+            }
+            if (legacy.isNotEmpty()) {
+                section(R.string.legacy_scripts)
+                item { Notice(Icons.Rounded.Warning, stringResource(R.string.legacy_scripts_note)) }
+                itemsIndexed(legacy, key = { _, f -> "legacy_" + f.name }) { i, f ->
+                    Segment(i, legacy.size, f.name, supporting = stringResource(R.string.review_import), onClick = {
+                        scope.launch { reviewing = f to withContext(Dispatchers.IO) { runCatching { f.readText().take(200_000) }.getOrDefault("") } }
+                    })
+                }
+            }
+        }
+    }
+    // The user reads exactly what will be imported; that text, not the file again, is saved.
+    reviewing?.let { (f, text) ->
+        AppDialog(onDismissRequest = { reviewing = null }, icon = { Icon(Icons.Rounded.Warning, null) }, title = { Text(f.name) },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.script_root_warning), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = Space.s))
+                    SelectionContainer { Text(text.ifBlank { stringResource(R.string.no_output) }, style = AppTheme.ext.monoSmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    reviewing = null
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { runCatching { scripts.importReviewed(f, text) } }
+                        version++
+                        snackbar.showSnackbar(r.fold({ res.getString(R.string.script_imported, it.name) }, { res.getString(R.string.import_failed, it.message) }))
+                    }
+                }) { Text(stringResource(R.string.import_script)) }
+            },
+            dismissButton = { TextButton(onClick = { reviewing = null; f.delete(); version++ }) { Text(stringResource(R.string.delete)) } })
+    }
+    tilePick?.let { slot ->
+        val none = stringResource(R.string.not_set)
+        ChoiceSheet(stringResource(R.string.tile_n, slot + 1), listOf(none) + files.map { it.name }, tiles.scripts.getOrNull(slot) ?: none, { it }, { pick ->
+            scope.launch { graph.tiles.update { t -> t.copy(scripts = t.scripts.toMutableList().also { l -> while (l.size < 3) l += null; l[slot] = if (pick == none) null else pick }) } }
+            tilePick = null
+        }, { tilePick = null })
+    }
+    actions?.let { f ->
+        AppSheet({ actions = null }) { close ->
+            Column(Modifier.padding(bottom = Space.xl)) {
+                Text(f.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = Space.xl, vertical = Space.s))
+                Segment(0, 2, stringResource(R.string.edit), leading = { Icon(Icons.Rounded.Edit, null) }, onClick = { close { navigate(ScriptEditor(f.name)) } })
+                Segment(1, 2, stringResource(R.string.delete), leading = { Icon(Icons.Rounded.Delete, null) }, onClick = {
+                    close {}; f.delete(); version++
+                    scope.launch { graph.tiles.update { t -> t.copy(scripts = t.scripts.map { if (it == f.name) null else it }) } }
+                })
+            }
+        }
+    }
+    output?.let { (name, r) ->
+        AppDialog(onDismissRequest = { output = null }, title = { Text(name) },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.exit_code, r.code), style = MaterialTheme.typography.labelLarge)
+                    SelectionContainer { Text((r.out + r.err).joinToString("\n").ifBlank { stringResource(R.string.no_output) }, style = AppTheme.ext.monoSmall) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { output = null }) { Text(stringResource(R.string.done)) } })
+    }
+}
+
+@Composable
+fun ScriptEditorScreen(name: String?) {
+    val ctx = LocalContext.current
+    val res = androidx.compose.ui.platform.LocalResources.current
+    val nav = LocalNav.current
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    val scripts = remember { Scripts(ctx) }
+    var title by rememberSaveable { mutableStateOf(name?.removeSuffix(".sh") ?: "") }
+    var body by rememberSaveable { mutableStateOf(name?.let { runCatching { File(scripts.dir, it).readText() }.getOrNull() } ?: "#!/system/bin/sh\n") }
+    SubmenuScaffold(floatingActionButton = {
+        ExtendedFloatingActionButton(onClick = {
+            scope.launch {
+                val r = runCatching { withContext(Dispatchers.IO) { scripts.save(title.trim(), body) } }
+                r.onSuccess { if (name != null && it.name != name) File(scripts.dir, name).delete(); nav.back() }
+                    .onFailure { snackbar.showSnackbar(it.message ?: "") }
+            }
+        }, icon = { Icon(Icons.Rounded.Save, null) }, text = { Text(stringResource(R.string.save)) })
+    }) { pad ->
+        Column(Modifier.fillMaxSize().padding(
+            start = Space.gutter, end = Space.gutter, top = pad.calculateTopPadding() + Space.s,
+            bottom = pad.calculateBottomPadding() + Space.gutter,
+        )) {
+            SubmenuHeading(name ?: stringResource(R.string.new_script), horizontalPadding = 0.dp)
+            OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.name)) }, singleLine = true,
+                isError = title.isNotEmpty() && !scripts.validName(title))
+            OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth().weight(1f).padding(top = Space.s), textStyle = AppTheme.ext.mono,
+                label = { Text(stringResource(R.string.script)) })
+            Text(stringResource(R.string.script_root_warning), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = Space.s))
+        }
+    }
+}
 
 // ---------------------------------------------------------------- Build.prop editor
 
@@ -222,7 +404,7 @@ fun SettingsScreen() {
     val bootCount by graph.boot.state.collectAsStateWithLifecycle()
     val themeNames = mapOf("system" to stringResource(R.string.theme_system), "light" to stringResource(R.string.theme_light), "dark" to stringResource(R.string.theme_dark))
     val pageNames = mapOf("dashboard" to R.string.nav_dashboard, "live_monitor" to R.string.live_monitor, "cpu_gpu" to R.string.cpu_settings, "kernel" to R.string.nav_kernel,
-        "profiles" to R.string.nav_profiles, "props" to R.string.nav_props)
+        "profiles" to R.string.nav_profiles, "scripts" to R.string.nav_scripts, "props" to R.string.nav_props)
         .mapValues { res.getString(it.value) }
     val tabNames = MonitorPage.entries.associate { it.preferenceId to res.getString(it.label) }
     val startTab = MonitorPage.fromPreference(tab).preferenceId

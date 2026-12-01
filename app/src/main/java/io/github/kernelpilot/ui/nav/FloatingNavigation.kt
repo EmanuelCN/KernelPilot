@@ -135,6 +135,7 @@ private val destinationGroups = listOf(
         Destination(Profiles, R.string.nav_profiles, Icons.AutoMirrored.Rounded.Label),
     ),
     R.string.nav_group_utilities to listOf(
+        Destination(ScriptsRoute, R.string.nav_scripts, Icons.Rounded.Terminal),
         Destination(PropsRoute, R.string.nav_props, Icons.Rounded.EditNote),
         Destination(SettingsRoute, R.string.nav_settings, Icons.Rounded.Settings),
         Destination(About, R.string.nav_about, Icons.Rounded.Info),

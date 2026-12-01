@@ -14,6 +14,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object CpuGpu : Route
 @Serializable data object KernelSettings : Route
 @Serializable data object Profiles : Route
+@Serializable data object ScriptsRoute : Route
 @Serializable data object PropsRoute : Route
 @Serializable data object SettingsRoute : Route
 @Serializable data object About : Route
@@ -33,6 +34,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class SchedulerTunables(val group: String) : Route
 @Serializable data object BusControl : Route
 @Serializable data class IoTunables(val device: String) : Route
+@Serializable data class ScriptEditor(val name: String?) : Route
 @Serializable data class ProfileEditor(val name: String?) : Route
 @Serializable data class PathBrowser(val start: String) : Route
 
@@ -50,5 +52,5 @@ object KernelPage {
 /** Ids used by the "start-up page" setting. */
 val startPages = linkedMapOf<String, Route>(
     "dashboard" to Dashboard, "live_monitor" to LiveMonitor, "cpu_gpu" to KernelSection(KernelPage.CPU), "kernel" to KernelSettings,
-    "profiles" to Profiles, "props" to PropsRoute,
+    "profiles" to Profiles, "scripts" to ScriptsRoute, "props" to PropsRoute,
 )

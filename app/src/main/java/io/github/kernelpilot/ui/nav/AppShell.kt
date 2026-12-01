@@ -95,6 +95,8 @@ import io.github.kernelpilot.ui.screens.ProfileEditorScreen
 import io.github.kernelpilot.ui.screens.ProfilesScreen
 import io.github.kernelpilot.ui.screens.PropsScreen
 import io.github.kernelpilot.ui.screens.SchedulerTunablesScreen
+import io.github.kernelpilot.ui.screens.ScriptEditorScreen
+import io.github.kernelpilot.ui.screens.ScriptsScreen
 import io.github.kernelpilot.ui.screens.SettingsScreen
 import io.github.kernelpilot.ui.screens.TweakSearchScreen
 import io.github.kernelpilot.ui.screens.TweakTargetScreen
@@ -231,6 +233,7 @@ fun AppShell(start: Route) {
         entry<SchedulerTunables> { SchedulerTunablesScreen(it.group) }
         entry<BusControl>(metadata = containerTransition) { BusControlScreen(Modifier.sharedContainer(it)) }
         entry<Profiles> { ProfilesScreen() }
+        entry<ScriptsRoute> { ScriptsScreen() }
         entry<PropsRoute> { PropsScreen() }
         entry<SettingsRoute> { SettingsScreen() }
         entry<About> { AboutScreen() }
@@ -241,6 +244,7 @@ fun AppShell(start: Route) {
         entry<CgroupsRoute> { CgroupsScreen() }
         entry<GpuControl> { KernelSettingsScreen(initialTab = KernelPage.GPU) }
         entry<IoTunables> { IoTunablesScreen(it.device) }
+        entry<ScriptEditor> { ScriptEditorScreen(it.name) }
         entry<ProfileEditor> { ProfileEditorScreen(it.name) }
         entry<PathBrowser> { PathBrowserScreen(it.start) }
     }
