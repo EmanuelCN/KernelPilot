@@ -571,6 +571,43 @@ class KernelIo(
         return writeAndRead(path, value, false, String::trim, script)
     }
 
+    /** Selects a Xiaomi stock thermal profile through its kernel driver. */
+    internal suspend fun writeXiaomiThermalProfile(value: String): WriteOutcome {
+        val profileId = requireNotNull(value.toIntOrNull()?.takeIf { it >= -1 }).toString()
+        val script = """
+            (
+                node=${q(prefix + XIAOMI_THERMAL_SELECTOR)}
+                info=${'$'}(stat -L -c '%a:%u' "${'$'}node") || exit 1
+                mode=${'$'}{info%%:*}
+                case "${'$'}info" in
+                    4[04][04]:0|4[04][04]:1000) ;;
+                    *) printf '%s\n' ${q(profileId)} >"${'$'}node"; exit ${'$'}? ;;
+                esac
+
+                # Only relax permissions on the actual kernel attribute behind the class link.
+                if [ ! -f "${'$'}node" ] || [ -L "${'$'}node" ] ||
+                    [ "${'$'}(readlink -f "${'$'}node")" != ${q(prefix + "/sys/devices/virtual/thermal/thermal_message/sconfig")} ]; then
+                    echo 'Permission denied: could not verify the Xiaomi thermal selector' >&2
+                    exit 1
+                fi
+                restore() {
+                    if chmod "${'$'}mode" "${'$'}node"; then
+                        trap - EXIT HUP INT TERM
+                    else
+                        echo 'Could not restore the original thermal selector permissions' >&2
+                        return 1
+                    fi
+                }
+                trap 'restore' EXIT
+                trap 'exit 1' HUP INT TERM
+                chmod u+w "${'$'}node" || exit 1
+                # Kernfs checks the write bits when opening the attribute.
+                { restore && printf '%s\n' ${q(profileId)} >&3; } 3>"${'$'}node"
+            )
+        """.trimIndent()
+        return writeAndRead(XIAOMI_THERMAL_SELECTOR, profileId, false, String::trim, script)
+    }
+
     private suspend fun writeAndRead(path: String, value: String, manualReadback: Boolean,
         normalize: (String) -> String, script: String): WriteOutcome {
         writeError(value, script)?.let { return it }
@@ -589,6 +626,8 @@ class KernelIo(
     }
 
     companion object {
+        internal const val XIAOMI_THERMAL_SELECTOR = "/sys/class/thermal/thermal_message/sconfig"
+
         const val RETRY_MS = 60_000L
         const val READ_TIMEOUT_MS = 15_000L
         const val UNVERIFIED_TIMEOUT_MS = 5_000L

@@ -379,7 +379,7 @@ object Misc {
                 "Input", order = 600, range = 0L..255L),
         )
         val present = io.readMany(candidates.map { it.path })
-        return candidates.filter { present[it.path] != null }
+        return candidates.filter { present[it.path] != null } + listOfNotNull(XiaomiThermalProfiles.spec(io))
     }
 }
 
