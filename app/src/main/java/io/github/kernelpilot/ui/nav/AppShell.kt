@@ -78,23 +78,28 @@ import io.github.kernelpilot.ui.components.LocalNav
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.NavActions
 import io.github.kernelpilot.ui.screens.AboutScreen
+import io.github.kernelpilot.ui.screens.BackupsScreen
 import io.github.kernelpilot.ui.screens.BusControlScreen
 import io.github.kernelpilot.ui.screens.CgroupsScreen
 import io.github.kernelpilot.ui.screens.CoreControlScreen
 import io.github.kernelpilot.ui.screens.DashboardScreen
 import io.github.kernelpilot.ui.screens.EemTunablesScreen
+import io.github.kernelpilot.ui.screens.FlasherScreen
 import io.github.kernelpilot.ui.screens.GovernorParamsScreen
 import io.github.kernelpilot.ui.screens.GovernorProfilesScreen
 import io.github.kernelpilot.ui.screens.IoTunablesScreen
+import io.github.kernelpilot.ui.screens.KernelConfigDocsScreen
 import io.github.kernelpilot.ui.screens.KernelModulesScreen
 import io.github.kernelpilot.ui.screens.KernelSettingsScreen
 import io.github.kernelpilot.ui.screens.LiveMonitorScreen
+import io.github.kernelpilot.ui.screens.ManualFlasherScreen
 import io.github.kernelpilot.ui.screens.PathBrowserScreen
 import io.github.kernelpilot.ui.screens.PpmTunablesScreen
 import io.github.kernelpilot.ui.screens.ProfileEditorScreen
 import io.github.kernelpilot.ui.screens.ProfilesScreen
 import io.github.kernelpilot.ui.screens.PropsScreen
 import io.github.kernelpilot.ui.screens.SchedulerTunablesScreen
+import io.github.kernelpilot.ui.screens.SchemaGeneratorScreen
 import io.github.kernelpilot.ui.screens.ScriptEditorScreen
 import io.github.kernelpilot.ui.screens.ScriptsScreen
 import io.github.kernelpilot.ui.screens.SettingsScreen
@@ -222,6 +227,8 @@ fun AppShell(start: Route) {
         entry<Dashboard>(metadata = mapOf(Motion.KIND to Motion.DASHBOARD)) { DashboardScreen() }
         entry<TweakSearch> { TweakSearchScreen() }
         entry<TweakTarget> { TweakTargetScreen(it) }
+        entry<Flasher> { FlasherScreen() }
+        entry<Backups> { BackupsScreen() }
         entry<CpuGpu> { KernelSettingsScreen(initialTab = KernelPage.CPU) }
         entry<KernelSettings> { KernelSettingsScreen() }
         entry<KernelModules> { KernelModulesScreen() }
@@ -244,6 +251,9 @@ fun AppShell(start: Route) {
         entry<CgroupsRoute> { CgroupsScreen() }
         entry<GpuControl> { KernelSettingsScreen(initialTab = KernelPage.GPU) }
         entry<IoTunables> { IoTunablesScreen(it.device) }
+        entry<ManualFlasher> { ManualFlasherScreen() }
+        entry<KernelConfigDocs> { KernelConfigDocsScreen() }
+        entry<SchemaGenerator> { SchemaGeneratorScreen() }
         entry<ScriptEditor> { ScriptEditorScreen(it.name) }
         entry<ProfileEditor> { ProfileEditorScreen(it.name) }
         entry<PathBrowser> { PathBrowserScreen(it.start) }

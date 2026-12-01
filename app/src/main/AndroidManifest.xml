@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Kernel update downloads and the opt-in daily check only. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -47,6 +50,9 @@
         <service android:name=".boot.BootApplyService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Applies user-chosen kernel settings after boot" />
         </service>
+        <service android:name=".flash.FlashService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a user-started partition backup, restore or flash running to completion" />
+        </service>
 
         <service
             android:name=".profiles.PerAppService"
@@ -58,6 +64,8 @@
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/per_app_service" />
         </service>
+
+        <service android:name=".flash.KernelCheckJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service android:name=".scripts.ScriptTile1" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/tile_n"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
