@@ -2,6 +2,7 @@ package io.github.kernelpilot.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +25,19 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -41,14 +49,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,15 +64,24 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -78,15 +93,20 @@ import io.github.kernelpilot.core.parse.Parse
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.KernelLogStream
+import io.github.kernelpilot.ui.components.ActionTooltip
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.motion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 internal class KernelLogSession(
     val list: LazyListState,
@@ -149,7 +169,7 @@ internal fun rememberKernelLogSession(warm: Boolean): KernelLogSession {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
-    var query by rememberSaveable { mutableStateOf("") }
+    val query = rememberTextFieldState()
     var searching by rememberSaveable { mutableStateOf(false) }
     val list = session.list
     val scope = rememberCoroutineScope()
@@ -185,17 +205,56 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         EmptyState(Icons.Rounded.Lock, stringResource(text))
         return
     }
-    val shown by remember(session, query) {
-        derivedStateOf {
-            val records = session.records.toList().asReversed()
-            if (query.isBlank()) records else records.filter { it.message.contains(query, ignoreCase = true) }
+    val term = query.text.toString().takeIf { it.isNotBlank() }.orEmpty()
+    var selected by rememberSaveable(term) { mutableStateOf<Long?>(null) }
+    var matches by remember(term) { mutableStateOf<List<Long>?>(null) }
+
+    fun jump(sequence: Long) {
+        val index = logListIndex(session.records.toList(), sequence)
+        if (index < 0) return
+        session.following = false
+        session.selection.clear()
+        selected = sequence
+        // Reverse layout puts the anchor near the bottom. Leave room for both neighbors.
+        list.requestScrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
+    }
+
+    LaunchedEffect(session, term, searching, active, session.loaded) {
+        if (term.isEmpty() || !searching || !active || !session.loaded) return@LaunchedEffect
+        if (selected == null) session.following = false
+        var previous: KernelLogMatches? = null
+        snapshotFlow { session.records.toList() }.collectLatest { records ->
+            val found = withContext(Dispatchers.Default) { findKernelLogMatches(records, term, previous) }
+            previous = found
+            matches = found.sequences
+            if (selected == null) found.sequences.lastOrNull()?.let(::jump)
         }
+    }
+
+    val sequences = matches.orEmpty()
+    val matchIndex = selected?.let(sequences::binarySearch) ?: -1
+    fun stepMatch(older: Boolean) {
+        if (sequences.isEmpty()) return
+        val index = if (matchIndex < 0) {
+            if (older) sequences.lastIndex else 0
+        } else {
+            val step = if (older) -1 else 1
+            (matchIndex + step + sequences.size) % sequences.size
+        }
+        focus.clearFocus()
+        jump(sequences[index])
     }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (searching) {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(Space.s), singleLine = true,
-                    placeholder = { Text(stringResource(R.string.search_log)) }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
+            val motion = motion
+            AnimatedVisibility(searching, enter = motion.enterExpand(Alignment.Top), exit = motion.exitCollapse(Alignment.Top)) {
+                KernelLogSearchBox(
+                    query = query,
+                    current = if (matchIndex >= 0) sequences.size - matchIndex else 0,
+                    total = matches?.size,
+                    onPrevious = { stepMatch(older = false) },
+                    onNext = { stepMatch(older = true) },
+                )
             }
             if (session.loaded) {
                 val suppressMenu = remember(session) { mutableStateOf(false) }
@@ -224,7 +283,9 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
                 ) {
                     LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + 76.dp)) {
-                        items(shown, key = { it.seq }) { record -> KernelLogRow(record) }
+                        items(session.records.toList().asReversed(), key = { it.seq }, contentType = { "log" }) { record ->
+                            KernelLogRow(record, if (searching) term else "", searching && selected == record.seq)
+                        }
                     }
                 }
             } else if (!session.paused) {
@@ -235,9 +296,6 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             list.interactionSource.interactions.collect {
                 if (it is DragInteraction.Start) session.following = false
             }
-        }
-        LaunchedEffect(query) {
-            if (session.following) list.requestScrollToItem(0)
         }
         HorizontalFloatingToolbar(
             expanded = true,
@@ -250,12 +308,16 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             val action = Modifier.size(width = 52.dp, height = 48.dp)
             val shapes = MaterialTheme.shapes
             val actionShapes = IconButtonDefaults.shapes(shape = shapes.large, pressedShape = shapes.medium)
-            IconButton(onClick = { focus.clearFocus(); searching = !searching; if (!searching) query = "" }, modifier = action, shapes = actionShapes) {
+            IconButton(onClick = {
+                focus.clearFocus()
+                if (!searching) query.clearText()
+                searching = !searching
+            }, modifier = action, shapes = actionShapes) {
                 Icon(if (searching) Icons.Rounded.Close else Icons.Rounded.Search, stringResource(R.string.search_log))
             }
             IconButton(onClick = { focus.clearFocus();
                 session.paused = !session.paused
-                if (!session.paused) {
+                if (!session.paused && (!searching || term.isEmpty())) {
                     session.following = true
                     list.requestScrollToItem(0)
                 }
@@ -265,7 +327,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             }
             IconButton(onClick = { focus.clearFocus();
                 session.following = false
-                if (shown.isNotEmpty()) list.requestScrollToItem(shown.lastIndex)
+                if (session.records.isNotEmpty()) list.requestScrollToItem(session.records.lastIndex)
             }, modifier = action, shapes = actionShapes) {
                 Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.scroll_top))
             }
@@ -283,15 +345,127 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
 }
 
 @Composable
-private fun KernelLogRow(record: Parse.KmsgRecord) {
+private fun KernelLogSearchBox(
+    query: TextFieldState,
+    current: Int,
+    total: Int?,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val description = stringResource(R.string.search_log)
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.s, bottom = Space.xs),
+        color = colors.surfaceContainerHigh, shape = MaterialTheme.shapes.medium,
+    ) {
+        Row(Modifier.height(44.dp).padding(start = Space.s), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            BasicTextField(
+                state = query, lineLimits = TextFieldLineLimits.SingleLine,
+                modifier = Modifier.weight(1f).padding(horizontal = Space.s).semantics { contentDescription = description },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
+                decorator = { field ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (query.text.isEmpty()) Text(description, color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        field()
+                    }
+                },
+            )
+            if (query.text.isNotEmpty()) {
+                SearchBoxAction(Icons.Rounded.Close, stringResource(R.string.kernel_log_clear_search), true) { query.clearText() }
+            }
+            if (total != null) {
+                val countLabel = if (total > 0) stringResource(R.string.kernel_log_match_position, current, total)
+                    else stringResource(R.string.kernel_log_no_matches)
+                Text(stringResource(R.string.kernel_log_match_count, current, total),
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = countLabel },
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val hasMatches = total != null && total > 0
+            SearchBoxAction(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.kernel_log_previous_match), hasMatches, onPrevious)
+            SearchBoxAction(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.kernel_log_next_match), hasMatches, onNext)
+        }
+    }
+}
+
+@Composable
+private fun SearchBoxAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    ActionTooltip(label) {
+        IconButton(onClick = onClick, modifier = Modifier.size(40.dp), enabled = enabled, shapes = IconButtonDefaults.shapes()) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+internal data class KernelLogMatches(val through: Long?, val sequences: List<Long>)
+
+internal suspend fun findKernelLogMatches(
+    records: List<Parse.KmsgRecord>, term: String, previous: KernelLogMatches? = null,
+): KernelLogMatches {
+    val first = records.firstOrNull()?.seq
+    val last = records.lastOrNull()?.seq
+    if (first == null || last == null || term.isBlank()) return KernelLogMatches(last, emptyList())
+
+    val through = previous?.through?.takeIf { it <= last }
+    val start = if (through == null) 0 else {
+        val index = records.binarySearchBy(through) { it.seq }
+        if (index >= 0) index + 1 else -index - 1
+    }
+    val kept = if (through == null) emptyList() else previous.sequences.dropWhile { it < first }
+    val added = buildList {
+        for (index in start until records.size) {
+            coroutineContext.ensureActive()
+            val record = records[index]
+            if (record.message.contains(term, ignoreCase = true)) add(record.seq)
+        }
+    }
+    return KernelLogMatches(last, if (added.isEmpty()) kept else kept + added)
+}
+
+internal fun logListIndex(records: List<Parse.KmsgRecord>, sequence: Long): Int {
+    val index = records.binarySearchBy(sequence) { it.seq }
+    return if (index < 0) -1 else records.lastIndex - index
+}
+
+internal fun logMatchRanges(message: String, term: String): List<IntRange> {
+    if (term.isBlank()) return emptyList()
+    return buildList {
+        var offset = 0
+        while (offset <= message.length - term.length) {
+            val start = message.indexOf(term, offset, ignoreCase = true)
+            if (start < 0) break
+            offset = start + term.length
+            add(start until offset)
+        }
+    }
+}
+
+@Composable
+private fun KernelLogRow(record: Parse.KmsgRecord, term: String, selected: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val highlight = if (selected) SpanStyle(color = colors.onPrimary, background = colors.primary)
+        else SpanStyle(color = colors.onSecondaryContainer, background = colors.secondaryContainer)
+    val text = remember(record, term, highlight) {
+        val line = logText(record)
+        val messageStart = line.length - record.message.length
+        buildAnnotatedString {
+            append(line)
+            for (range in logMatchRanges(record.message, term)) {
+                addStyle(highlight, messageStart + range.first, messageStart + range.last + 1)
+            }
+        }
+    }
     Row(Modifier.padding(horizontal = Space.s, vertical = 3.dp)) {
-        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.extraSmall) {
+        Surface(color = if (selected) colors.primary else colors.primaryContainer, shape = MaterialTheme.shapes.extraSmall) {
             Text(record.seq.toString(), style = AppTheme.ext.monoSmall, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
         }
         Spacer(Modifier.width(Space.s))
-        Text(remember(record) { logText(record) }, style = AppTheme.ext.monoSmall,
-            color = if (record.priority <= 3) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+        Text(text, style = AppTheme.ext.monoSmall,
+            color = if (record.priority <= 3) colors.error else colors.onSurface)
     }
 }
 

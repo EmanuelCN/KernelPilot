@@ -78,6 +78,12 @@
     <string name="search_apps">Search apps</string>
     <string name="search_props">Search properties</string>
     <string name="search_log">Search log</string>
+    <string name="kernel_log_clear_search">Clear log search</string>
+    <string name="kernel_log_match_count">%1$d/%2$d</string>
+    <string name="kernel_log_previous_match">Previous match</string>
+    <string name="kernel_log_next_match">Next match</string>
+    <string name="kernel_log_match_position">%1$d of %2$d matches</string>
+    <string name="kernel_log_no_matches">No matches</string>
 
     <!-- Root -->
     <string name="root_access">Root access</string>

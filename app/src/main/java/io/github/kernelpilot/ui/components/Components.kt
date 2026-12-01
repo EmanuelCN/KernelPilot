@@ -143,12 +143,20 @@ fun ScreenScaffold(
 
 @Composable
 fun IconAction(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState(),
-    ) {
+    ActionTooltip(label) {
         IconButton(onClick = onClick, enabled = enabled, shapes = IconButtonDefaults.shapes()) { Icon(icon, contentDescription = label) }
+    }
+}
+
+@Composable
+internal fun ActionTooltip(label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(modifier, propagateMinConstraints = true) {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+            tooltip = { PlainTooltip { Text(label) } },
+            state = rememberTooltipState(),
+            content = content,
+        )
     }
 }
 
