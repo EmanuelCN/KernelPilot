@@ -15,6 +15,7 @@ import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.ProfilesConfig
 import io.github.kernelpilot.data.PropConfig
 import io.github.kernelpilot.data.PersistentNodeGuard
+import io.github.kernelpilot.data.QuickTiles
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Bus
@@ -83,11 +84,12 @@ class AppGraph(context: Context) {
     val props = JsonStore(file("props.json"), PropConfig.serializer(), PropConfig())
     val governorProfiles = JsonStore(file("governor_profiles.json"), GovernorProfiles.serializer(), GovernorProfiles())
     val profiles = JsonStore(file("profiles.json"), ProfilesConfig.serializer(), ProfilesConfig())
+    val tiles = JsonStore(file("tiles.json"), QuickTiles.serializer(), QuickTiles())
 
     /** All JSON documents included in settings backup, by file name. */
     val backupStores: Map<String, JsonStore<*>> = mapOf(
         "boot" to boot, "custom" to custom, "props" to props, "governor_profiles" to governorProfiles,
-        "profiles" to profiles, 
+        "profiles" to profiles, "tiles" to tiles, 
     )
 
     private val topoMutex = Mutex()

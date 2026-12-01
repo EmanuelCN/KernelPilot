@@ -8,6 +8,7 @@ CPU, GPU, memory, storage, thermal and power readings.
   Save eligible settings for guarded application after boot.
 - Manage kernel modules where supported by the running kernel.
 - Apply per-app profiles through the optional Accessibility service.
+- Run saved shell scripts directly or from Quick Settings tiles.
 
 Basic readings are available without root. A compatible `su` provider
 enables protected telemetry and kernel tuning.
