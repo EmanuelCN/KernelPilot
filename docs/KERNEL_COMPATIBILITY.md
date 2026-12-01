@@ -115,3 +115,10 @@ on the current boot. The boot guard can disable automatic application
 after repeated incomplete attempts. Creating
 `/data/local/tmp/kernelpilot_noboot` suppresses applying saved settings
 at startup.
+
+## Kernel modules
+
+Module information is available where the running kernel exposes it.
+Insertion and removal require root and supported kernel commands. The
+kernel controls module format, compatibility and signature policy.
+Module operations can change the set of discoverable interfaces.

@@ -130,6 +130,9 @@ private val destinationGroups = listOf(
         Destination(LiveMonitor, R.string.live_monitor, Icons.Rounded.Monitor),
         Destination(KernelSettings, R.string.nav_kernel, Icons.Rounded.Memory),
     ),
+    R.string.nav_group_kernel_tools to listOf(
+        Destination(KernelModules, R.string.nav_kernel_modules, Icons.Rounded.Extension),
+    ),
     R.string.nav_group_utilities to listOf(
         Destination(PropsRoute, R.string.nav_props, Icons.Rounded.EditNote),
         Destination(SettingsRoute, R.string.nav_settings, Icons.Rounded.Settings),

@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 
 // Top-level destinations (navigation rail)
 @Serializable data object Dashboard : Route
+@Serializable data object KernelModules : Route
 @Serializable data object CpuGpu : Route
 @Serializable data object KernelSettings : Route
 @Serializable data object PropsRoute : Route

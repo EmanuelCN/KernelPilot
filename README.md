@@ -6,6 +6,7 @@ CPU, GPU, memory, storage, thermal and power readings.
 
 - Tune supported clocks, governors, I/O, memory and scheduler settings.
   Save eligible settings for guarded application after boot.
+- Manage kernel modules where supported by the running kernel.
 
 Basic readings are available without root. A compatible `su` provider
 enables protected telemetry and kernel tuning.
