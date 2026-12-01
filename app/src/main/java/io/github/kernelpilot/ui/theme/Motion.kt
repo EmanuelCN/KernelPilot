@@ -36,8 +36,7 @@ internal val LocalReducedMotion = staticCompositionLocalOf { false }
 
 @Composable
 internal fun Modifier.motionFrameRate(active: Boolean): Modifier =
-    if (LocalReducedMotion.current) this
-    else preferredFrameRate(if (active) FrameRateCategory.High else FrameRateCategory.Default)
+    if (active && !LocalReducedMotion.current) preferredFrameRate(FrameRateCategory.High) else this
 
 @Suppress("UNCHECKED_CAST") // The specs set no value-dependent visibility threshold.
 internal class AppMotionScheme : MotionScheme {

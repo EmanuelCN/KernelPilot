@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -140,17 +139,6 @@ fun LineChart(
     }
     val scroll = if (previous != null) remember(window, previous) { Animatable(0f) } else null
     val inspecting by remember { derivedStateOf { cursorX != null } }
-    val plotMoving by remember(scroll) { derivedStateOf { scroll?.isRunning == true || inspecting } }
-    val slide by remember(scroll, sampleAnimationMs) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            val progress = scroll?.value ?: 1f
-            // Keep simultaneous monitor plots near 60 updates/s on high-refresh displays.
-            if (sampleAnimationMs == null) progress else {
-                val steps = (sampleAnimationMs / 16).coerceAtLeast(1)
-                (progress * steps).toInt().toFloat() / steps
-            }
-        }
-    }
     if (previous != null && scroll != null) LaunchedEffect(scroll, inspecting, sampleAnimationMs) {
         if (inspecting) scroll.snapTo(1f)
         else {
@@ -159,8 +147,10 @@ fun LineChart(
             scroll.animateTo(1f, tween(duration, easing = LinearEasing))
         }
     }
-    val summaries = snapshots.mapIndexed { i, series ->
-        if (showSummary) stats(series, units(i)) else ChartMath.format(units(i), series.lastValue())
+    val summaries = remember(snapshots, lines.size, unit, showSummary) {
+        snapshots.mapIndexed { i, series ->
+            if (showSummary) stats(series, units(i)) else ChartMath.format(units(i), series.lastValue())
+        }
     }
     val summary = allLines.indices.joinToString("; ") { "${allLines[it].label} ${summaries[it]}" }
 
@@ -199,7 +189,7 @@ fun LineChart(
                         change.consume()
                     }
                 })
-                .motionFrameRate(plotMoving)
+                .motionFrameRate(inspecting)
                 .drawWithCache {
                     val (from, end) = window
                     val width = window.width
@@ -334,7 +324,7 @@ fun LineChart(
                     val radius = 2.5.dp.toPx()
                     onDrawBehind {
                         drawLayer(axes)
-                        val remaining = if (inspecting) 0f else 1f - slide
+                        val remaining = if (cursorX != null) 0f else 1f - (scroll?.value ?: 1f)
                         val visibleEnd = end - (end - (previous?.end ?: end)) * remaining.toDouble()
                         val leftShift = (from - (previous?.from ?: from)) * remaining
                         val visibleWidth = visibleEnd - from + leftShift

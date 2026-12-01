@@ -61,6 +61,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import io.github.kernelpilot.monitor.ProcessTermination
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
@@ -81,7 +85,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.R
 import io.github.kernelpilot.ui.components.AppDialog
@@ -121,9 +129,11 @@ import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.motionFrameRate
 import io.github.kernelpilot.ui.theme.motion
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -157,8 +167,6 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier, onRecording: () -> Unit = {
     // Read the saved tab from the warm in-memory copy for the first frame.
     val app = graph
     val start = remember { app.liveMonitorStartTab.value }
-    val preferences by app.settingsSnapshot.collectAsStateWithLifecycle()
-    fun compact(pref: Pref<Boolean>) = preferences?.get(pref.key) ?: pref.default
     fun toggleCompact(pref: Pref<Boolean>) {
         // A layout preference must survive leaving this destination as soon as it is tapped.
         app.scope.launch(start = CoroutineStart.UNDISPATCHED) { app.settings.toggle(pref) }
@@ -176,17 +184,17 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier, onRecording: () -> Unit = {
             beyondViewportPageCount = 0, key = { pages[it].preferenceId }) { page ->
             when (pages[page]) {
                 MonitorPage.PERFMON -> PerfMonTab(onRecording)
-                MonitorPage.HARDWARE -> CpuGpuTab(compact(Settings.monitorCpuGpuCompact)) {
+                MonitorPage.HARDWARE -> CpuGpuTab(pref(Settings.monitorCpuGpuCompact)) {
                     toggleCompact(Settings.monitorCpuGpuCompact)
                 }
                 MonitorPage.MEMORY -> MemoryMonitorTab()
                 MonitorPage.DRAM_IO -> DramIoTab()
                 MonitorPage.CPU_STATS -> CpuStatsTab()
                 MonitorPage.PROCESSES -> ProcessesTab()
-                MonitorPage.WAKES -> WakelocksTab(compact(Settings.monitorWakelocksCompact)) {
+                MonitorPage.WAKES -> WakelocksTab(pref(Settings.monitorWakelocksCompact)) {
                     toggleCompact(Settings.monitorWakelocksCompact)
                 }
-                MonitorPage.SENSORS -> ThermalTab(pref(Settings.fahrenheit), compact(Settings.monitorSensorsCompact)) {
+                MonitorPage.SENSORS -> ThermalTab(pref(Settings.fahrenheit), pref(Settings.monitorSensorsCompact)) {
                     toggleCompact(Settings.monitorSensorsCompact)
                 }
                 MonitorPage.LOG -> KernelLogTab(kernelLog, pager.settledPage == page && pager.currentPage == page)
@@ -196,7 +204,11 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier, onRecording: () -> Unit = {
 }
 
 @Composable
-private fun <T> pref(p: Pref<T>): T = graph.settings.flow(p).collectAsStateWithLifecycle(p.default).value
+private fun <T> pref(p: Pref<T>): T {
+    val app = graph
+    return remember(app, p) { app.settings.flow(p) }
+        .collectAsStateWithLifecycle(app.settingsSnapshot.value?.get(p.key) ?: p.default).value
+}
 
 @Composable
 private fun PerfMonTab(onRecording: () -> Unit) {
@@ -334,11 +346,23 @@ fun SliderRow(label: String, current: Float, range: ClosedFloatingPointRange<Flo
     horizontalPadding: Dp = Space.gutter + Space.l, onDone: (Float) -> Unit,
 ) {
     val state = remember(range) { SliderState(current, trackRange = range) }
-    LaunchedEffect(current) { state.value = current }
+    SideEffect(state, current) { state.value = current }
     Column(Modifier.padding(horizontal = horizontalPadding, vertical = Space.s)) {
-        Row { Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f)); Text(format(state.value), style = MaterialTheme.typography.bodyMedium) }
-        Slider(state = state, onValueChange = { state.value = it; onChange(it) }, onValueChangeFinished = { onDone(state.value) })
+        Row {
+            Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            SliderReadout(state, format)
+        }
+        Slider(state = state, modifier = Modifier.motionFrameRate(state.isDragging), onValueChange = { state.value = it; onChange(it) }, onValueChangeFinished = { onDone(state.value) })
     }
+}
+
+@Composable
+private fun SliderReadout(state: SliderState, format: (Float) -> String) {
+    val formatter by rememberUpdatedState(format)
+    val label by remember(state) {
+        derivedStateOf(structuralEqualityPolicy()) { formatter(state.value) }
+    }
+    Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
 }
 
 @Composable
@@ -361,7 +385,7 @@ private fun ProcessesTab() {
     val snackbar = LocalSnackbar.current
     val resources = androidx.compose.ui.platform.LocalResources.current
     var confirmKill by remember { mutableStateOf<Processes.Row?>(null) }
-    val data by graph.processes.collectAsStateWithLifecycle(graph.processes.replayCache.lastOrNull())
+    val data by graph.processes.collectMonitorSample()
     val root by graph.priv.state.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Processes.Row?>(null) }
@@ -394,8 +418,8 @@ private fun ProcessesTab() {
                         verticalArrangement = Arrangement.spacedBy(Space.segment),
                     ) {
                         // A stable first item keeps the top pinned when the highest-ranked process changes.
-                        item(key = "process-list-start") { Spacer(Modifier.height(1.dp)) }
-                        items(rows, key = { "${it.pid}:${it.startTicks}" }) { row ->
+                        item(key = "process-list-start", contentType = "anchor") { Spacer(Modifier.height(1.dp)) }
+                        items(rows, key = { "${it.pid}:${it.startTicks}" }, contentType = { "process" }) { row ->
                             Surface(
                                 onClick = { if (current) selected = row },
                                 shape = MaterialTheme.shapes.medium,
@@ -689,26 +713,56 @@ private fun clockLimits(min: Long?, max: Long?, hardware: Boolean = false): List
     }
 }
 
-private class MonitorReading<T>(val value: T?)
+private data class MonitorReading<T>(val value: T?)
 
 @Composable
 private fun <T> SharedFlow<T?>.collectReading(): State<MonitorReading<T>?> {
     val readings = remember(this) { map { MonitorReading<T>(it) } }
-    val initial = replayCache.firstOrNull()?.let { MonitorReading<T>(it) }
-    return readings.collectAsStateWithLifecycle(initial)
+    val initial = remember(this) {
+        val cache = replayCache
+        if (cache.isEmpty()) null else MonitorReading(cache.last())
+    }
+    return readings.collectMonitorSample(initial)
+}
+
+@Composable
+internal fun <T> SharedFlow<T>.collectMonitorSample(): State<T?> =
+    collectMonitorSample(remember(this) { replayCache.lastOrNull() })
+
+/** Keep the sampling subscription while the entry is STARTED. Publish only once it owns the UI. */
+@Composable
+private fun <T> Flow<T>.collectMonitorSample(initial: T): State<T> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState(initial, this, lifecycle) {
+        var latest = value
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val resume = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) value = latest
+            }
+            lifecycle.addObserver(resume)
+            try {
+                collect { sample ->
+                    latest = sample
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) value = sample
+                }
+            } finally {
+                lifecycle.removeObserver(resume)
+            }
+        }
+    }
 }
 
 @Composable
 private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
     val app = graph
-    val cpu by app.monitor.cpu.collectAsStateWithLifecycle(app.monitor.cpu.replayCache.lastOrNull())
-    val graphics by app.monitor.gpu.collectReading()
+    val cpu = app.monitor.cpu.collectMonitorSample()
+    val graphics = app.monitor.gpu.collectReading()
     val topology by produceState(app.cachedTopology(), app) { value = app.topology() }
     val root by app.priv.state.collectAsStateWithLifecycle()
-    if (cpu == null && graphics == null) { Loading(); return }
+    val ready by remember(cpu, graphics) { derivedStateOf { cpu.value != null || graphics.value != null } }
+    if (!ready) { Loading(); return }
     val window = windowMs(30)
-    val cores = cpu?.cores.orEmpty()
-    val gpu = graphics?.value
+    val hasGpu by remember(graphics) { derivedStateOf { graphics.value?.value != null } }
     val usage = stringResource(R.string.usage)
     val frequency = stringResource(R.string.frequency)
     val clockColor = MaterialTheme.colorScheme.tertiary
@@ -724,7 +778,9 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
         }
         key(compact) {
             MonitorGrid(Modifier.weight(1f), compact = compact) {
-                if (!compact && gpu != null) item("gpu") {
+                val cores = cpu.value?.cores.orEmpty()
+                if (!compact && hasGpu) item("gpu", contentType = "metric_chart") {
+                    val gpu = graphics.value?.value ?: return@item
                     val current = gpuMetric(Format.gpuClock(gpu.freqKhz), gpu.frequencyIssue)
                     val details = buildList {
                         add(GraphDetail(stringResource(R.string.monitor_clock_current), current))
@@ -747,7 +803,7 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                         min = gpu.minKhz, max = gpu.maxKhz, plotHeight = 128.dp)
                 }
                 if (cores.any { it.online } && cores.none { it.load != null }) {
-                    item("cpu_load", span = { GridItemSpan(maxLineSpan) }) {
+                    item("cpu_load", span = { GridItemSpan(maxLineSpan) }, contentType = "notice") {
                         val label = when (root) {
                             RootState.DENIED, RootState.UNAVAILABLE -> R.string.load_needs_root
                             RootState.GRANTED -> R.string.unavailable
@@ -757,14 +813,15 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                     }
                 }
                 if (compact) {
-                    items(cores.sortedBy { it.cpu }, key = { it.cpu }) { core ->
+                    items(cores.sortedBy { it.cpu }, key = { it.cpu }, contentType = { "compact_plot" }) { core ->
                         CompactUtilizationPlot(
                             "CPU ${core.cpu}", Format.percent(core.load),
                             if (core.online) Format.mhzFromKhz(core.freqKhz) else stringResource(R.string.offline),
                             core.history, window, cluster = topology?.clusterOf(core.cpu)?.name,
                         )
                     }
-                    if (gpu != null) item("gpu", span = { GridItemSpan(maxLineSpan) }) {
+                    if (hasGpu) item("gpu", span = { GridItemSpan(maxLineSpan) }, contentType = "compact_plot") {
+                        val gpu = graphics.value?.value ?: return@item
                         CompactUtilizationPlot(
                             stringResource(R.string.chart_gpu), gpuMetric(Format.percent(gpu.load), gpu.utilizationIssue),
                             gpuMetric(Format.gpuClock(gpu.freqKhz), gpu.frequencyIssue), gpu.history, window, plotHeight = 82.dp,
@@ -772,10 +829,10 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                     }
                 } else {
                     cores.groupBy { topology?.clusterOf(it.cpu)?.name }.forEach { (cluster, group) ->
-                        item("cluster_" + cluster, span = { GridItemSpan(maxLineSpan) }) {
+                        item("cluster_" + cluster, span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
                             MonitorSection(cluster ?: stringResource(R.string.tab_cpu))
                         }
-                        items(group, key = { it.cpu }) { core ->
+                        items(group, key = { it.cpu }, contentType = { "metric_chart" }) { core ->
                             val current = if (core.online) Format.mhzFromKhz(core.freqKhz) else stringResource(R.string.offline)
                             MetricChartCard("CPU ${core.cpu}", Format.percent(core.load),
                                 listOf(line(usage) { core.history }), ChartUnit.PERCENT, window,
@@ -793,8 +850,8 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
 @Composable
 private fun MemoryMonitorTab() {
     val monitor = graph.monitor
-    val mem by monitor.memory.collectAsStateWithLifecycle(monitor.memory.replayCache.lastOrNull())
-    val swap by monitor.swaps.collectAsStateWithLifecycle(monitor.swaps.replayCache.lastOrNull())
+    val mem by monitor.memory.collectMonitorSample()
+    val swap by monitor.swaps.collectMonitorSample()
     val window = windowMs()
     val plotHeight = 154.dp
     fun capacity(bytes: Long?): String = ChartMath.format(ChartUnit.BYTES, bytes?.toDouble() ?: Double.NaN)
@@ -805,7 +862,7 @@ private fun MemoryMonitorTab() {
     val totalLabel = stringResource(R.string.total)
     if (mem == null && swap == null) { Loading(); return }
     MonitorGrid {
-        item("ram") {
+        item("ram", contentType = "metric_chart") {
             val utilization = Format.percent(used?.let { it * 100f / (total ?: 1L).coerceAtLeast(1) })
             MetricChartCard(stringResource(R.string.tab_ram), utilization,
                 listOf(line(usedLabel) { mem?.history ?: Series.EMPTY }), ChartUnit.PERCENT, window,
@@ -815,7 +872,7 @@ private fun MemoryMonitorTab() {
                     GraphDetail(stringResource(R.string.available_memory), capacity(free?.times(1024))),
                 ), plotHeight = plotHeight)
         }
-        items(swap?.devices.orEmpty(), key = { it.kind }) { device ->
+        items(swap?.devices.orEmpty(), key = { it.kind.name }, contentType = { "metric_chart" }) { device ->
             val label = when (device.kind) {
                 SwapKind.ZRAM -> R.string.tab_zram
                 SwapKind.VBSWAP -> R.string.vbswap_title
@@ -830,7 +887,7 @@ private fun MemoryMonitorTab() {
                 listOf(line(usedLabel) { device.history }), ChartUnit.PERCENT, window, details, plotHeight = plotHeight)
         }
         val cache = mem?.zswap
-        if (swap?.zswapEnabled == true || (cache?.poolBytes ?: 0) > 0 || (cache?.storedBytes ?: 0) > 0) item("zswap") {
+        if (swap?.zswapEnabled == true || (cache?.poolBytes ?: 0) > 0 || (cache?.storedBytes ?: 0) > 0) item("zswap", contentType = if (cache?.poolBytes != null) "metric_chart" else "notice") {
             val title = stringResource(R.string.zswap_cache_title)
             val details = listOfNotNull(cache?.storedBytes?.let {
                 GraphDetail(stringResource(R.string.zswap_stored), capacity(it))
@@ -868,7 +925,7 @@ internal fun memoryTabLabel(): Int {
 private fun DramIoTab() {
     val monitor = graph.monitor
     val busReading by monitor.bus.collectReading()
-    val storage by monitor.blockIo.collectAsStateWithLifecycle(monitor.blockIo.replayCache.lastOrNull())
+    val storage by monitor.blockIo.collectMonitorSample()
     val bus = busReading?.value
     val nodes = monitor.cachedBusNodes()
     val window = windowMs()
@@ -879,7 +936,7 @@ private fun DramIoTab() {
     if (busReading == null && storage == null) { Loading(); return }
     MonitorGrid {
         if (bus != null) {
-            if (bus.dataRate != null || bus.curKhz != null || nodes?.isVote == true) item("bus") {
+            if (bus.dataRate != null || bus.curKhz != null || nodes?.isVote == true) item("bus", contentType = "metric_chart") {
                 val rate = bus.dataRate
                 val title = when {
                     rate != null -> stringResource(R.string.dram_transfer_rate)
@@ -911,7 +968,7 @@ private fun DramIoTab() {
                     max = bus.maxKhz.takeIf { unit == ChartUnit.KHZ })
             }
             val domains = bus.clockHistories.keys
-            items(domains.toList(), key = { it }) { domain ->
+            items(domains.toList(), key = { it.name }, contentType = { "metric_chart" }) { domain ->
                 val clock = nodes?.clocks?.firstOrNull { it.domain == domain }
                 val bandwidth = domain in bus.bandwidthDomains
                 val label = when (domain) {
@@ -934,7 +991,7 @@ private fun DramIoTab() {
                     }), unit, window, details, min = min.takeUnless { bandwidth }, max = max.takeUnless { bandwidth })
             }
         }
-        if (storage?.readBps != null || storage?.writeBps != null) item("storage") {
+        if (storage?.readBps != null || storage?.writeBps != null) item("storage", contentType = "metric_chart") {
             val rate = (storage?.readBps ?: 0.0) + (storage?.writeBps ?: 0.0)
             MetricChartCard(stringResource(R.string.chart_io), ChartMath.format(ChartUnit.BYTES_PER_SEC, rate),
                 listOf(ChartLine(read, colors.primary) { storage?.readHistory ?: Series.EMPTY },
@@ -946,7 +1003,7 @@ private fun DramIoTab() {
                 floor = 64.0 * 1024)
         }
         if (bus?.let { it.curKhz != null || it.dataRate != null || it.clocks.isNotEmpty() } != true &&
-            storage?.readBps == null && storage?.writeBps == null) item("empty") {
+            storage?.readBps == null && storage?.writeBps == null) item("empty", contentType = "notice") {
             Text(stringResource(R.string.not_available_device), Modifier.padding(Space.m))
         }
     }
@@ -954,7 +1011,7 @@ private fun DramIoTab() {
 
 @Composable
 private fun WakelocksTab(compact: Boolean, onToggleCompact: () -> Unit) {
-    val w by graph.monitor.wakelocks.collectAsStateWithLifecycle(graph.monitor.wakelocks.replayCache.lastOrNull())
+    val w by graph.monitor.wakelocks.collectMonitorSample()
     val sample = w
     val root by graph.priv.state.collectAsStateWithLifecycle()
     if (sample == null) { io.github.kernelpilot.ui.components.Loading(); return }
@@ -982,7 +1039,7 @@ private fun WakelocksTab(compact: Boolean, onToggleCompact: () -> Unit) {
         }
         ResultTransition(compact, Modifier.weight(1f)) { grid, _ ->
             CompactCards(grid, list, bottomPadding = 48.dp) {
-                itemsIndexed(sources, key = { _, source -> source.name }) { index, source ->
+                itemsIndexed(sources, key = { _, source -> source.name }, contentType = { _, _ -> grid }) { index, source ->
                     val duration = Format.duration(source.totalMs)
                     val activations = stringResource(R.string.activations, source.activeCount)
                     if (grid) CompactMetricCard(source.name, duration, activations, uniform = true)

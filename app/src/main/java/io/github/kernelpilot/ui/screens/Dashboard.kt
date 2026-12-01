@@ -202,8 +202,13 @@ private class DashboardModel : ViewModel() {
     private fun <T> kotlinx.coroutines.flow.Flow<T>.retainLatest(graphs: SharedFlow<T>) =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(), graphs.replayCache.lastOrNull())
 
-    val cpu = graph.monitor.cpuReadings.retainLatest(graph.monitor.cpu)
-    val gpu = graph.monitor.gpuReadings.retainLatest(graph.monitor.gpu)
+    private val intervalMs = graph.monitor.intervalMs
+    val cpu = graph.monitor.cpuReadings.dashboardState(
+        viewModelScope, graph.monitor.cpu.replayCache.lastOrNull(), intervalMs, ::resumeDashboardCpu,
+    )
+    val gpu = graph.monitor.gpuReadings.dashboardState(
+        viewModelScope, graph.monitor.gpu.replayCache.lastOrNull(), intervalMs, ::resumeDashboardGpu,
+    )
     val memory = graph.monitor.memoryReadings.retainLatest(graph.monitor.memory)
     val swaps = graph.monitor.swapReadings.retainLatest(graph.monitor.swaps)
     val bus = graph.monitor.busReadings.retainLatest(graph.monitor.bus)
@@ -251,11 +256,10 @@ fun DashboardScreen() {
     val root by graph.priv.state.collectAsStateWithLifecycle()
     // Navigation retains visible cards in STARTED while a shared container is moving. Keep
     // their last readings through the handoff and resume telemetry once Dashboard settles.
-    val cpu by samples.cpu.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-    val facts by graph.dashboard.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-    val governor by remember { derivedStateOf { facts.governor } }
-    val graphics by remember { derivedStateOf { facts.gl } }
-    val batteryFacts by remember { derivedStateOf { facts.battery } }
+    val facts = graph.dashboard.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
+    val governor by remember(facts) { derivedStateOf { facts.value.governor } }
+    val graphics by remember(facts) { derivedStateOf { facts.value.gl } }
+    val batteryFacts by remember(facts) { derivedStateOf { facts.value.battery } }
     val busNodes by produceState(graph.monitor.cachedBusNodes(), root) { value = graph.monitor.busNodes() }
     val interconnect = busNodes?.takeIf { it.hasDashboardDdrReading || it.clocks.isNotEmpty() }
     val scope = rememberCoroutineScope()
@@ -280,7 +284,7 @@ fun DashboardScreen() {
                 ),
                 verticalArrangement = Arrangement.spacedBy(DashboardLayout.cardGap),
             ) {
-                if (root != RootState.GRANTED) item("root") {
+                if (root != RootState.GRANTED) item("root", contentType = "notice") {
                     val waiting = root == RootState.UNKNOWN || root == RootState.CHECKING
                     Notice(Icons.Rounded.Security, stringResource(when (root) {
                         RootState.DENIED -> R.string.root_denied_banner
@@ -296,52 +300,53 @@ fun DashboardScreen() {
                         }
                     }
                 }
-                item("cpu") {
-                    DashboardCard(R.string.cpu, Icons.Rounded.DeveloperBoard, Modifier.sharedContainer(cpuSettings),
+                item("cpu", contentType = "dashboard_card") {
+                    val cpu by samples.cpu.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
+                    DashboardCard(R.string.cpu, Icons.Rounded.DeveloperBoard, Modifier.sharedContainer(cpuSettings, dashboardCard = true),
                         percentage = cpu?.totalLoad?.let { Format.percent(it) }, endDetail = governor,
                         onClick = { navigate(cpuSettings) }) {
                         CpuReadings(cpu)
                     }
                 }
-                item("gpu") {
+                item("gpu", contentType = "dashboard_card") {
                     val gpu by samples.gpu.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-                    DashboardCard(R.string.gpu, Icons.Rounded.ViewInAr, Modifier.sharedContainer(gpuSettings),
+                    DashboardCard(R.string.gpu, Icons.Rounded.ViewInAr, Modifier.sharedContainer(gpuSettings, dashboardCard = true),
                         percentage = gpu?.load?.let { Format.percent(it) }, onClick = { navigate(gpuSettings) }) {
                         GpuReadings(gpu, graphics ?: GlInfo.lastKnown())
                     }
                 }
-                item("mem") {
+                item("mem", contentType = "dashboard_card") {
                     val mem by samples.memory.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     val swaps by samples.swaps.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     val zram = swaps?.devices?.firstOrNull { it.kind == SwapKind.ZRAM }
-                    DashboardCard(R.string.memory, Icons.Rounded.Memory, Modifier.sharedContainer(memorySettings),
+                    DashboardCard(R.string.memory, Icons.Rounded.Memory, Modifier.sharedContainer(memorySettings, dashboardCard = true),
                         onClick = { navigate(memorySettings) }) {
                         val ram = MemoryUse(R.string.tab_ram, mem?.totalKb, mem?.let { m -> m.availKb?.let { m.totalKb?.minus(it) } })
                         MemoryReadings(listOfNotNull(ram, zram?.let { MemoryUse(R.string.tab_zram, it.totalKb, it.usedKb) }))
                     }
                 }
-                if (interconnect != null) item("ddr") {
+                if (interconnect != null) item("ddr", contentType = "dashboard_card") {
                     val bus by samples.bus.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     val onClick = if (interconnect.cur != null || interconnect.qualcomm.isNotEmpty()) ({ navigate(ddrSettings) }) else null
                     DashboardCard(R.string.memory_interconnect, Icons.Rounded.Layers,
-                        modifier = if (onClick != null) Modifier.sharedContainer(ddrSettings) else Modifier,
+                        modifier = if (onClick != null) Modifier.sharedContainer(ddrSettings, dashboardCard = true) else Modifier,
                         onClick = onClick) {
                         InterconnectReadings(interconnect, bus)
                     }
                 }
-                item("battery") {
+                item("battery", contentType = "dashboard_card") {
                     val fahrenheit by graph.settings.flow(Settings.batteryFahrenheit).collectAsStateWithLifecycle(Settings.batteryFahrenheit.default)
                     val battery = batteryFacts
                     DashboardCard(R.string.battery, Icons.Rounded.BatteryFull,
-                        modifier = Modifier.sharedContainer(BatteryMonitor),
+                        modifier = Modifier.sharedContainer(BatteryMonitor, dashboardCard = true),
                         headerDetail = battery?.designMah?.let { "$it mAh" },
                         onClick = { navigate(BatteryMonitor) }) {
                         BatteryReadings(battery, fahrenheit)
                     }
                 }
-                item("system") {
+                item("system", contentType = "dashboard_card") {
                     DashboardCard(R.string.system, Icons.Rounded.PhoneAndroid) {
-                        val system = facts
+                        val system = facts.value
                         RuntimeMetrics(system.uptimeMs, system.deepSleepMs)
                         KernelMetadata(system.kernel, system.wireguard)
                     }

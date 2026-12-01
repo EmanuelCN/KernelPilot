@@ -82,8 +82,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -99,7 +101,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireLayoutCoordinates
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -163,6 +167,34 @@ internal fun navigationCornerRadius(expansion: Float): Dp = toolbarHeight / 2 - 
 
 internal enum class NavigationExpansion { Collapsed, Expanded }
 
+/** Dock and center-button positions are sampled only for navigation handoffs. */
+internal class ToolbarAnchor {
+    internal var node: Modifier.Node? = null
+
+    fun bounds(): Rect? {
+        val anchor = node?.takeIf { it.isAttached } ?: return null
+        val coordinates = anchor.requireLayoutCoordinates()
+        return if (coordinates.isAttached) coordinates.boundsInRoot().takeUnless { it.isEmpty } else null
+    }
+}
+
+private data class ToolbarAnchorElement(val anchor: ToolbarAnchor) : ModifierNodeElement<ToolbarAnchorNode>() {
+    override fun create() = ToolbarAnchorNode(anchor)
+
+    override fun update(node: ToolbarAnchorNode) {
+        node.anchor.node = null
+        node.anchor = anchor
+        if (node.isAttached) anchor.node = node
+    }
+
+    override fun InspectorInfo.inspectableProperties() { name = "toolbarAnchor" }
+}
+
+private class ToolbarAnchorNode(var anchor: ToolbarAnchor) : Modifier.Node() {
+    override fun onAttach() { anchor.node = this }
+    override fun onDetach() { anchor.node = null }
+}
+
 internal val AnchoredDraggableState<NavigationExpansion>.expansion: Float
     get() {
         val distance = -anchors.positionOf(NavigationExpansion.Expanded)
@@ -180,8 +212,8 @@ internal fun FloatingNavigation(
     onBack: () -> Unit,
     onSearch: () -> Unit,
     onDestination: (Route) -> Unit,
-    onToolbarPosition: (Rect) -> Unit,
-    onCenterButtonPosition: (Rect) -> Unit,
+    toolbarAnchor: ToolbarAnchor,
+    centerButtonAnchor: ToolbarAnchor,
     centerButtonLayer: GraphicsLayer,
     selectingDestination: Boolean,
 ) {
@@ -196,7 +228,9 @@ internal fun FloatingNavigation(
         drawLayer(centerButtonLayer)
     } else Modifier
     val closesMenuOnBack = visible && !selectingDestination
-    val moving by remember(panel) { derivedStateOf { panel.expansion > 0f && panel.expansion < 1f } }
+    val moving by remember(panel) {
+        derivedStateOf { panel.isAnimationRunning || panel.expansion.let { it > 0f && it < 1f } }
+    }
     val expanded = panel.targetValue == NavigationExpansion.Expanded
     // Expose destinations to accessibility once their complete touch targets are revealed.
     val menuReady by remember(panel) { derivedStateOf { panel.expansion >= 0.995f } }
@@ -246,7 +280,9 @@ internal fun FloatingNavigation(
     val shape = remember(panel) {
         object : Shape {
             override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-                return RoundedCornerShape(navigationCornerRadius(panel.expansion)).createOutline(size, layoutDirection, density)
+                val radius = with(density) { navigationCornerRadius(panel.expansion).toPx() }
+                    .coerceAtMost(minOf(size.width, size.height) / 2f)
+                return Outline.Rounded(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius)))
             }
         }
     }
@@ -321,7 +357,7 @@ internal fun FloatingNavigation(
                     val actionWidth = 56.dp
                     Row(
                         Modifier.fillMaxWidth().height(toolbarHeight).then(drag)
-                            .onGloballyPositioned { onToolbarPosition(it.boundsInRoot()) },
+                            .then(ToolbarAnchorElement(toolbarAnchor)),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         DockButton(if (closesMenuOnBack) close else onBack, Modifier.width(actionWidth).height(48.dp),
@@ -329,7 +365,7 @@ internal fun FloatingNavigation(
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(if (closesMenuOnBack) R.string.close_navigation else R.string.back), Modifier.size(21.dp))
                         }
                         DockButton(toggle, Modifier.weight(1f).height(48.dp).focusRequester(focus)
-                            .onGloballyPositioned { onCenterButtonPosition(it.boundsInRoot()) }
+                            .then(ToolbarAnchorElement(centerButtonAnchor))
                             .then(recordCenter),
                             PaddingValues(horizontal = Space.xs)) {
                             Icon(current.icon, null, Modifier.size(19.dp))
@@ -350,6 +386,7 @@ internal fun FloatingNavigation(
     var predicting by remember { mutableStateOf(false) }
     PredictiveBackHandler(enabled = closesMenuOnBack || predicting) { events ->
         predicting = true
+        val restore = panel.targetValue
         try {
             val origin = panel.offset
             panel.anchoredDrag(dragPriority = MutatePriority.PreventUserInput) {
@@ -357,7 +394,7 @@ internal fun FloatingNavigation(
             }
             panel.animateTo(NavigationExpansion.Collapsed, panelSpec)
         } catch (cancelled: CancellationException) {
-            scope.launch { panel.animateTo(NavigationExpansion.Expanded, panelSpec) }
+            scope.launch { panel.animateTo(restore, panelSpec) }
             throw cancelled
         } finally {
             predicting = false

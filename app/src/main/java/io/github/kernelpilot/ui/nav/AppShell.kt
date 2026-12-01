@@ -41,6 +41,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
@@ -147,16 +149,15 @@ fun AppShell(start: Route) {
     val panel = remember { AnchoredDraggableState(NavigationExpansion.Collapsed) }
     val panelVisible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
     val reduced = LocalReducedMotion.current
-    val closeSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val closeSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val closePanel: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, closeSpec) } }
     // Runs in the frame where the destination's surface first draws in the menu's place, so the
     // menu, its scrim and the surface swap with no frame showing neither or both.
     val collapseForHandoff: () -> Unit = remember(panel, scope) {
         { scope.launch(start = CoroutineStart.UNDISPATCHED) { panel.snapTo(NavigationExpansion.Collapsed) } }
     }
-    val toolbarBounds = remember { mutableStateOf<Rect?>(null) }
-    // Read only when a destination is chosen.
-    val centerButtonBounds = remember { arrayOfNulls<Rect>(1) }
+    val toolbarAnchor = remember { ToolbarAnchor() }
+    val centerButtonAnchor = remember { ToolbarAnchor() }
     val centerButtonLayer = rememberGraphicsLayer()
     val sharedFrame = remember { ToolbarSharedFrame() }
     val interruptedReturn = remember { mutableStateOf<ToolbarReturn?>(null) }
@@ -165,10 +166,7 @@ fun AppShell(start: Route) {
     val systemNavBottom = WindowInsets.navigationBars.getBottom(density)
     val clearance = if (keyboard) 0.dp else toolbarClearance + with(density) { systemNavBottom.toDp() }
     LaunchedEffect(keyboard) {
-        if (keyboard) {
-            toolbarBounds.value = null
-            panel.snapTo(NavigationExpansion.Collapsed)
-        }
+        if (keyboard) panel.snapTo(NavigationExpansion.Collapsed)
     }
 
     // The toolbar transform belongs to the one navigation that opened an entry from the toolbar.
@@ -192,7 +190,7 @@ fun AppShell(start: Route) {
             // from the shared overlay's last drawn frame. If it never drew, suppress the exit.
             interruptedReturn.value = opening?.let {
                 val start = sharedFrame.bounds?.takeIf { rect -> !rect.isEmpty && rect.height > checkNotNull(it.center).height + 1f }
-                ToolbarReturn(it.key, start, toolbarBounds.value ?: it.dock)
+                ToolbarReturn(it.key, start, toolbarAnchor.bounds() ?: it.dock)
             }
             handoff.value = null
             if (backStack.size == 2) returningFromCard = leaving.takeUnless { it is ToolbarRoute }
@@ -219,9 +217,9 @@ fun AppShell(start: Route) {
             if (existing < 0) {
                 val key = if (fromToolbar) ToolbarRoute(route) else route
                 if (key is ToolbarRoute) {
-                    val center = centerButtonBounds[0]?.takeIf { panelVisible && !it.isEmpty }
+                    val center = if (panelVisible) centerButtonAnchor.bounds() else null
                     sharedFrame.bounds = null
-                    handoff.value = ToolbarHandoff(key, toolbarBounds.value, previous, center)
+                    handoff.value = ToolbarHandoff(key, toolbarAnchor.bounds(), previous, center)
                     grows = !reduced
                 }
                 backStack.add(key)
@@ -314,7 +312,7 @@ fun AppShell(start: Route) {
                         rememberSaveableStateHolderNavEntryDecorator(),
                         rememberViewModelStoreNavEntryDecorator(),
                         rememberTransitionInputDecorator(
-                            backStack, toolbarBounds, handoff, centerButtonLayer,
+                            backStack, toolbarAnchor, handoff, centerButtonLayer,
                             sharedFrame, interruptedReturn, reduced, collapseForHandoff,
                         ),
                     ),
@@ -367,8 +365,8 @@ fun AppShell(start: Route) {
                 onBack = goBack,
                 onSearch = { openFromToolbar(TweakSearch) },
                 onDestination = openFromToolbar,
-                onToolbarPosition = { toolbarBounds.value = it },
-                onCenterButtonPosition = { centerButtonBounds[0] = it },
+                toolbarAnchor = toolbarAnchor,
+                centerButtonAnchor = centerButtonAnchor,
                 centerButtonLayer = centerButtonLayer,
                 selectingDestination = handoff.value?.isShared == true,
             )
@@ -386,7 +384,7 @@ private val LocalDashboardContainer = staticCompositionLocalOf<State<NavKey?>?> 
 @Composable
 private fun rememberTransitionInputDecorator(
     backStack: List<NavKey>,
-    pill: State<Rect?>,
+    pill: ToolbarAnchor,
     handoff: MutableState<ToolbarHandoff?>,
     centerButton: GraphicsLayer,
     sharedFrame: ToolbarSharedFrame,
@@ -401,7 +399,9 @@ private fun rememberTransitionInputDecorator(
         val transition = visibility.transition
         val entryKey = entry.metadata[ToolbarEntryIdentity]
         val key = entry.metadata[ToolbarOrigin] as? ToolbarRoute
-        Box(Modifier.fillMaxSize().motionFrameRate(transition.isRunning || transition.currentState != transition.targetState)
+        val moving = transition.isSeeking || transition.isRunning || transition.currentState != transition.targetState
+        Box(Modifier.fillMaxSize().motionFrameRate(moving)
+            .then(if (entryKey == backStack.lastOrNull()) Modifier else Modifier.semantics { hideFromAccessibility() })
             .pointerInput(entryKey, backStack) {
             awaitEachGesture {
                 do {
@@ -425,12 +425,19 @@ private fun rememberTransitionInputDecorator(
 }
 
 @Composable
-fun Modifier.sharedContainer(route: Route): Modifier {
+fun Modifier.sharedContainer(route: Route, dashboardCard: Boolean = false): Modifier {
     if (LocalReducedMotion.current) return this
     val shared = LocalSharedScope.current ?: return this
+    val dashboardContainer = LocalDashboardContainer.current
+    val anchor = if (dashboardCard) {
+        var visible by remember(route) { mutableStateOf(false) }
+        val visibility = onVisibilityChanged(minFractionVisible = 0.001f) { visible = it }
+        // Keep a participating card attached when its entry is being drawn in the overlay.
+        if (!visible && !(dashboardContainer?.value == route && shared.isTransitionActive)) return visibility
+        visibility
+    } else this
     val content = LocalNavAnimatedContentScope.current
     val bounds = MaterialTheme.motionScheme.defaultSpatialSpec<Rect>()
-    val dashboardContainer = LocalDashboardContainer.current
     return with(shared) {
         val config = remember(route, dashboardContainer) {
             object : SharedTransitionScope.SharedContentConfig {
@@ -441,7 +448,7 @@ fun Modifier.sharedContainer(route: Route): Modifier {
             }
         }
         val state = rememberSharedContentState(route, config)
-        this@sharedContainer.sharedBounds(state, content, boundsTransform = { _, _ -> bounds })
+        anchor.sharedBounds(state, content, boundsTransform = { _, _ -> bounds })
     }
 }
 
@@ -543,6 +550,9 @@ internal fun toolbarRole(key: NavKey, entering: Boolean, handoff: NavKey?, backS
     else -> ToolbarRole.Held
 }
 
+internal fun returnsThroughToolbar(role: ToolbarRole, current: EnterExitState, inMotion: Boolean): Boolean =
+    role == ToolbarRole.Closing || (role == ToolbarRole.Settled && inMotion && current == EnterExitState.Visible)
+
 /** The toolbar's rounded outline spreads in every direction until it covers the destination. */
 internal fun toolbarRevealOutline(
     origin: Rect,
@@ -569,11 +579,13 @@ private fun ToolbarReturnOverlay(pose: ToolbarReturn, systemNavBottom: Int) {
     val start = pose.start ?: return
     val dock = pose.dock ?: return
     val progress = remember { Animatable(0f) }
-    val spec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val surface = MaterialTheme.colorScheme.surface
     val toolbar = floatingNavigationColor
     LaunchedEffect(pose) { progress.animateTo(1f, spec) }
-    Box(Modifier.fillMaxSize().drawBehind {
+    val finished by remember(progress) { derivedStateOf { progress.value == 1f && !progress.isRunning } }
+    if (finished) return
+    Box(Modifier.fillMaxSize().motionFrameRate(progress.isRunning).drawBehind {
         val fraction = progress.value.coerceIn(0f, 1f)
         if (fraction >= 1f) return@drawBehind
         val rect = Rect(
@@ -597,7 +609,7 @@ private fun ToolbarSurface(
     key: ToolbarRoute,
     visibility: AnimatedVisibilityScope,
     backStack: List<NavKey>,
-    pill: State<Rect?>,
+    pill: ToolbarAnchor,
     handoff: MutableState<ToolbarHandoff?>,
     sharedFrame: ToolbarSharedFrame,
     hiddenDuringReturn: Boolean,
@@ -619,23 +631,20 @@ private fun ToolbarSurface(
         !hideContent && (role == ToolbarRole.Opening || closing) && it.isShared && handoff.value === it
     }
     val opening = role == ToolbarRole.Opening && transition.currentState != EnterExitState.Visible
-    val dock = remember(closing) {
-        val bounds = if (closing) pill.value ?: opened?.dock else opened?.dock
-        bounds?.takeUnless { it.isEmpty }
-    }
-    val useAperture = activeShared == null && !hideContent && (opening || closing)
-    val spatial = if (useAperture) {
-        transition.animateFloat(transitionSpec = {
-            if (initialState == EnterExitState.PreEnter && targetState == EnterExitState.Visible) {
-                scheme.slowSpatialSpec()
-            } else {
-                scheme.defaultSpatialSpec()
-            }
-        }, label = "Toolbar aperture") { if (it == EnterExitState.Visible) 1f else 0f }
+    // Keep the aperture attached while a canceled back gesture settles to Visible.
+    val returning = returnsThroughToolbar(role, transition.currentState, transition.isSeeking || transition.isRunning)
+    val useAperture = activeShared == null && !hideContent && (opening || returning)
+    val dock = if (useAperture) remember(returning) {
+        if (returning) pill.bounds() ?: opened?.dock else opened?.dock
     } else null
-    val effects = if (useAperture) {
-        transition.animateFloat(transitionSpec = { scheme.defaultEffectsSpec() }, label = "Toolbar content") {
+    val spatial = if (useAperture) {
+        transition.animateFloat(transitionSpec = { scheme.defaultSpatialSpec() }, label = "Toolbar aperture") {
             if (it == EnterExitState.Visible) 1f else 0f
+        }
+    } else null
+    val shortcutLift = if (spatial != null && opened?.isShared == false) {
+        transition.animateFloat(transitionSpec = { scheme.defaultSpatialSpec() }, label = "Toolbar shortcut lift") {
+            if (it == EnterExitState.PreEnter) 28f else 0f
         }
     } else null
 
@@ -662,36 +671,42 @@ private fun ToolbarSurface(
     // A shared-bounds opening already has an overlay layer. The aperture's clip and content
     // layer are needed only for a return into the dock or the collapsed-toolbar shortcut.
     val aperture = if (spatial != null && dock != null) {
-        val path = remember { Path() }
-        Modifier.drawWithContent {
-            val progress = spatial.value.coerceIn(0f, 1f)
-            if (progress >= 1f) {
-                drawContent()
-                return@drawWithContent
-            }
-            val blend = effects?.value?.coerceIn(0f, 1f) ?: 1f
-            path.rewind()
-            path.addRoundRect(toolbarRevealOutline(dock, size, progress))
-            clipPath(path) {
-                drawRect(lerp(toolbarColor, colors.surface, blend))
-                this@drawWithContent.drawContent()
+        Modifier.drawWithCache {
+            val path = Path()
+            val end = toolbarRevealOutline(dock, size, 1f)
+            val radius = dock.height.coerceAtMost(dock.width) / 2f
+            val spread = end.topLeftCornerRadius.x - radius
+            onDrawWithContent {
+                val progress = spatial.value.coerceIn(0f, 1f)
+                if (progress >= 1f) {
+                    drawContent()
+                } else {
+                    val inset = spread * progress
+                    path.rewind()
+                    path.addRoundRect(RoundRect(dock.inflate(inset), CornerRadius(radius + inset)))
+                    clipPath(path) {
+                        drawRect(lerp(toolbarColor, colors.surface, toolbarContentAlpha(progress)))
+                        this@onDrawWithContent.drawContent()
+                    }
+                }
             }
         }
     } else Modifier
-    val contentLayer = if (spatial != null && effects != null) {
-        val shortcutLift = if (opening) with(LocalDensity.current) { 28.dp.toPx() } else 0f
+    val contentLayer = if (spatial != null) {
         Modifier.graphicsLayer {
-            alpha = effects.value.coerceIn(0f, 1f)
-            translationY = shortcutLift * (1f - spatial.value.coerceIn(0f, 1f))
+            alpha = toolbarContentAlpha(spatial.value.coerceIn(0f, 1f))
+            translationY = (shortcutLift?.value ?: 0f).dp.toPx()
             compositingStrategy = CompositingStrategy.ModulateAlpha
         }
     } else Modifier
     Box(
         Modifier.fillMaxSize()
             .then(shared)
-            .then(if (hideContent) Modifier.drawWithContent { } else aperture),
+            .then(if (hideContent) Modifier.drawWithContent { } else aperture)
+            .then(contentLayer),
         propagateMinConstraints = true,
-    ) {
-        Box(Modifier.fillMaxSize().then(contentLayer), propagateMinConstraints = true) { content() }
-    }
+    ) { content() }
 }
+
+/** Fade more quickly than the bounds move, using the same progress when interrupted. */
+private fun toolbarContentAlpha(progress: Float): Float = progress * (2f - progress)

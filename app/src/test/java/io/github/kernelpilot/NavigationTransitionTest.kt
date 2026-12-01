@@ -1,5 +1,6 @@
 package io.github.kernelpilot
 
+import androidx.compose.animation.EnterExitState
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -13,6 +14,7 @@ import io.github.kernelpilot.ui.nav.ToolbarHandoff
 import io.github.kernelpilot.ui.nav.ToolbarRole
 import io.github.kernelpilot.ui.nav.ToolbarRoute
 import io.github.kernelpilot.ui.nav.opensFromToolbar
+import io.github.kernelpilot.ui.nav.returnsThroughToolbar
 import io.github.kernelpilot.ui.nav.toolbarRevealOutline
 import io.github.kernelpilot.ui.nav.toolbarRole
 import org.junit.Assert.assertEquals
@@ -59,6 +61,14 @@ class NavigationTransitionTest {
         val live = ToolbarRoute(LiveMonitor)
         assertEquals(ToolbarRole.Held, toolbarRole(battery, entering = false, handoff = live, backStack = listOf(Dashboard, live)))
         assertEquals(ToolbarRole.Settled, toolbarRole(About, entering = true, handoff = null, backStack = listOf(Dashboard, About)))
+    }
+
+    @Test fun canceledPredictiveBackKeepsItsApertureUntilTheEntrySettles() {
+        assertTrue(returnsThroughToolbar(ToolbarRole.Closing, EnterExitState.Visible, inMotion = true))
+        assertTrue(returnsThroughToolbar(ToolbarRole.Settled, EnterExitState.Visible, inMotion = true))
+        assertFalse(returnsThroughToolbar(ToolbarRole.Settled, EnterExitState.Visible, inMotion = false))
+        assertFalse(returnsThroughToolbar(ToolbarRole.Settled, EnterExitState.PreEnter, inMotion = true))
+        assertFalse(returnsThroughToolbar(ToolbarRole.Held, EnterExitState.Visible, inMotion = true))
     }
 
     @Test fun toolbarApertureStartsAtTheAnchorAndExpandsAtTheSameRateOnAllEdges() {

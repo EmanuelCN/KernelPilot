@@ -136,7 +136,7 @@ fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
             }
         }
     }
-    LaunchedEffect(pager, scroll, labels.size, reduced) {
+    LaunchedEffect(selection, scroll, labels.size, edge) {
         snapshotFlow {
             val tab = bounds.getOrNull(selection.requestedPage ?: pager.currentPage)
             val viewport = scroll.viewportSize
