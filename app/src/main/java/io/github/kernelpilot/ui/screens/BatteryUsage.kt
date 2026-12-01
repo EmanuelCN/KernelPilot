@@ -29,7 +29,6 @@ import android.content.pm.ApplicationInfo
 import android.os.Process
 import android.text.format.DateFormat
 import android.util.LruCache
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -99,7 +98,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -111,6 +112,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -135,6 +138,7 @@ import io.github.kernelpilot.monitor.BatterySample
 import io.github.kernelpilot.monitor.BatteryStatsAccess
 import io.github.kernelpilot.monitor.BatteryStatsParser
 import io.github.kernelpilot.monitor.BatteryUsage
+import io.github.kernelpilot.monitor.HistorySegment
 import io.github.kernelpilot.monitor.IntervalStats
 import io.github.kernelpilot.monitor.StatsSnapshot
 import io.github.kernelpilot.monitor.StatsSnapshotStore
@@ -143,7 +147,9 @@ import io.github.kernelpilot.ui.components.submenuInsets
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.AppSheet
 import io.github.kernelpilot.ui.components.Notice
+import io.github.kernelpilot.ui.components.ResolvedText
 import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.revealInitialValue
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
@@ -181,29 +187,34 @@ internal data class UsageData(
 
 private fun usageData(ctx: Context, refreshHistory: Boolean): Flow<UsageData> = flow {
     val dir = ctx.filesDir
-    var live: BatteryUsage.Load? = null
     var android = graph.batteryUsage.cachedHistory()
+    var previous: UsageData? = null
     var firstRead = true
     while (true) {
         coroutineScope {
             val refresh = firstRead && refreshHistory
             val history = async { if (refresh) graph.batteryUsage.history(maxAgeMs = 0) else graph.batteryUsage.history() }
-            val own = BatteryHistoryStore.read(File(dir, BatteryHistoryStore.FILE))
-            val snapshots = StatsSnapshotStore.read(File(dir, StatsSnapshotStore.FILE))
+            val own = BatteryHistoryStore.read(File(dir, BatteryHistoryStore.FILE)).let { samples ->
+                previous?.own?.takeIf { it == samples } ?: samples
+            }
             val monitoring = graph.settings.get(Settings.batteryService)
             val battery = BatteryReader.batteryIntent(ctx)?.let(BatteryReader::state)
-            fun data(): UsageData {
-                val androidSamples = (android as? BatteryUsage.History.Ok)?.history?.samples.orEmpty()
-                return UsageData(AndroidBatteryHistory.merge(androidSamples, own), own, snapshots, live, android, monitoring,
+            fun data(source: BatteryUsage.History?, cached: UsageData?): UsageData {
+                val androidSamples = (source as? BatteryUsage.History.Ok)?.history?.samples.orEmpty()
+                val merged = if (cached != null && cached.android === source && cached.own === own) cached.history
+                    else AndroidBatteryHistory.merge(androidSamples, own)
+                return UsageData(merged, own, cached?.snapshots.orEmpty(), cached?.live, source, monitoring,
                     System.currentTimeMillis(), battery)
             }
-            // Show the last graph immediately on a return visit while Android refreshes it.
-            if (firstRead) emit(data())
+            // The on-device history and current level can render before the privileged dump.
+            val initial = if (firstRead) data(android, previous).also { emit(it) } else previous
             android = history.await()
-            val chart = data()
-            emit(chart)
-            live = graph.batteryUsage.get()
-            emit(chart.copy(live = live))
+            val chart = if (firstRead && android === initial?.android && initial != null) initial
+                else data(android, initial).also { emit(it) }
+            // Attribution I/O competes with the history dump and is unnecessary for the graph.
+            val snapshots = async { StatsSnapshotStore.read(File(dir, StatsSnapshotStore.FILE)) }
+            val live = graph.batteryUsage.get()
+            emit(chart.copy(live = live, snapshots = snapshots.await()).also { previous = it })
         }
         firstRead = false
         delay(60_000)
@@ -240,6 +251,7 @@ internal object BatterySelection {
     fun view(ctx: Context): StateFlow<BatteryView?> = synchronized(this) {
         shared ?: run {
             var readVisit = 0L
+            var prepared: BatteryView? = null
             combine(
                 graph.priv.state.map { it == RootState.GRANTED }.distinctUntilChanged(),
                 visit.map { it.id }.distinctUntilChanged(),
@@ -252,20 +264,29 @@ internal object BatterySelection {
             }.combine(
                 combine(graph.settings.flow(Settings.batteryPeriod), visit, ::Pair),
             ) { (id, data), (preference, current) ->
-                if (id == current.id) derive(data, Range.fromPreference(preference), current) else null
+                if (id == current.id) {
+                    derive(data, Range.fromPreference(preference), current, prepared).also { prepared = it }
+                } else null
             }.flowOn(Dispatchers.Default)
                 .stateIn(graph.scope, SharingStarted.WhileSubscribed(5_000), null)
                 .also { shared = it }
         }
     }
 
-    private fun derive(d: UsageData, range: Range, visit: BatteryVisit): BatteryView {
-        val sessions = BatteryHistoryAnalysis.sessions(d.history, d.now).sortedByDescending { it.start }
+    private fun derive(d: UsageData, range: Range, visit: BatteryVisit, previous: BatteryView?): BatteryView {
+        val sameHistory = previous != null && previous.data.history === d.history
+        val segments = if (sameHistory) previous.segments else BatteryHistoryAnalysis.segments(d.history)
+        val sessions = if (sameHistory && previous.data.now == d.now) previous.sessions
+            else BatteryHistoryAnalysis.sessionsFromSegments(segments, d.now).sortedByDescending { it.start }
         val window = window(d, range, visit.session, sessions)
         val interval = visit.period ?: window?.let { it.from to it.to }
-        return BatteryView(visit.id, d, window, interval,
-            interval?.let { BatteryHistoryAnalysis.stats(d.history, it.first, it.second) },
-            interval?.let { attribution(d, it) } ?: sinceReset(d), sessions, sampledPower(d.own, interval))
+        val sameInterval = previous != null && previous.interval == interval
+        val stats = if (sameHistory && sameInterval) previous.stats
+            else interval?.let { BatteryHistoryAnalysis.statsFromSegments(segments, it.first, it.second) }
+        val apps = if (sameInterval && previous.data.snapshots === d.snapshots && previous.data.live === d.live)
+            previous.attribution else interval?.let { attribution(d, it) } ?: sinceReset(d)
+        val power = if (sameInterval && previous.data.own === d.own) previous.sampledPower else sampledPower(d.own, interval)
+        return BatteryView(visit.id, d, window, interval, stats, apps, sessions, power, segments)
     }
 }
 
@@ -280,6 +301,7 @@ internal data class BatteryView(
     val attribution: Attribution?,
     val sessions: List<BatteryHistorySession>,
     val sampledPower: SampledPower,
+    val segments: List<HistorySegment>,
 )
 
 @Composable
@@ -359,19 +381,22 @@ private fun ScreenTimeSummary(view: BatteryView?) {
     val interval = view?.interval
     val stats = view?.stats?.takeIf { it.observedMs > 0 }
     val fallback by produceState<Pair<Long, Long>?>(null, interval, stats != null) {
-        value = if (interval != null && stats == null && BatteryStatsAccess.usageEventsAllowed(ctx))
-            withContext(Dispatchers.IO) { screenTimeFromEvents(ctx, interval.first, interval.second) } else null
+        value = if (interval != null && stats == null) withContext(Dispatchers.IO) {
+            if (BatteryStatsAccess.usageEventsAllowed(ctx)) screenTimeFromEvents(ctx, interval.first, interval.second) else null
+        } else null
     }
     MetricPair {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             Icon(Icons.Rounded.WbSunny, null, Modifier.size(22.dp), tint = AppTheme.ext.batteryScreenOn)
-            Metric(R.string.screen_on, Format.duration(stats?.screenOnTotalMs ?: fallback?.first), Modifier.weight(1f))
+            Metric(R.string.screen_on, Format.duration(stats?.screenOnTotalMs ?: fallback?.first), Modifier.weight(1f),
+                waiting = stats == null && fallback == null && view?.data?.android == null)
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             Icon(Icons.Rounded.Bedtime, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
-            Metric(R.string.screen_off, Format.duration(stats?.screenOffTotalMs ?: fallback?.second), Modifier.weight(1f))
+            Metric(R.string.screen_off, Format.duration(stats?.screenOffTotalMs ?: fallback?.second), Modifier.weight(1f),
+                waiting = stats == null && fallback == null && view?.data?.android == null)
         }
     }
 }
@@ -382,10 +407,10 @@ private fun MetricPair(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun Metric(label: Int, value: String, modifier: Modifier = Modifier) {
+private fun Metric(label: Int, value: String, modifier: Modifier = Modifier, waiting: Boolean = false) {
     Column(modifier.semantics(mergeDescendants = true) {}) {
         Text(stringResource(label), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFeatureSettings = "tnum"))
+        ResolvedText(value, waiting, style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFeatureSettings = "tnum"))
     }
 }
 
@@ -394,16 +419,17 @@ private fun OverviewMetrics(view: BatteryView?) {
     val stats = view?.stats?.takeIf { it.observedMs > 0 }
     val average = (stats?.averageMw?.div(1000) ?: view?.sampledPower?.discharge?.takeIf { it.isNotEmpty() }?.average())
         ?.let { "~%.2f W".format(it) }
+    val waiting = stats == null && view?.data?.android == null
     Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             MetricPair {
-                Metric(R.string.battery_consumed, stats?.let { Format.percent(it.drained, 1) } ?: "—", Modifier.weight(1f))
-                Metric(R.string.battery_average_power, average ?: "—", Modifier.weight(1f))
+                Metric(R.string.battery_consumed, stats?.let { Format.percent(it.drained, 1) } ?: "—", Modifier.weight(1f), waiting)
+                Metric(R.string.battery_average_power, average ?: "—", Modifier.weight(1f), waiting && average == null)
             }
             MetricPair {
-                Metric(R.string.active_drain, drainRate(stats?.screenOnRate?.toDouble()), Modifier.weight(1f))
-                Metric(R.string.idle_drain, drainRate(stats?.screenOffRate?.toDouble()), Modifier.weight(1f))
+                Metric(R.string.active_drain, drainRate(stats?.screenOnRate?.toDouble()), Modifier.weight(1f), waiting)
+                Metric(R.string.idle_drain, drainRate(stats?.screenOffRate?.toDouble()), Modifier.weight(1f), waiting)
             }
         }
     }
@@ -463,10 +489,24 @@ internal fun BatteryAppsScreen() {
     var detail by remember { mutableStateOf<UidStat?>(null) }
     var allApps by remember { mutableStateOf<AppSort?>(null) }
     var showCoverage by rememberSaveable { mutableStateOf(false) }
-    val names = remember(ctx) { AppNames(ctx) }
+    val configuration = LocalConfiguration.current
+    val names = remember(ctx, configuration) { AppNames(ctx) }
     val pager = rememberPagerState { AppSort.entries.size }
     val scope = rememberCoroutineScope()
     val requesters = remember { List(AppSort.entries.size) { BringIntoViewRequester() } }
+    val rankings = remember {
+        List(AppSort.entries.size) { mutableStateOf<AppRanking?>(null) }
+    }
+    LaunchedEffect(attribution) {
+        if (attribution == null) return@LaunchedEffect
+        val first = pager.settledPage
+        for (page in AppSort.entries.indices.sortedBy { kotlin.math.abs(it - first) }) {
+            val sort = AppSort.entries[page]
+            rankings[page].value = withContext(Dispatchers.Default) {
+                AppRanking(sort.rows(attribution), sort.total(attribution))
+            }
+        }
+    }
     val coverage = attribution?.let { a ->
         when {
             a.from >= a.to -> stringResource(R.string.battery_attribution_unknown_start, batteryDateTime(ctx, a.to))
@@ -497,26 +537,28 @@ internal fun BatteryAppsScreen() {
             }
         }
         LaunchedEffect(pager.currentPage) { requesters[pager.currentPage].bringIntoView() }
-        HorizontalPager(pager, modifier = Modifier.weight(1f), verticalAlignment = Alignment.Top) { page ->
+        HorizontalPager(pager, modifier = Modifier.weight(1f), verticalAlignment = Alignment.Top,
+            key = { AppSort.entries[it].name }) { page ->
             val sort = AppSort.entries[page]
-            val apps = remember(attribution, sort) { sort.rows(attribution) }
-            val total = remember(attribution, sort) { sort.total(attribution) }
+            val ranking = rankings[page].value
             LazyColumn(Modifier.fillMaxSize(), contentPadding = batteryListPadding()) {
                 if (attribution == null) {
-                    if (view != null) appUnavailable(view, sort)
+                    if (view != null) appUnavailable(view, sort, names)
                     else item("waiting") { BatteryListMessage(stringResource(R.string.metric_waiting)) }
-                } else if (apps.isEmpty()) {
-                    val missing = attribution.uids.isNotEmpty() && total == null
+                } else if (ranking == null) {
+                    item("waiting") { BatteryListMessage(stringResource(R.string.metric_waiting)) }
+                } else if (ranking.apps.isEmpty()) {
+                    val missing = attribution.uids.isNotEmpty() && ranking.total == null
                     item("empty") { BatteryListMessage(stringResource(
                         if (missing) R.string.battery_metric_unavailable else R.string.app_usage_empty_period)) }
                 } else {
-                    val top = apps.take(8)
-                    val overflow = apps.size > top.size
-                    itemsIndexed(top, key = { _, app -> app.uid }) { index, app ->
-                        AppRow(index, top.size + if (overflow) 1 else 0, app, names, sort, total) { detail = it }
+                    val top = ranking.top
+                    val overflow = ranking.apps.size > top.size
+                    itemsIndexed(top, key = { _, app -> app.uid }, contentType = { _, _ -> "app" }) { index, app ->
+                        AppRow(index, top.size + if (overflow) 1 else 0, app, names, sort, ranking.total) { detail = it }
                     }
-                    if (overflow) item("all") {
-                        Segment(top.size, top.size + 1, stringResource(R.string.show_all_apps, apps.size),
+                    if (overflow) item("all", contentType = "all") {
+                        Segment(top.size, top.size + 1, stringResource(R.string.show_all_apps, ranking.apps.size),
                             onClick = { allApps = sort })
                     }
                 }
@@ -531,12 +573,14 @@ internal fun BatteryAppsScreen() {
         }
     }
     detail?.let { AppDetailSheet(it, attribution, names, onDismiss = { detail = null }) }
-    allApps?.let { sort ->
-        if (attribution != null) AllAppsSheet(attribution, names, sort, onApp = { detail = it }, onDismiss = { allApps = null })
+    allApps?.takeIf { attribution != null }?.let { sort ->
+        rankings[sort.ordinal].value?.let { ranking ->
+            AllAppsSheet(ranking, names, sort, onApp = { detail = it }, onDismiss = { allApps = null })
+        }
     }
 }
 
-private fun LazyListScope.appUnavailable(view: BatteryView, sort: AppSort) {
+private fun LazyListScope.appUnavailable(view: BatteryView, sort: AppSort, names: AppNames) {
     val live = view.data.live
     item("apps-unavailable") {
         when (live) {
@@ -549,7 +593,7 @@ private fun LazyListScope.appUnavailable(view: BatteryView, sort: AppSort) {
     }
     val interval = view.interval
     if (interval != null && live != null && sort == AppSort.FOREGROUND) {
-        item("activity") { AppActivity(interval) }
+        item("activity") { AppActivity(interval, names) }
     }
 }
 
@@ -787,12 +831,15 @@ private fun GraphCard(
         view.sessions.size > 1 && (battery == null || battery.powered == current.powered)
     }
     val level = if (session != null && !session.ongoing) session.endLevel else battery?.level ?: last?.level
+    val showGraph = window != null && samples.isNotEmpty()
+    val waiting = !showGraph && data?.android == null
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.battery_level), style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
-            Text(Format.percent(level), style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
+            ResolvedText(Format.percent(level), waiting && level == null,
+                style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.primary)
         }
         if (status != null) Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
@@ -803,16 +850,19 @@ private fun GraphCard(
             }
         }
     }
-    val message = historyStatus(view)
-    if (window != null && samples.isNotEmpty()) {
-        val selected = remember(point, samples, window) {
-            point?.let { BatteryHistoryAnalysis.nearest(samples.filter { it.wall in window.from..window.to }, it) }
-        }
-        BatteryHistoryChart(samples, window.from, window.to, visit.period, selected?.wall, onPoint, onSelect)
+    val selected = remember(point, samples, window) {
+        if (window == null || point == null) null
+        else BatteryHistoryAnalysis.nearest(samples.filter { it.wall in window.from..window.to }, point)
+    }
+    if (showGraph || waiting) {
+        BatteryHistoryChart(view?.segments.orEmpty(), samples, window?.takeIf { showGraph }, visit.period, selected?.wall,
+            onPoint, onSelect)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             ActivityLegend(R.string.screen_on, AppTheme.ext.batteryScreenOn)
             ActivityLegend(R.string.battery_plugged_in, AppTheme.ext.batteryPluggedIn)
         }
+    }
+    if (showGraph) {
         selected?.let {
             Text(batteryDateTime(ctx, it.wall) + " · " + Format.percent(it.level), style = MaterialTheme.typography.titleSmallEmphasized)
             Text(listOfNotNull(
@@ -834,7 +884,9 @@ private fun GraphCard(
             }
         }
     }
-    if (message != null) Text(message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    if (!waiting) historyStatus(view)?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -848,7 +900,8 @@ private fun ActivityLegend(label: Int, color: Color) {
 /** Level and both activity tracks share one wall-time scale, including gaps and empty edges. */
 @Composable
 private fun BatteryHistoryChart(
-    samples: List<BatterySample>, from: Long, to: Long, selection: Pair<Long, Long>?, point: Long?,
+    segments: List<HistorySegment>, samples: List<BatterySample>,
+    window: Window?, selection: Pair<Long, Long>?, point: Long?,
     onPoint: (Long?) -> Unit, onSelect: (Pair<Long, Long>?) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -857,10 +910,15 @@ private fun BatteryHistoryChart(
     val activityColors = AppTheme.ext
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant, fontFeatureSettings = "tnum")
-    val percentages = listOf(0, 50, 100).map { measurer.measure("$it%", labelStyle) }
+    val percentages = remember(measurer, labelStyle) { listOf(0, 50, 100).map { measurer.measure("$it%", labelStyle) } }
     val axisWidth = with(density) { percentages.maxOf { it.size.width }.toDp() + Space.s }
     val labelHeight = with(density) { percentages.maxOf { it.size.height }.toDp() }
-    val segments = remember(samples) { BatteryHistoryAnalysis.segments(samples) }
+    val frame = Modifier.fillMaxWidth().height(142.dp + labelHeight).revealInitialValue(window == null)
+    if (window == null) {
+        Spacer(frame)
+        return
+    }
+    val (from, to) = window
     val latest = remember(samples, from, to) { samples.lastOrNull { it.wall in from..to } }
     val span = (to - from).coerceAtLeast(1L)
     val ticks = remember(ctx, from, to, measurer, labelStyle) {
@@ -874,8 +932,12 @@ private fun BatteryHistoryChart(
     val description = stringResource(R.string.battery_graph_description) + ". " + stringResource(R.string.battery_graph_hint)
     val tap by rememberUpdatedState(onPoint)
     val select by rememberUpdatedState(onSelect)
+    val selectedRange = rememberUpdatedState(selection)
+    val selectedPoint = rememberUpdatedState(remember(samples, point) {
+        point?.let { t -> samples.lastOrNull { it.wall == t } }
+    })
     var dragStart by remember { mutableStateOf<Long?>(null) }
-    Canvas(Modifier.fillMaxWidth().height(142.dp + labelHeight).semantics { contentDescription = description }
+    Spacer(frame.semantics { contentDescription = description }
         .pointerInput(from, to, axisWidth) {
             fun timeAt(x: Float) = from + (x / (size.width - axisWidth.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 .times(span).toLong()
@@ -898,30 +960,22 @@ private fun BatteryHistoryChart(
                 onDragEnd = { dragStart = null },
                 onDragCancel = { dragStart = null },
             )
-        }) {
+        }.drawWithCache {
         val stripHeight = 5.dp.toPx()
         val stripGap = 4.dp.toPx()
         val plotW = size.width - axisWidth.toPx()
-        if (plotW <= 0f) return@Canvas
+        if (plotW <= 0f) return@drawWithCache onDrawBehind {}
         val pad = 3.dp.toPx()
         val plotBottom = size.height - 2 * (stripHeight + stripGap) - labelHeight.toPx() - pad
         val stripTop = plotBottom + labelHeight.toPx() + 2 * pad
         // Unclamped coordinates let the drawing clip a segment at the window boundary.
         fun x(t: Long) = ((t - from).toDouble() / span * plotW).toFloat()
         fun y(level: Float) = plotBottom - level.coerceIn(0f, 100f) / 100f * (plotBottom - pad)
-        for (p in 0..100 step 25) {
-            val gy = y(p.toFloat())
-            drawLine(colors.outlineVariant.copy(alpha = 0.6f), Offset(0f, gy), Offset(plotW, gy), 1.dp.toPx())
-            if (p % 50 == 0) {
-                val text = percentages[p / 50]
-                drawText(text, topLeft = Offset(plotW + Space.xs.toPx(), (gy - text.size.height / 2f).coerceAtLeast(0f)))
-            }
-        }
-        drawStrip(stripTop, stripHeight, plotW, colors.surfaceContainerHighest)
-        drawStrip(stripTop + stripHeight + stripGap, stripHeight, plotW, colors.surfaceContainerHighest)
-        clipRect(0f, 0f, plotW, size.height) {
-            for (segment in segments) {
-                if (segment.end < from || segment.start > to) continue
+        val stroke = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round)
+        val screenTrack = Path()
+        val pluggedTrack = Path()
+        val plots = segments.asSequence().filter { it.end >= from && it.start <= to }
+            .map { segment ->
                 val pts = segment.samples
                 val line = Path().apply { moveTo(x(segment.start), y(pts.first().level)) }
                 val area = Path().apply {
@@ -929,24 +983,25 @@ private fun BatteryHistoryChart(
                     lineTo(x(segment.start), y(pts.first().level))
                 }
                 // Draw uninterrupted activity as a single shape, so adjacent samples have no seams.
-                fun track(top: Float, color: Color, active: (BatterySample) -> Boolean) {
+                fun track(path: Path, top: Float, active: (BatterySample) -> Boolean) {
                     var start: Long? = null
+                    fun add(left: Long, right: Long) {
+                        val begin = x(left)
+                        val end = x(right)
+                        if (end > begin) path.addRect(Rect(begin, top, end, top + stripHeight))
+                    }
                     for (i in 0 until pts.lastIndex) {
                         if (active(pts[i])) {
                             if (start == null) start = pts[i].wall
                         } else {
-                            start?.let {
-                                drawRect(color, Offset(x(it), top), Size((x(pts[i].wall) - x(it)).coerceAtLeast(0f), stripHeight))
-                            }
+                            start?.let { add(it, pts[i].wall) }
                             start = null
                         }
                     }
-                    start?.let {
-                        drawRect(color, Offset(x(it), top), Size((x(segment.end) - x(it)).coerceAtLeast(0f), stripHeight))
-                    }
+                    start?.let { add(it, segment.end) }
                 }
-                track(stripTop, activityColors.batteryScreenOn) { it.screenOn }
-                track(stripTop + stripHeight + stripGap, activityColors.batteryPluggedIn) { it.powered }
+                track(screenTrack, stripTop) { it.screenOn }
+                track(pluggedTrack, stripTop + stripHeight + stripGap) { it.powered }
                 var previous = pts.first()
                 for (i in 1 until pts.size) {
                     val sample = pts[i]
@@ -959,40 +1014,59 @@ private fun BatteryHistoryChart(
                 }
                 area.lineTo(x(segment.end), plotBottom)
                 area.close()
-                drawPath(area, colors.primary.copy(alpha = 0.14f))
-                drawPath(line, colors.primary, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round))
-                if (pts.size == 1) drawCircle(colors.primary, 2.dp.toPx(), Offset(x(segment.start), y(pts.first().level)))
+                HistoryPlot(line, area, pts.singleOrNull()?.let { Offset(x(it.wall), y(it.level)) })
+            }.toList()
+        onDrawBehind {
+            for (p in 0..100 step 25) {
+                val gy = y(p.toFloat())
+                drawLine(colors.outlineVariant.copy(alpha = 0.6f), Offset(0f, gy), Offset(plotW, gy), 1.dp.toPx())
+                if (p % 50 == 0) {
+                    val text = percentages[p / 50]
+                    drawText(text, topLeft = Offset(plotW + Space.xs.toPx(), (gy - text.size.height / 2f).coerceAtLeast(0f)))
+                }
             }
-            selection?.let { (a, b) ->
-                val left = x(a)
-                val right = x(b)
-                drawRect(colors.secondary.copy(alpha = 0.18f), Offset(left, pad),
-                    Size((right - left).coerceAtLeast(2.dp.toPx()), plotBottom - pad))
-                drawLine(colors.secondary, Offset(left, pad), Offset(left, plotBottom), 1.dp.toPx())
-                drawLine(colors.secondary, Offset(right, pad), Offset(right, plotBottom), 1.dp.toPx())
+            drawStrip(stripTop, stripHeight, plotW, colors.surfaceContainerHighest)
+            drawStrip(stripTop + stripHeight + stripGap, stripHeight, plotW, colors.surfaceContainerHighest)
+            clipRect(0f, 0f, plotW, size.height) {
+                drawPath(screenTrack, activityColors.batteryScreenOn)
+                drawPath(pluggedTrack, activityColors.batteryPluggedIn)
+                for (plot in plots) {
+                    drawPath(plot.area, colors.primary.copy(alpha = 0.14f))
+                    drawPath(plot.line, colors.primary, style = stroke)
+                    plot.point?.let { drawCircle(colors.primary, 2.dp.toPx(), it) }
+                }
+                selectedRange.value?.let { (a, b) ->
+                    val left = x(a)
+                    val right = x(b)
+                    drawRect(colors.secondary.copy(alpha = 0.18f), Offset(left, pad),
+                        Size((right - left).coerceAtLeast(2.dp.toPx()), plotBottom - pad))
+                    drawLine(colors.secondary, Offset(left, pad), Offset(left, plotBottom), 1.dp.toPx())
+                    drawLine(colors.secondary, Offset(right, pad), Offset(right, plotBottom), 1.dp.toPx())
+                }
+            }
+            latest?.let { drawCircle(colors.primary, 2.5.dp.toPx(), Offset(x(it.wall), y(it.level))) }
+            selectedPoint.value?.let {
+                val at = x(it.wall)
+                drawLine(colors.onSurface.copy(alpha = 0.6f), Offset(at, pad), Offset(at, plotBottom), 1.dp.toPx())
+                drawCircle(colors.primary, 4.dp.toPx(), Offset(at, y(it.level)))
+            }
+            var previousRight = -Space.s.toPx()
+            val lastLeft = plotW - (ticks.lastOrNull()?.second?.size?.width ?: 0)
+            ticks.forEachIndexed { index, (t, text) ->
+                val maxLeft = plotW - text.size.width
+                if (maxLeft < 0f) return@forEachIndexed
+                val left = (x(t) - text.size.width / 2f).coerceIn(0f, maxLeft)
+                if (left >= previousRight + Space.s.toPx() &&
+                    (index == 0 || index == ticks.lastIndex || left + text.size.width + Space.s.toPx() <= lastLeft)) {
+                    drawText(text, topLeft = Offset(left, plotBottom + pad))
+                    previousRight = left + text.size.width
+                }
             }
         }
-        latest?.let { drawCircle(colors.primary, 2.5.dp.toPx(), Offset(x(it.wall), y(it.level))) }
-        point?.let { t ->
-            samples.lastOrNull { it.wall == t }?.let {
-                drawLine(colors.onSurface.copy(alpha = 0.6f), Offset(x(t), pad), Offset(x(t), plotBottom), 1.dp.toPx())
-                drawCircle(colors.primary, 4.dp.toPx(), Offset(x(t), y(it.level)))
-            }
-        }
-        var previousRight = -Space.s.toPx()
-        val lastLeft = plotW - (ticks.lastOrNull()?.second?.size?.width ?: 0)
-        ticks.forEachIndexed { index, (t, text) ->
-            val maxLeft = plotW - text.size.width
-            if (maxLeft < 0f) return@forEachIndexed
-            val left = (x(t) - text.size.width / 2f).coerceIn(0f, maxLeft)
-            if (left >= previousRight + Space.s.toPx() &&
-                (index == 0 || index == ticks.lastIndex || left + text.size.width + Space.s.toPx() <= lastLeft)) {
-                drawText(text, topLeft = Offset(left, plotBottom + pad))
-                previousRight = left + text.size.width
-            }
-        }
-    }
+    })
 }
+
+private class HistoryPlot(val line: Path, val area: Path, val point: Offset?)
 
 private fun DrawScope.drawStrip(top: Float, height: Float, width: Float, color: Color) =
     drawRoundRect(color, Offset(0f, top), Size(width, height), androidx.compose.ui.geometry.CornerRadius(height / 2))
@@ -1035,24 +1109,33 @@ internal enum class AppSort(val label: Int) {
             .sortedByDescending { it.second }.map { it.first }
 }
 
+private class AppRanking(val apps: List<UidStat>, val total: Double?) {
+    val top = apps.take(8)
+}
+
 @Composable
 private fun AppRow(index: Int, count: Int, u: UidStat, names: AppNames, sort: AppSort, total: Double?, onApp: (UidStat) -> Unit) {
-    val name = names[u.uid]
+    var visible by remember(u.uid) { mutableStateOf(false) }
+    // Lazy layout can compose rows ahead of the viewport. Only visible rows ask PackageManager.
+    val name = rememberAppName(names, u.uid, visible)
     val metric = sort.metric(u)
     val share = total?.takeIf { it > 0 }?.let { metric?.div(it) }
-    val primary = when {
-        metric == null -> "—"
-        sort != AppSort.USAGE -> Format.duration(metric.toLong())
-        metric > 0.0 && metric < 0.05 -> "<0.1 mAh"
-        metric < 10 -> "%.1f mAh".format(metric)
-        else -> "%.0f mAh".format(metric)
+    val primary = remember(metric, sort, names) {
+        when {
+            metric == null -> "—"
+            sort != AppSort.USAGE -> Format.duration(metric.toLong())
+            metric > 0.0 && metric < 0.05 -> "<0.1 mAh"
+            metric < 10 -> "%.1f mAh".format(metric)
+            else -> "%.0f mAh".format(metric)
+        }
     }
     val colors = MaterialTheme.colorScheme
     SegmentedListItem(
         onClick = { onApp(u) },
         shapes = ListItemDefaults.segmentedShapes(index, count),
-        modifier = Modifier.padding(horizontal = Space.gutter).padding(bottom = if (index < count - 1) Space.segment else 0.dp),
-        leadingContent = { AppIcon(name.app) },
+        modifier = Modifier.padding(horizontal = Space.gutter).padding(bottom = if (index < count - 1) Space.segment else 0.dp)
+            .onVisibilityChanged(minFractionVisible = 0.001f) { visible = it },
+        leadingContent = { AppIcon(name?.app, names, visible, waiting = name == null) },
         colors = ListItemDefaults.segmentedColors(containerColor = colors.surfaceContainer),
         verticalAlignment = Alignment.Top,
         supportingContent = {
@@ -1064,20 +1147,20 @@ private fun AppRow(index: Int, count: Int, u: UidStat, names: AppNames, sort: Ap
                         Box(Modifier.fillMaxWidth(share.toFloat().coerceIn(0f, 1f)).height(4.dp)
                             .background(colors.primary, CircleShape))
                     }
-                    Text("%.1f%%".format(share * 100), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    Text(remember(share, names) { "%.1f%%".format(share * 100) }, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.onSurfaceVariant, textAlign = TextAlign.End)
                 }
                 MetricPair {
                     AppDuration(R.string.detail_foreground, u.fgMs, Modifier.weight(1f))
-                    AppDuration(R.string.detail_background, listOfNotNull(u.bgMs, u.fgsMs)
-                        .takeIf { it.isNotEmpty() }?.sum(), Modifier.weight(1f))
+                    AppDuration(R.string.detail_background,
+                        u.bgMs?.let { it + (u.fgsMs ?: 0L) } ?: u.fgsMs, Modifier.weight(1f))
                 }
             }
         },
     ) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            Text(name.label, Modifier.weight(1f).alignByBaseline().padding(end = Space.s),
+            Text(name?.label.orEmpty(), Modifier.weight(1f).alignByBaseline().padding(end = Space.s),
                 style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(primary, Modifier.alignByBaseline(), style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
                 textAlign = TextAlign.End)
@@ -1094,15 +1177,13 @@ private fun AppDuration(label: Int, ms: Long?, modifier: Modifier) {
 }
 
 @Composable
-private fun AllAppsSheet(attribution: Attribution, names: AppNames, sort: AppSort, onApp: (UidStat) -> Unit, onDismiss: () -> Unit) {
+private fun AllAppsSheet(ranking: AppRanking, names: AppNames, sort: AppSort, onApp: (UidStat) -> Unit, onDismiss: () -> Unit) {
     AppSheet(onDismiss) { close ->
-        val sorted = remember(attribution, sort) { sort.rows(attribution) }
-        val total = remember(attribution, sort) { sort.total(attribution) }
         Text(stringResource(R.string.app_battery_usage), Modifier.padding(horizontal = Space.xl).padding(bottom = Space.s),
             style = MaterialTheme.typography.titleLargeEmphasized)
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = Space.xl)) {
-            itemsIndexed(sorted, key = { _, u -> u.uid }) { i, u ->
-                AppRow(i, sorted.size, u, names, sort, total) { close { onApp(it) } }
+            itemsIndexed(ranking.apps, key = { _, u -> u.uid }, contentType = { _, _ -> "app" }) { i, u ->
+                AppRow(i, ranking.apps.size, u, names, sort, ranking.total) { close { onApp(it) } }
             }
         }
     }
@@ -1110,15 +1191,15 @@ private fun AllAppsSheet(attribution: Attribution, names: AppNames, sort: AppSor
 
 @Composable
 private fun AppDetailSheet(u: UidStat, attribution: Attribution?, names: AppNames, onDismiss: () -> Unit) {
-    val name = names[u.uid]
+    val name = rememberAppName(names, u.uid)
     AppSheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.xl).padding(bottom = Space.xl),
             verticalArrangement = Arrangement.spacedBy(Space.m)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                AppIcon(name.app)
+                AppIcon(name?.app, names, waiting = name == null)
                 Column(Modifier.weight(1f)) {
-                    Text(name.label, style = MaterialTheme.typography.titleLargeEmphasized)
-                    name.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Text(name?.label.orEmpty(), style = MaterialTheme.typography.titleLargeEmphasized)
+                    name?.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
             val total = attribution?.totalMah?.takeIf { it > 0 }
@@ -1188,22 +1269,25 @@ private fun DetailRow(label: String, value: String, mono: Boolean = false) {
  * interval. It is shown as activity, never as battery attribution.
  */
 @Composable
-private fun AppActivity(interval: Pair<Long, Long>) {
+private fun AppActivity(interval: Pair<Long, Long>, names: AppNames) {
     val ctx = LocalContext.current
-    val allowed = remember { BatteryStatsAccess.usageEventsAllowed(ctx) }
-    if (!allowed) return
-    val rows by produceState<List<Pair<String, Long>>?>(null, interval) {
-        value = withContext(Dispatchers.IO) { foregroundTime(ctx, interval.first, interval.second) }
+    val rows by produceState<List<Pair<AppName, Long>>?>(null, interval, names) {
+        value = withContext(Dispatchers.IO) {
+            if (BatteryStatsAccess.usageEventsAllowed(ctx)) {
+                foregroundTime(ctx, interval.first, interval.second).take(8).map { (pkg, ms) ->
+                    names.packageName(pkg) to ms
+                }
+            } else null
+        }
     }
+    val list = rows ?: return
     Column(Modifier.padding(horizontal = Space.gutter), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Text(stringResource(R.string.app_activity_note), Modifier.padding(horizontal = Space.xs, vertical = Space.s),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val list = rows.orEmpty().take(8)
-        list.forEachIndexed { i, (pkg, ms) ->
-            val app = remember(pkg) { runCatching { ctx.packageManager.getApplicationInfo(pkg, 0) }.getOrNull() }
-            Segment(i, list.size, app?.loadLabel(ctx.packageManager)?.toString() ?: pkg,
+        list.forEachIndexed { i, (name, ms) ->
+            Segment(i, list.size, name.label,
                 supporting = stringResource(R.string.metric_foreground, Format.duration(ms / 1000 * 1000)),
-                leading = { AppIcon(app) }, horizontalPadding = 0.dp)
+                leading = { AppIcon(name.app, names) }, horizontalPadding = 0.dp)
         }
     }
 }
@@ -1261,10 +1345,33 @@ private fun LazyListScope.componentSection(attribution: Attribution?) {
 /** How a batterystats uid reads in the UI. */
 internal data class AppName(val label: String, val detail: String?, val app: ApplicationInfo?)
 
-/** Resolves uids once per screen; PackageManager is not queried again while scrolling. */
-internal class AppNames(private val ctx: Context) {
-    private val cache = HashMap<Int, AppName>()
-    operator fun get(uid: Int): AppName = cache.getOrPut(uid) { resolve(uid) }
+private val packageLabels = Dispatchers.IO.limitedParallelism(1)
+private val packageIcons = Dispatchers.IO.limitedParallelism(1)
+
+/** Shared across tabs and sheets for the current visit and resource configuration. */
+private class AppNames(private val ctx: Context) {
+    private val uids = LruCache<Int, AppName>(256)
+    private val packages = LruCache<String, AppName>(256)
+    private val icons = LruCache<ApplicationInfo, ImageBitmap>(96)
+    fun cached(uid: Int): AppName? = uids[uid]
+    fun cachedIcon(app: ApplicationInfo): ImageBitmap? = icons[app]
+
+    suspend fun uid(uid: Int): AppName = withContext(packageLabels) {
+        uids[uid] ?: resolve(uid).also { uids.put(uid, it) }
+    }
+
+    suspend fun packageName(pkg: String): AppName = withContext(packageLabels) { resolvePackage(pkg) }
+
+    suspend fun icon(app: ApplicationInfo): ImageBitmap? = withContext(packageIcons) {
+        icons[app] ?: runCatching { app.loadIcon(ctx.packageManager).toBitmap(96, 96).asImageBitmap() }
+            .getOrNull()?.also { icons.put(app, it) }
+    }
+
+    private fun resolvePackage(pkg: String): AppName = packages[pkg] ?: run {
+        val pm = ctx.packageManager
+        val app = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+        AppName(app?.loadLabel(pm)?.toString() ?: pkg, null, app).also { packages.put(pkg, it) }
+    }
 
     private fun resolve(uid: Int): AppName {
         val pm = ctx.packageManager
@@ -1273,10 +1380,10 @@ internal class AppNames(private val ctx: Context) {
         val myUser = Process.myUid() / 100_000
         // Another user's uid (work profile, secondary user) resolves through the same app id here.
         val local = if (user != myUser) myUser * 100_000 + uid % 100_000 else uid
-        val infos = pm.getPackagesForUid(local).orEmpty().mapNotNull { runCatching { pm.getApplicationInfo(it, 0) }.getOrNull() }
-        val app = infos.firstOrNull()
-        val appLabel = app?.loadLabel(pm)?.toString()
-        val shared = pm.getNameForUid(local)?.substringBefore(':')
+        val infos = pm.getPackagesForUid(local).orEmpty().map(::resolvePackage).filter { it.app != null }
+        val app = infos.firstOrNull()?.app
+        val appLabel = infos.firstOrNull()?.label
+        val shared = if (infos.size != 1) pm.getNameForUid(local)?.substringBefore(':') else null
         val userNote = if (user != myUser) ctx.getString(R.string.usage_other_user, user) else null
         val label = when {
             uid % 100_000 == 0 -> ctx.getString(R.string.usage_root)
@@ -1298,21 +1405,26 @@ internal class AppNames(private val ctx: Context) {
     }
 }
 
-private val iconCache = LruCache<String, ImageBitmap>(96)
+@Composable
+private fun rememberAppName(names: AppNames, uid: Int, visible: Boolean = true): AppName? {
+    var name by remember(names, uid) { mutableStateOf(names.cached(uid)) }
+    LaunchedEffect(names, uid, visible) {
+        if (visible && name == null) name = names.uid(uid)
+    }
+    return name
+}
 
 @Composable
-internal fun AppIcon(app: ApplicationInfo?) {
-    val ctx = LocalContext.current
+private fun AppIcon(app: ApplicationInfo?, names: AppNames, visible: Boolean = true, waiting: Boolean = false) {
     val size = Modifier.size(36.dp)
     if (app == null) {
-        Box(size.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
+        if (waiting) Spacer(size)
+        else Box(size.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
         return
     }
-    val icon by produceState(iconCache[app.packageName], app.packageName) {
-        if (value == null) value = withContext(Dispatchers.IO) {
-            runCatching { app.loadIcon(ctx.packageManager).toBitmap(96, 96).asImageBitmap() }.getOrNull()
-                ?.also { iconCache.put(app.packageName, it) }
-        }
+    var icon by remember(names, app) { mutableStateOf(names.cachedIcon(app)) }
+    LaunchedEffect(names, app, visible) {
+        if (visible && icon == null) icon = names.icon(app)
     }
     icon?.let { Image(it, null, size) } ?: Spacer(size)
 }

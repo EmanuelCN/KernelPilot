@@ -31,9 +31,10 @@ object AndroidBatteryHistory {
     private val runningOn = Regex("""(?:^|\s)\+running""")
     private val runningOff = Regex("""(?:^|\s)-running""")
     private val field = Regex("""(?:^|\s)(volt|charge|temp|plug|status)=([\w.-]+)""")
+    private val durationSeparator = Regex("(\\d)(d|h|m|s)(?=\\d)")
 
     private fun offsetMs(token: String): Long? = if (token == "0") 0 else
-        BatteryStatsParser.parseDuration(token.removePrefix("+").replace(Regex("(\\d)(d|h|m|s)(?=\\d)"), "$1$2 "))
+        BatteryStatsParser.parseDuration(token.removePrefix("+").replace(durationSeparator, "$1$2 "))
 
     fun parse(lines: Sequence<String>, zone: TimeZone = TimeZone.getDefault(), now: Long = System.currentTimeMillis()): Result {
         val cal = Calendar.getInstance(zone)
@@ -54,12 +55,13 @@ object AndroidBatteryHistory {
         fun emit(t: Long, force: Boolean) {
             if (lvl < 0) return
             if (segmentBase == Long.MIN_VALUE) segmentBase = t
-            val s = BatterySample(t, t - segmentBase, awake, boot, lvl.toFloat(), screen, powered, charging,
-                chargeUah = charge?.times(1000), voltageMv = volt, tempC = temp, segmentStart = newSegment)
+            val level = lvl.toFloat()
             val p = last
-            if (force || p == null || newSegment || p.level != s.level || p.screenOn != s.screenOn || p.powered != s.powered ||
-                p.charging != s.charging || t - p.wall >= BatteryHistoryPolicy.HEARTBEAT_MS) {
-                out += s; last = s; newSegment = false
+            if (force || p == null || newSegment || p.level != level || p.screenOn != screen || p.powered != powered ||
+                p.charging != charging || t - p.wall >= BatteryHistoryPolicy.HEARTBEAT_MS) {
+                val sample = BatterySample(t, t - segmentBase, awake, boot, level, screen, powered, charging,
+                    chargeUah = charge?.times(1000), voltageMv = volt, tempC = temp, segmentStart = newSegment)
+                out += sample; last = sample; newSegment = false
             }
         }
 

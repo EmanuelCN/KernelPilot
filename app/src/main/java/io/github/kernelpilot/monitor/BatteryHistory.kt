@@ -131,8 +131,9 @@ class BatteryHistoryStore(private val file: File, private val retentionMs: Long 
         const val FILE = "battery_history.csv"
         const val RETENTION_MS = 7 * 24 * 3_600_000L
 
-        fun read(file: File): List<BatterySample> =
-            runCatching { file.readLines().mapNotNull(BatterySample::decode) }.getOrDefault(emptyList()).sortedBy { it.wall }
+        fun read(file: File): List<BatterySample> = runCatching {
+            file.useLines { lines -> lines.mapNotNull(BatterySample::decode).toList().sortedBy { it.wall } }
+        }.getOrDefault(emptyList())
     }
 }
 
@@ -209,7 +210,10 @@ object BatteryHistoryAnalysis {
         return out
     }
 
-    fun sessions(samples: List<BatterySample>, now: Long = Long.MAX_VALUE): List<BatteryHistorySession> {
+    fun sessions(samples: List<BatterySample>, now: Long = Long.MAX_VALUE): List<BatteryHistorySession> =
+        sessionsFromSegments(segments(samples), now)
+
+    internal fun sessionsFromSegments(segments: List<HistorySegment>, now: Long): List<BatteryHistorySession> {
         val out = ArrayList<BatteryHistorySession>()
         fun session(first: BatterySample, last: BatterySample, gaps: Boolean, ongoing: Boolean = false): BatteryHistorySession {
             val startCharge = first.chargeUah?.takeIf { it > 0 }
@@ -221,7 +225,7 @@ object BatteryHistoryAnalysis {
         var start: BatterySample? = null
         var prev: BatterySample? = null
         var gaps = false
-        for ((index, segment) in segments(samples).withIndex()) {
+        for ((index, segment) in segments.withIndex()) {
             for ((i, s) in segment.samples.withIndex()) {
                 val p = prev
                 val first = start
@@ -251,13 +255,15 @@ object BatteryHistoryAnalysis {
         return out
     }
 
-    fun stats(samples: List<BatterySample>, from: Long, to: Long): IntervalStats {
+    fun stats(samples: List<BatterySample>, from: Long, to: Long): IntervalStats =
+        statsFromSegments(segments(samples), from, to)
+
+    internal fun statsFromSegments(segments: List<HistorySegment>, from: Long, to: Long): IntervalStats {
         var observed = 0L; var on = 0L; var off = 0L; var offAwake = 0L; var charging = 0L; var discharging = 0L
         var onDrain = 0f; var offDrain = 0f; var charged = 0f
         var mah = 0.0; var mwh = 0.0; var counterMissing = false; var voltageMissing = false
         var gapMs = 0L; var gaps = 0
         var onTotal = 0L; var offTotal = 0L
-        val segments = segments(samples)
         var previousEnd: Long? = null
         for (segment in segments) {
             if (segment.end < from || segment.start > to) { previousEnd = segment.end; continue }
@@ -266,12 +272,15 @@ object BatteryHistoryAnalysis {
                 if (gapEnd > gapStart) { gapMs += gapEnd - gapStart; gaps++ }
             }
             previousEnd = segment.end
-            segment.samples.zipWithNext { a, b ->
+            val samples = segment.samples
+            for (i in 1 until samples.size) {
+                val a = samples[i - 1]
+                val b = samples[i]
                 val span = b.wall - a.wall
                 val dt = b.elapsed - a.elapsed
-                if (span <= 0 || dt <= 0) return@zipWithNext
+                if (span <= 0 || dt <= 0) continue
                 val clipped = (minOf(b.wall, to) - maxOf(a.wall, from)).coerceAtLeast(0)
-                if (clipped == 0L) return@zipWithNext
+                if (clipped == 0L) continue
                 val f = clipped.toDouble() / span
                 val ms = (dt * f).toLong()
                 observed += ms
@@ -279,7 +288,7 @@ object BatteryHistoryAnalysis {
                 if (a.powered) {
                     charging += ms
                     charged += ((b.level - a.level) * f).toFloat().coerceAtLeast(0f)
-                    return@zipWithNext
+                    continue
                 }
                 discharging += ms
                 val drop = ((a.level - b.level) * f).toFloat().coerceAtLeast(0f)
@@ -291,7 +300,10 @@ object BatteryHistoryAnalysis {
                 if (ca == null || cb == null || ca <= 0 || cb <= 0) counterMissing = true else {
                     val used = (ca - cb) / 1000.0 * f
                     mah += used.coerceAtLeast(0.0)
-                    val volts = listOfNotNull(a.voltageMv, b.voltageMv).takeIf { it.isNotEmpty() }?.average()?.div(1000)
+                    val va = a.voltageMv
+                    val vb = b.voltageMv
+                    val volts = if (va != null && vb != null) (va.toDouble() + vb) / 2 / 1000
+                        else (va ?: vb)?.div(1000.0)
                     if (volts == null) voltageMissing = true else mwh += used.coerceAtLeast(0.0) * volts
                 }
             }
