@@ -97,6 +97,7 @@ import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Processes
+import io.github.kernelpilot.monitor.PerfMonService
 import io.github.kernelpilot.ui.components.ChartLine
 import io.github.kernelpilot.ui.components.ChartMath
 import io.github.kernelpilot.ui.components.ChartUnit
@@ -130,6 +131,7 @@ import kotlin.math.roundToInt
 
 // Keep the stored preference IDs stable. Removed destinations resolve to their new parent.
 internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
+    PERFMON(R.string.tab_perfmon, 0),
     PROCESSES(R.string.tab_processes, 1),
     CPU_STATS(R.string.tab_cpu_stats, 3),
     HARDWARE(R.string.tab_cpu_gpu, 2),
@@ -144,7 +146,7 @@ internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
             4 -> HARDWARE
             6 -> MEMORY
             8 -> DRAM_IO
-            else -> entries.firstOrNull { it.preferenceId == id } ?: HARDWARE
+            else -> entries.firstOrNull { it.preferenceId == id } ?: PERFMON
         }
     }
 }
@@ -173,6 +175,7 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier) {
         HorizontalPager(pager, Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize(),
             beyondViewportPageCount = 0, key = { pages[it].preferenceId }) { page ->
             when (pages[page]) {
+                MonitorPage.PERFMON -> PerfMonTab()
                 MonitorPage.HARDWARE -> CpuGpuTab(compact(Settings.monitorCpuGpuCompact)) {
                     toggleCompact(Settings.monitorCpuGpuCompact)
                 }
@@ -194,6 +197,130 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier) {
 
 @Composable
 private fun <T> pref(p: Pref<T>): T = graph.settings.flow(p).collectAsStateWithLifecycle(p.default).value
+
+@Composable
+private fun PerfMonTab() {
+    val preferences by graph.settingsSnapshot.collectAsStateWithLifecycle()
+    val saved = preferences ?: return Loading(Modifier.fillMaxSize())
+    fun <T> value(pref: Pref<T>): T = saved[pref.key] ?: pref.default
+
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val enabled by PerfMonService.running.collectAsStateWithLifecycle()
+    val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (AndroidSettings.canDrawOverlays(ctx)) PerfMonService.start(ctx)
+    }
+    fun <T> set(p: Pref<T>, v: T) = scope.launch { graph.settings.set(p, v) }
+    val refresh = value(Settings.refreshMs)
+    val opacity = value(Settings.perfmonOpacity)
+    DisposableEffect(Unit) {
+        onDispose {
+            PerfMonService.endOpacityPreview()
+            PerfMonService.endSizePreview(true)
+            PerfMonService.endSizePreview(false)
+        }
+    }
+    val width = value(Settings.perfmonWidthDp).takeIf { it > 0 } ?: Settings.perfmonWidthDp.default
+    val height = value(Settings.perfmonHeightDp).takeIf { it > 0 } ?: Settings.perfmonHeightDp.default
+    var intervalSheet by remember { mutableStateOf(false) }
+    var slidersExpanded by rememberSaveable { mutableStateOf(false) }
+    val appearanceMotion = motion
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + Space.l)) {
+        section(R.string.perfmon_window)
+        item {
+            SwitchSegment(0, 2, stringResource(R.string.perfmon_window), enabled, supporting = stringResource(R.string.perfmon_window_summary), onChange = { on ->
+                if (on && !AndroidSettings.canDrawOverlays(ctx)) {
+                    overlayLauncher.launch(Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${ctx.packageName}".toUri()))
+                } else {
+                    if (on) PerfMonService.start(ctx) else PerfMonService.stop(ctx)
+                }
+            })
+        }
+        item { Segment(1, 2, stringResource(R.string.refresh_interval), supporting = stringResource(R.string.refresh_interval_value, refresh), onClick = { intervalSheet = true }) }
+        section(R.string.appearance)
+        item("perfmon_appearance") {
+            val state = stringResource(if (slidersExpanded) R.string.appearance_expanded else R.string.appearance_collapsed)
+            Column {
+                Segment(0, 1, stringResource(R.string.appearance_sliders),
+                    modifier = Modifier.semantics { stateDescription = state },
+                    onClick = { slidersExpanded = !slidersExpanded },
+                    trailing = { Icon(if (slidersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null) },
+                )
+                Spacer(Modifier.height(Space.xs))
+                AnimatedVisibility(
+                    visible = slidersExpanded,
+                    enter = appearanceMotion.enterExpand(Alignment.Top),
+                    exit = appearanceMotion.exitCollapse(Alignment.Top),
+                ) {
+                    Surface(
+                        // Collapse the gap below the sliders as part of the same animation.
+                        modifier = Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, bottom = Space.xs),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Column {
+                            SliderRow(stringResource(R.string.window_opacity), opacity, 0.2f..1f, { "${(it * 100).roundToInt()}%" },
+                                onChange = PerfMonService::previewOpacity, horizontalPadding = Space.l) { value ->
+                                scope.launch {
+                                    try {
+                                        graph.settings.set(Settings.perfmonOpacity, PerfMonService.windowOpacity(value))
+                                    } finally {
+                                        PerfMonService.endOpacityPreview(value)
+                                    }
+                                }
+                            }
+                            for (horizontal in listOf(true, false)) {
+                                val label = if (horizontal) R.string.width else R.string.height
+                                val size = if (horizontal) width else height
+                                val range = if (horizontal) 80f..360f else 120f..600f
+                                SliderRow(stringResource(label), size.toFloat(), range, { "${it.roundToInt()} dp" },
+                                    onChange = { PerfMonService.previewSize(horizontal, it.roundToInt()) }, horizontalPadding = Space.l) { value ->
+                                    val dp = value.roundToInt()
+                                    scope.launch {
+                                        try {
+                                            graph.settings.set(if (horizontal) Settings.perfmonWidthDp else Settings.perfmonHeightDp, dp)
+                                        } finally {
+                                            PerfMonService.endSizePreview(horizontal, dp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Segment(0, 1, stringResource(R.string.restore_defaults), onClick = {
+                    scope.launch {
+                        graph.settings.set(Settings.perfmonOpacity, Settings.perfmonOpacity.default)
+                        graph.settings.set(Settings.perfmonWidthDp, Settings.perfmonWidthDp.default)
+                        graph.settings.set(Settings.perfmonHeightDp, Settings.perfmonHeightDp.default)
+                        graph.settings.set(Settings.refreshMs, Settings.refreshMs.default)
+                    }
+                })
+            }
+        }
+        section(R.string.components_visibility)
+        val comps = listOf(
+            Settings.perfmonCpus to R.string.comp_cpus, Settings.perfmonClusters to R.string.comp_clusters, Settings.perfmonFreq to R.string.comp_freq,
+            Settings.perfmonLoad to R.string.comp_load, Settings.perfmonTemp to R.string.comp_temp,
+            Settings.perfmonBatteryTemp to R.string.battery_temperature,
+            Settings.perfmonGpu to R.string.comp_gpu, Settings.perfmonRam to R.string.comp_ram,
+            Settings.perfmonBus to R.string.memory_interconnect,
+            Settings.perfmonFps to R.string.comp_fps,
+            Settings.perfmonPower to R.string.perfmon_power,
+        )
+        itemsIndexed(comps) { i, (p, label) ->
+            val v = value(p)
+            SwitchSegment(i, comps.size, stringResource(label), v, onChange = { set(p, it) },
+                supporting = when (p) {
+                    Settings.perfmonFps -> stringResource(R.string.fps_hint)
+                    Settings.perfmonPower -> stringResource(R.string.perfmon_power_hint)
+                    else -> null
+                })
+        }
+    }
+    if (intervalSheet) ChoiceSheet(stringResource(R.string.refresh_interval), listOf(500L, 1000L, 2000L, 3000L, 5000L), refresh, { "$it ms" },
+        { v -> scope.launch { graph.settings.set(Settings.refreshMs, v) }; intervalSheet = false }, { intervalSheet = false })
+}
 
 @Composable
 fun SliderRow(label: String, current: Float, range: ClosedFloatingPointRange<Float>,

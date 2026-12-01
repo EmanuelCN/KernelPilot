@@ -9,6 +9,7 @@ import io.github.kernelpilot.monitor.BatterySample
 import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.CurrentCalibrator
 import io.github.kernelpilot.monitor.CurrentScale
+import io.github.kernelpilot.ui.screens.MonitorPage
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -172,5 +173,14 @@ class BatteryMonitorFixesTest {
         val load = usage.get()
         assertTrue(load is BatteryUsage.Load.Failed)
         assertEquals(load, usage.last.value)
+    }
+
+    // ------------------------------------------------------------ Live monitor
+
+    @Test fun liveMonitorStartsWithPerfMonThenProcessesAndKeepsStoredIds() {
+        assertEquals(listOf(MonitorPage.PERFMON, MonitorPage.PROCESSES), MonitorPage.entries.take(2))
+        assertEquals(1, MonitorPage.PROCESSES.preferenceId)
+        assertEquals(MonitorPage.PROCESSES, MonitorPage.fromPreference(1))
+        assertEquals(MonitorPage.entries.size, MonitorPage.entries.map { it.preferenceId }.toSet().size)
     }
 }

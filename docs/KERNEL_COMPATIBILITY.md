@@ -141,3 +141,11 @@ notification drawer.
 The ADB battery-statistics fallback calls a process API introduced in
 Android 8.0 (API 26). On Android 7.0 and 7.1, basic measurements and
 the separately authorized root path remain available where supported.
+
+## PerfMon and display timing
+
+PerfMon uses Android's overlay permission. Display FPS comes from
+SurfaceFlinger presentation timestamps where available. Older systems
+can use layer latency, HWUI frame stats or supported Qualcomm display
+counters. Protected timing sources require root. The configured
+display refresh rate is a separate value.
