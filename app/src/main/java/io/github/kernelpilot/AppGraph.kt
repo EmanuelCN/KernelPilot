@@ -34,6 +34,8 @@ import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.ValueKind
 import io.github.kernelpilot.monitor.Monitor
+import io.github.kernelpilot.monitor.BatteryUsage
+import io.github.kernelpilot.monitor.BatteryStatsAccess
 import io.github.kernelpilot.flash.Flasher
 import io.github.kernelpilot.flash.FlashOps
 import io.github.kernelpilot.core.shell.RootState
@@ -80,6 +82,7 @@ class AppGraph(context: Context) {
         val moduleNames = File("/sys/module").list()?.sorted()?.joinToString(",").orEmpty()
         "$kernelIdentity\u0000$bootCount\u0000$moduleNames"
     }
+    val batteryUsage = BatteryUsage(priv, adb = { BatteryStatsAccess.adbGranted(app) })
     val flasher = Flasher(app, priv)
     val flashOps = FlashOps(app, scope) { flasher.logsDir }
 

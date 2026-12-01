@@ -78,6 +78,7 @@ import io.github.kernelpilot.data.SavedProp
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Props
+import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.scripts.Scripts
 import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.SubmenuHeading
@@ -448,8 +449,10 @@ fun SettingsScreen() {
             item { Segment(4, 6, stringResource(R.string.live_monitor_start), supporting = tabNames[startTab], onClick = { sheet = "tab" }) }
             item { Segment(5, 6, stringResource(R.string.refresh_interval), supporting = stringResource(R.string.refresh_interval_value, v(Settings.refreshMs)), onClick = { sheet = "refresh" }) }
             section(R.string.cpu_temperature)
+            item { SwitchSegment(0, 2, stringResource(R.string.show_notification), v(Settings.tempNotification), { on ->
+                scope.launch { graph.settings.set(Settings.tempNotification, on); MonitorService.startIfEnabled(ctx) } }, supporting = stringResource(R.string.show_notification_summary)) }
             item { val f = v(Settings.fahrenheit)
-                Segment(0, 1, stringResource(R.string.unit), supporting = stringResource(if (f) R.string.fahrenheit else R.string.celsius), onClick = { set(Settings.fahrenheit, !f) }) }
+                Segment(1, 2, stringResource(R.string.unit), supporting = stringResource(if (f) R.string.fahrenheit else R.string.celsius), onClick = { set(Settings.fahrenheit, !f) }) }
             section(R.string.apply_on_boot)
             if (reason.isNotBlank() && !bootOn) item { Notice(Icons.Rounded.Info, reason, color = MaterialTheme.colorScheme.errorContainer) }
             item { SwitchSegment(0, 4, stringResource(R.string.apply_on_boot_enabled), bootOn, { on ->

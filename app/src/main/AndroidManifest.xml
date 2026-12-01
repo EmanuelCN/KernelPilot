@@ -10,6 +10,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Battery usage is attributed to uids; naming them needs every package, including those
+         without a launcher entry (services, system components, shared uids). -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- Unrooted advanced battery statistics: granted only over ADB (pm grant / appops), which lets
+         the app's own `dumpsys batterystats` pass BatteryStatsService's dump and usage-stats checks.
+         Root users never need them. -->
+    <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+
     <!-- Launchable apps for per-app profiles. -->
     <queries>
         <intent>
@@ -49,6 +59,10 @@
 
         <service android:name=".boot.BootApplyService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Applies user-chosen kernel settings after boot" />
+        </service>
+        <service android:name=".monitor.MonitorService" android:exported="false"
+            android:process=":battery_monitor" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Battery statistics and CPU temperature notification" />
         </service>
         <service android:name=".flash.FlashService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a user-started partition backup, restore or flash running to completion" />

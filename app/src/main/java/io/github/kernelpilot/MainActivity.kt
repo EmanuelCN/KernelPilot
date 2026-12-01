@@ -20,15 +20,22 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.ui.nav.AppShell
 import io.github.kernelpilot.ui.nav.Dashboard
 import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.theme.KernelTheme
 import kotlinx.coroutines.launch
+import java.io.File
 
 class KernelPilotApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        val processName = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName() else runCatching {
+            File("/proc/self/cmdline").readText().substringBefore('\u0000')
+        }.getOrNull()
+        // The battery service initializes its own dependencies, without the UI and root graph.
+        if (processName == packageName + MonitorService.PROCESS_SUFFIX) return
         initGraph(this)
         Channels.ensure(this)
         // Keep the shared monitor interval in sync with the setting.
@@ -45,6 +52,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         graph.activityVisible.value = true
+        MonitorService.startIfEnabled(this)
     }
 
     override fun onPause() {

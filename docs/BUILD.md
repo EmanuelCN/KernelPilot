@@ -39,3 +39,11 @@ apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 
 The signed release APK uses the `io.github.kernelpilot` application ID.
 Without a signing configuration, Gradle produces an unsigned release build.
+
+## Android API checks
+
+Use `./gradlew :app:lintDebug` to check API compatibility. It reports
+the API 26 process call in the ADB battery-statistics fallback. See
+[Battery monitoring and attribution][battery] for the current limits.
+
+[battery]: KERNEL_COMPATIBILITY.md#battery-monitoring-and-attribution

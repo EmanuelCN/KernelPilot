@@ -56,6 +56,15 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         initGraph(context)
+        val pending = goAsync()
+        val app = context.applicationContext
+        graph.scope.launch {
+            try {
+                io.github.kernelpilot.monitor.MonitorService.updateStart(app)
+            } finally {
+                pending.finish()
+            }
+        }
         try {
             ContextCompat.startForegroundService(context, Intent(context, BootApplyService::class.java))
         } catch (e: RuntimeException) {

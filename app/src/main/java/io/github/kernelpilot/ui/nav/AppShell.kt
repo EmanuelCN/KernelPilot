@@ -79,6 +79,13 @@ import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.NavActions
 import io.github.kernelpilot.ui.screens.AboutScreen
 import io.github.kernelpilot.ui.screens.BackupsScreen
+import io.github.kernelpilot.ui.screens.BatteryAppsScreen
+import io.github.kernelpilot.ui.screens.BatteryDetailsDestination
+import io.github.kernelpilot.ui.screens.BatteryMonitorScreen
+import io.github.kernelpilot.ui.screens.BatteryPowerScreen
+import io.github.kernelpilot.ui.screens.BatterySelection
+import io.github.kernelpilot.ui.screens.BatterySessionsScreen
+import io.github.kernelpilot.ui.screens.BatterySettingsDestination
 import io.github.kernelpilot.ui.screens.BusControlScreen
 import io.github.kernelpilot.ui.screens.CgroupsScreen
 import io.github.kernelpilot.ui.screens.CoreControlScreen
@@ -123,6 +130,11 @@ private val topLevel = menuRoutes - LiveMonitor
 fun isTopLevel(r: Route) = r in topLevel
 
 private fun NavKey.destination(): Route = if (this is ToolbarRoute) route else this as Route
+
+private fun Route?.isBatteryDestination() = when (this) {
+    BatteryMonitor, BatteryApps, BatteryDetails, BatteryPower, BatterySessions, BatterySettings -> true
+    else -> false
+}
 
 @Composable
 fun AppShell(start: Route) {
@@ -182,6 +194,9 @@ fun AppShell(start: Route) {
             handoff.value = null
             if (backStack.size == 2) returningFromCard = leaving.takeUnless { it is ToolbarRoute }
             backStack.removeAt(backStack.lastIndex)
+            if (!leaving.destination().isBatteryDestination() && backStack.last().destination().isBatteryDestination()) {
+                BatterySelection.enter()
+            }
         }
     }
     fun open(route: Route, fromToolbar: Boolean) {
@@ -209,6 +224,7 @@ fun AppShell(start: Route) {
                 backStack.add(key)
             }
         }
+        if (!previous?.destination().isBatteryDestination() && route.isBatteryDestination()) BatterySelection.enter()
         // A destination growing from the menu takes the menu over when its surface first appears.
         if (!grows && (panelVisible || panel.targetValue == NavigationExpansion.Expanded)) closePanel()
     }
@@ -245,6 +261,12 @@ fun AppShell(start: Route) {
         entry<SettingsRoute> { SettingsScreen() }
         entry<About> { AboutScreen() }
         entry<LiveMonitor> { LiveMonitorScreen() }
+        entry<BatteryMonitor>(metadata = containerTransition) { BatteryMonitorScreen(Modifier.sharedContainer(it)) }
+        entry<BatteryApps> { BatteryAppsScreen() }
+        entry<BatteryDetails> { BatteryDetailsDestination() }
+        entry<BatteryPower> { BatteryPowerScreen() }
+        entry<BatterySessions> { BatterySessionsScreen(onSelected = goBack) }
+        entry<BatterySettings> { BatterySettingsDestination() }
         entry<GovernorParams> { GovernorParamsScreen(it.clusterKey) }
         entry<GovernorProfilesRoute> { GovernorProfilesScreen() }
         entry<CoreControl> { CoreControlScreen() }
