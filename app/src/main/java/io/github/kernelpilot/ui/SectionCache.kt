@@ -1,0 +1,235 @@
+package io.github.kernelpilot.ui
+
+import android.os.SystemClock
+import androidx.core.util.AtomicFile
+import io.github.kernelpilot.kernel.Availability
+import io.github.kernelpilot.kernel.Tunable
+import io.github.kernelpilot.kernel.TunableSpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+/** Live section state stays in memory. Only discovery metadata is eligible for disk storage. */
+class SectionCache(file: File, private val scope: CoroutineScope, private val identify: () -> String) {
+    data class Entry(
+        val specs: List<TunableSpec>, val deps: Map<String, String?>, val items: List<Tunable>,
+        val at: Long, val checkedAt: Long = at, val rooted: Boolean, val identity: String,
+    )
+
+    @Serializable
+    private data class Snapshot(
+        val identity: String, val specs: List<TunableSpec> = emptyList(), val restorable: Boolean,
+        val capturedAt: Long, val provider: JsonElement? = null, val revision: Int = 0,
+    )
+
+    // Only these providers changed their discovery rules. Preserve the other warm sections.
+    private fun revision(key: String): Int = when {
+        key == "ddr" || key == "provider:bus" -> 3
+        key == "misc" -> 4
+        key == "sched" -> 3
+        key == "gpu" -> 4
+        key == "provider:gpu" -> 2
+        key == "mem" -> 2
+        key.startsWith("iotun_") || key.startsWith("gov_") -> 1
+        else -> 0
+    }
+
+    private val live = ConcurrentHashMap<String, Entry>()
+    private val memoryLock = Any()
+    @Volatile var generation: Long = 0
+        private set
+    private class SectionLock(val mutex: Mutex = Mutex(), var users: Int = 0)
+    private val locks = HashMap<String, SectionLock>()
+    private val atomic = AtomicFile(file)
+    private val json = Json { ignoreUnknownKeys = true }
+    private val snapshotsLock = Mutex()
+    private val changes = Channel<Unit>(Channel.CONFLATED)
+    private val snapshots = scope.async(Dispatchers.IO) {
+        runCatching {
+            require(atomic.baseFile.length() <= MAX_BYTES)
+            json.decodeFromString<LinkedHashMap<String, Snapshot>>(atomic.readFully().decodeToString())
+        }.getOrDefault(linkedMapOf())
+    }
+    private val identityLock = Mutex()
+    private var signature: String? = null
+    private var checkedAt = 0L
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            for (change in changes) {
+                delay(300)
+                while (changes.tryReceive().isSuccess) { /* coalesce recent discoveries */ }
+                val saved = snapshots.await()
+                val copy = snapshotsLock.withLock { LinkedHashMap(saved) }
+                runCatching {
+                    var bytes = json.encodeToString(copy).encodeToByteArray()
+                    while (bytes.size > MAX_BYTES && copy.isNotEmpty()) {
+                        copy.remove(copy.keys.first())
+                        bytes = json.encodeToString(copy).encodeToByteArray()
+                    }
+                    val out = atomic.startWrite()
+                    try {
+                        out.write(bytes)
+                        atomic.finishWrite(out)
+                    } catch (e: java.io.IOException) {
+                        atomic.failWrite(out)
+                        throw e
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun identity(): String = identityLock.withLock {
+        val now = SystemClock.elapsedRealtime()
+        signature?.takeIf { now - checkedAt < MODULE_CHECK_MS }?.let { return@withLock it }
+        withContext(Dispatchers.IO) { identify() }.also {
+            signature = it
+            checkedAt = now
+        }
+    }
+
+    suspend fun <T> load(key: String, block: suspend () -> T): T {
+        val lock = synchronized(locks) { locks.getOrPut(key) { SectionLock() }.also { it.users++ } }
+        try {
+            return lock.mutex.withLock { block() }
+        } finally {
+            synchronized(locks) { if (--lock.users == 0) locks.remove(key) }
+        }
+    }
+
+    operator fun get(key: String): Entry? = live[key]
+
+    fun put(key: String, entry: Entry, expectedGeneration: Long, discovered: Boolean = false) {
+        synchronized(memoryLock) {
+            if (generation != expectedGeneration) return
+            if (live.size >= MAX_SECTIONS && key !in live.keys) live.keys.firstOrNull()?.let(live::remove)
+            live[key] = entry
+        }
+        if (!discovered || key == "custom") return
+        scope.launch(Dispatchers.Default) {
+            persistSection(key, entry, expectedGeneration)
+        }
+    }
+
+    private suspend fun persistSection(key: String, entry: Entry, expectedGeneration: Long) {
+        val saved = snapshots.await()
+        // Plain specs have no executable adapters to reconstruct. Bound their lifetime because
+        // vendor interfaces can appear after launch even when the module list does not change.
+        val restorable = entry.deps.isEmpty() && entry.specs.none { it.reader != null || it.writer != null }
+        val specs = entry.specs.map { spec ->
+            if (spec.reader == null && spec.writer == null) spec else spec.copy(reader = null, writer = null)
+        }
+        snapshotsLock.withLock {
+            val latest = live[key]
+            if (generation != expectedGeneration || latest == null || latest.at != entry.at || latest.rooted != entry.rooted) return
+            val storageKey = storageKey(key, entry.rooted)
+            if (specs.isEmpty() || specs.size > MAX_SPECS) {
+                if (saved.remove(storageKey) != null) changes.trySend(Unit)
+                return
+            }
+            val previous = saved[storageKey]
+            val captured = System.currentTimeMillis()
+            if (previous != null && previous.identity == entry.identity && previous.revision == revision(key) && previous.restorable == restorable &&
+                captured - previous.capturedAt in 0 until MAX_AGE_MS &&
+                previous.specs == specs) return
+            saved.remove(storageKey)
+            saved[storageKey] = Snapshot(entry.identity, specs, restorable, captured, revision = revision(key))
+            while (saved.size > MAX_SECTIONS) saved.remove(saved.keys.first())
+            changes.trySend(Unit)
+        }
+    }
+
+    suspend fun preview(key: String, rooted: Boolean): List<Tunable> {
+        val current = identity()
+        val saved = snapshots.await()
+        return snapshotsLock.withLock { saved[storageKey(key, rooted)] }
+            ?.takeIf { it.identity == current && it.revision == revision(key) }?.specs.orEmpty().map {
+                Tunable(it, null, null, it.staticChoices, Availability.REFRESHING)
+            }
+    }
+
+    suspend fun restore(key: String, rooted: Boolean, identity: String, rebindsAdapters: Boolean): List<TunableSpec>? {
+        val saved = snapshots.await()
+        val now = System.currentTimeMillis()
+        return snapshotsLock.withLock { saved[storageKey(key, rooted)] }
+            ?.takeIf { it.identity == identity && it.revision == revision(key) && (it.restorable || rebindsAdapters) && now - it.capturedAt in 0 until MAX_AGE_MS }?.specs
+    }
+
+    suspend fun <T : Any> provider(
+        name: String, rooted: Boolean, serializer: KSerializer<T>, discover: suspend () -> T?,
+    ): T? {
+        val identity = identity()
+        val key = storageKey("provider:$name", rooted)
+        val saved = snapshots.await()
+        val now = System.currentTimeMillis()
+        val previous = snapshotsLock.withLock { saved[key] }?.takeIf { it.identity == identity && it.revision == revision("provider:$name") }
+        val stored = previous?.takeIf { now - it.capturedAt in 0 until MAX_AGE_MS }?.provider?.let {
+            runCatching { json.decodeFromJsonElement(serializer, it) }.getOrNull()
+        }
+        if (stored != null) return stored
+        val value = discover() ?: return null
+        val encoded = json.encodeToJsonElement(serializer, value)
+        snapshotsLock.withLock {
+            saved.remove(key)
+            saved[key] = Snapshot(identity, restorable = false, capturedAt = now, provider = encoded, revision = revision("provider:$name"))
+            while (saved.size > MAX_SECTIONS) saved.remove(saved.keys.first())
+            changes.trySend(Unit)
+        }
+        return value
+    }
+
+    suspend fun searchable(rooted: Boolean): Map<String, List<TunableSpec>> {
+        val current = identity()
+        val saved = snapshots.await()
+        val prefix = if (rooted) "root:" else "public:"
+        val indexed = snapshotsLock.withLock {
+            saved.entries.filter { (key, snapshot) -> key.startsWith(prefix) && snapshot.identity == current && snapshot.revision == revision(key.removePrefix(prefix)) && snapshot.specs.isNotEmpty() }
+                .associate { (key, snapshot) -> key.removePrefix(prefix) to snapshot.specs }
+        }
+        return indexed + live.filterValues { it.rooted == rooted && it.identity == current }.mapValues { it.value.specs }
+    }
+
+    fun expire(key: String) {
+        live.computeIfPresent(key) { _, entry -> entry.copy(checkedAt = -MAX_AGE_MS) }
+    }
+
+    suspend fun invalidate(key: String) {
+        live.remove(key)
+        val saved = snapshots.await()
+        snapshotsLock.withLock {
+            val publicRemoved = saved.remove(storageKey(key, false)) != null
+            val rootRemoved = saved.remove(storageKey(key, true)) != null
+            if (publicRemoved || rootRemoved) changes.trySend(Unit)
+        }
+    }
+
+    fun clear() = synchronized(memoryLock) { generation++; live.clear() }
+
+    suspend fun modulesChanged() {
+        identityLock.withLock { signature = null }
+        clear()
+    }
+
+    private fun storageKey(key: String, rooted: Boolean) = if (rooted) "root:$key" else "public:$key"
+
+    companion object {
+        const val MAX_AGE_MS = 5 * 60_000L
+        private const val MODULE_CHECK_MS = 15_000L
+        private const val MAX_SECTIONS = 40
+        private const val MAX_SPECS = 600
+        private const val MAX_BYTES = 1_048_576
+    }
+}

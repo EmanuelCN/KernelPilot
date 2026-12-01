@@ -1,0 +1,198 @@
+package io.github.kernelpilot.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.MultiProcessDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferencesFileSerializer
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStoreFile
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.io.File
+
+private val settingsStores = mutableMapOf<File, DataStore<Preferences>>()
+
+private fun Context.settingsStore(): DataStore<Preferences> {
+    val file = preferencesDataStoreFile("settings")
+    return synchronized(settingsStores) {
+        settingsStores.getOrPut(file) { MultiProcessDataStoreFactory.create(PreferencesFileSerializer) { file } }
+    }
+}
+
+/** A typed preference with its default, so screens never repeat defaults. */
+class Pref<T>(val key: Preferences.Key<T>, val default: T)
+
+internal data class RecordingOverlayAppearance(
+    val widthDp: Int,
+    val heightDp: Int,
+    val opacity: Float,
+    val fpsOnly: Boolean,
+) {
+    companion object {
+        val widthRange = 88..280
+        val heightRange = 28..96
+        val opacityRange = 0f..1f
+
+        fun from(prefs: Preferences?): RecordingOverlayAppearance {
+            fun <T> value(pref: Pref<T>): T = prefs?.get(pref.key) ?: pref.default
+            return RecordingOverlayAppearance(
+                value(Settings.recordingWidthDp).coerceIn(widthRange),
+                value(Settings.recordingHeightDp).coerceIn(heightRange),
+                value(Settings.recordingOpacity).takeIf(Float::isFinite)?.coerceIn(opacityRange) ?: Settings.recordingOpacity.default,
+                value(Settings.recordingFpsOnly),
+            )
+        }
+    }
+}
+
+/** All app preferences. Values are simple types; nothing here is executed. */
+class Settings(context: Context) {
+    private val ds = context.applicationContext.settingsStore()
+
+    fun <T> observe(read: (Preferences) -> T): Flow<T> = ds.data.map(read)
+    fun <T> flow(p: Pref<T>): Flow<T> = observe { it[p.key] ?: p.default }.distinctUntilChanged()
+    suspend fun <T> get(p: Pref<T>): T = flow(p).first()
+    suspend fun <T> set(p: Pref<T>, v: T) { ds.edit { it[p.key] = v } }
+
+    suspend fun toggle(p: Pref<Boolean>) {
+        ds.edit { it[p.key] = !(it[p.key] ?: p.default) }
+    }
+
+    suspend fun setPerfMonPosition(x: Int, y: Int) {
+        ds.edit { prefs ->
+            prefs[perfmonX.key] = x
+            prefs[perfmonY.key] = y
+        }
+    }
+
+    internal suspend fun resetRecordingAppearance() {
+        ds.edit {
+            it.remove(recordingWidthDp.key)
+            it.remove(recordingHeightDp.key)
+            it.remove(recordingOpacity.key)
+            it.remove(recordingFpsOnly.key)
+        }
+    }
+
+    suspend fun setBootProtection(enabled: Boolean) {
+        ds.edit {
+            it[bootProtection.key] = enabled
+            if (!enabled) {
+                it[bootInProgress.key] = false
+                it[bootStrikes.key] = 0
+            }
+        }
+    }
+
+    /** Plain map export for settings backup. */
+    suspend fun export(): Map<String, String> = ds.data.first().asMap().mapKeys { it.key.name }.mapValues { "${typeTag(it.value)}:${it.value}" }
+
+    suspend fun import(map: Map<String, String>) {
+        val known = ALL.associateBy { it.key.name }
+        ds.edit { prefs ->
+            for ((name, tagged) in map) {
+                val p = known[name] ?: continue // unknown keys are ignored, never trusted
+                val (tag, raw) = tagged.split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                @Suppress("UNCHECKED_CAST")
+                when (tag) {
+                    "b" -> raw.toBooleanStrictOrNull()?.let { prefs[p.key as Preferences.Key<Boolean>] = it }
+                    "i" -> raw.toIntOrNull()?.let { prefs[p.key as Preferences.Key<Int>] = it }
+                    "l" -> raw.toLongOrNull()?.let { prefs[p.key as Preferences.Key<Long>] = it }
+                    "f" -> raw.toFloatOrNull()?.let { prefs[p.key as Preferences.Key<Float>] = it }
+                    "s" -> prefs[p.key as Preferences.Key<String>] = raw
+                }
+            }
+        }
+    }
+
+    private fun typeTag(v: Any) = when (v) { is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; else -> "s" }
+
+    companion object {
+        private val all = ArrayList<Pref<*>>()
+        private fun <T> pref(key: Preferences.Key<T>, d: T) = Pref(key, d).also { all += it }
+        val ALL: List<Pref<*>> get() = all
+
+        // Interface
+        /** "system", "light", "dark" */
+        val theme = pref(stringPreferencesKey("theme"), "system")
+        val dynamicColor = pref(booleanPreferencesKey("dynamic_color"), true)
+        val startPage = pref(stringPreferencesKey("start_page"), "dashboard")
+        val liveMonitorStartTab = pref(intPreferencesKey("live_monitor_tab"), 0)
+        val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
+        val navOnRight = pref(booleanPreferencesKey("nav_right"), false)
+        val refreshMs = pref(longPreferencesKey("refresh_ms"), 1000L)
+
+        // CPU temperature notification
+        val tempNotification = pref(booleanPreferencesKey("temp_notification"), false)
+        val fahrenheit = pref(booleanPreferencesKey("fahrenheit"), false)
+
+        // Boot
+        val bootDelaySec = pref(intPreferencesKey("boot_delay_sec"), 30)
+        val bootEnabled = pref(booleanPreferencesKey("boot_enabled"), true)
+        val bootProtection = pref(booleanPreferencesKey("boot_protection"), true)
+        val bootStrikes = pref(intPreferencesKey("boot_strikes"), 0)
+        val bootInProgress = pref(booleanPreferencesKey("boot_in_progress"), false)
+        val bootDisabledReason = pref(stringPreferencesKey("boot_disabled_reason"), "")
+
+        // PerfMon floating window
+        val perfmonOpacity = pref(floatPreferencesKey("perfmon_opacity"), 0.8f)
+        val perfmonWidthDp = pref(intPreferencesKey("perfmon_width"), 150)
+        val perfmonHeightDp = pref(intPreferencesKey("perfmon_height"), 192)
+        val perfmonCpus = pref(booleanPreferencesKey("perfmon_cpus"), true)
+        val perfmonClusters = pref(booleanPreferencesKey("perfmon_clusters"), false)
+        val perfmonFreq = pref(booleanPreferencesKey("perfmon_freq"), true)
+        val perfmonLoad = pref(booleanPreferencesKey("perfmon_load"), true)
+        val perfmonGpu = pref(booleanPreferencesKey("perfmon_gpu"), true)
+        val perfmonRam = pref(booleanPreferencesKey("perfmon_ram"), true)
+        val perfmonFps = pref(booleanPreferencesKey("perfmon_fps"), true)
+        val perfmonPower = pref(booleanPreferencesKey("perfmon_power"), true)
+        val perfmonTemp = pref(booleanPreferencesKey("perfmon_temp"), true)
+        val perfmonBatteryTemp = pref(booleanPreferencesKey("perfmon_battery_temp"), false)
+        val perfmonX = pref(intPreferencesKey("perfmon_x"), 24)
+        val perfmonY = pref(intPreferencesKey("perfmon_y"), 160)
+        val recordingWidthDp = pref(intPreferencesKey("recording_overlay_width"), 156)
+        val recordingHeightDp = pref(intPreferencesKey("recording_overlay_height"), 48)
+        val recordingOpacity = pref(floatPreferencesKey("recording_overlay_opacity"), 1f)
+        val recordingFpsOnly = pref(booleanPreferencesKey("recording_overlay_fps_only"), false)
+
+        // Live monitor
+        val monitorCpuGpuCompact = pref(booleanPreferencesKey("monitor_cpu_gpu_compact"), false)
+        val monitorSensorsCompact = pref(booleanPreferencesKey("monitor_sensors_compact"), false)
+        val monitorWakelocksCompact = pref(booleanPreferencesKey("monitor_wakelocks_compact"), false)
+        val procSampleMs = pref(longPreferencesKey("proc_sample"), 2000L)
+        val procMax = pref(intPreferencesKey("proc_max"), 25)
+        val statsShowDeepSleep = pref(booleanPreferencesKey("stats_deep_sleep"), false)
+        val statsShowRare = pref(booleanPreferencesKey("stats_rare"), false)
+
+        // Flasher
+        val flashShowLogs = pref(booleanPreferencesKey("flash_logs"), true)
+        val flashShowHelp = pref(booleanPreferencesKey("flash_help"), true)
+        val dailyKernelCheck = pref(booleanPreferencesKey("daily_check"), false)
+
+        // Per-app profiles
+        val perAppService = pref(booleanPreferencesKey("per_app"), false)
+        val perAppToasts = pref(booleanPreferencesKey("per_app_toasts"), false)
+
+        // Battery monitor
+        val batteryPeriod = pref(stringPreferencesKey("battery_period"), "SESSION")
+        val batteryService = pref(booleanPreferencesKey("battery_service"), false)
+        val batteryPowerPromptShown = pref(booleanPreferencesKey("battery_power_prompt_shown"), false)
+        val resetAtLevelEnabled = pref(booleanPreferencesKey("reset_at_level"), true)
+        val resetLevel = pref(intPreferencesKey("reset_level"), 100)
+        val resetOnPlug = pref(booleanPreferencesKey("reset_on_plug"), false)
+        val resetOnReboot = pref(booleanPreferencesKey("reset_on_reboot"), false)
+        val idleDrainAlert = pref(booleanPreferencesKey("idle_alert"), false)
+        val idleDrainThreshold = pref(floatPreferencesKey("idle_threshold"), 5f)
+        val batteryFahrenheit = pref(booleanPreferencesKey("battery_fahrenheit"), false)
+        val batteryIcon = pref(booleanPreferencesKey("battery_icon"), false)
+        val chargingWatts = pref(booleanPreferencesKey("charging_watts"), true)
+    }
+}

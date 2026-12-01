@@ -1,0 +1,214 @@
+package io.github.kernelpilot.core.parse
+
+import kotlin.math.abs
+
+/** Pure parsers for kernel text formats. All are unit-tested; none touch I/O. */
+object Parse {
+    private val cpuRangeSeparator = Regex("\\s*-\\s*")
+    private val cpuListSeparators = Regex("[,\\s]+")
+
+    /** "[mq-deadline] kyber none" or "lzo [lz4] zstd" -> (current, options). */
+    fun bracketChoice(raw: String?): Pair<String?, List<String>> {
+        if (raw.isNullOrBlank()) return null to emptyList()
+        val tokens = raw.trim().split(Regex("\\s+"))
+        var current: String? = null
+        val options = tokens.map { t ->
+            if (t.startsWith("[") && t.endsWith("]")) t.substring(1, t.length - 1).also { current = it } else t
+        }
+        // A single unbracketed option (e.g. "none" on old loop devices) is the current value.
+        return (current ?: options.singleOrNull()) to options
+    }
+
+    /** Whitespace separated integers ("300000 403200 ..."), ignoring junk tokens. */
+    fun longs(raw: String?): List<Long> =
+        raw?.trim()?.split(Regex("\\s+"))?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+
+    fun words(raw: String?): List<String> = raw?.trim()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: emptyList()
+
+    /** Kernel CPU lists use comma-separated ranges or space-separated CPU IDs. */
+    fun cpuList(raw: String?): List<Int> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.trim().replace(cpuRangeSeparator, "-").split(cpuListSeparators).flatMap { part ->
+            val p = part.trim()
+            if (p.isEmpty()) emptyList()
+            else if ('-' in p) {
+                val (a, b) = p.split('-', limit = 2).map { it.trim().toIntOrNull() }
+                if (a != null && b != null && a <= b) (a..b).toList() else emptyList()
+            } else listOfNotNull(p.toIntOrNull())
+        }.distinct().sorted()
+    }
+
+    fun toCpuList(cpus: Collection<Int>): String {
+        val s = cpus.distinct().sorted()
+        if (s.isEmpty()) return ""
+        val parts = ArrayList<String>()
+        var start = s[0]; var prev = s[0]
+        for (c in s.drop(1)) {
+            if (c == prev + 1) { prev = c; continue }
+            parts += if (start == prev) "$start" else "$start-$prev"
+            start = c; prev = c
+        }
+        parts += if (start == prev) "$start" else "$start-$prev"
+        return parts.joinToString(",")
+    }
+
+    /** cpufreq stats/time_in_state: "freqKHz ticks" per line; ticks are USER_HZ (10 ms). */
+    fun timeInState(raw: String?): List<Pair<Long, Long>> =
+        raw?.lineSequence()?.mapNotNull { line ->
+            val p = line.trim().split(Regex("\\s+"))
+            if (p.size >= 2) {
+                val f = p[0].toLongOrNull(); val t = p[1].toLongOrNull()
+                if (f != null && t != null) f to t else null
+            } else null
+        }?.toList() ?: emptyList()
+
+    /** /proc/meminfo -> map of key to kB. */
+    fun meminfo(raw: String?): Map<String, Long> =
+        raw?.lineSequence()?.mapNotNull { line ->
+            val idx = line.indexOf(':')
+            if (idx <= 0) return@mapNotNull null
+            val v = line.substring(idx + 1).trim().split(' ').firstOrNull()?.toLongOrNull() ?: return@mapNotNull null
+            line.substring(0, idx).trim() to v
+        }?.toMap() ?: emptyMap()
+
+    /** One /proc/stat "cpuN" line split into (total, idle) jiffies. idle includes iowait. */
+    data class CpuTimes(val total: Long, val idle: Long)
+
+    fun procStat(raw: String?): Map<String, CpuTimes> =
+        raw?.lineSequence()?.filter { it.startsWith("cpu") }?.mapNotNull { line ->
+            val p = line.trim().split(Regex("\\s+"))
+            val nums = p.drop(1).mapNotNull { it.toLongOrNull() }
+            if (nums.size < 4) null
+            else {
+                // user nice system idle iowait irq softirq steal (guest time is already in user)
+                val total = nums.take(8).sum()
+                val idle = nums[3] + (nums.getOrNull(4) ?: 0)
+                p[0] to CpuTimes(total, idle)
+            }
+        }?.toMap() ?: emptyMap()
+
+    /** Load in percent between two samples; null when counters went backwards (hotplug or reset). */
+    fun load(prev: CpuTimes?, cur: CpuTimes?): Float? {
+        if (prev == null || cur == null) return null
+        val dt = cur.total - prev.total
+        val di = cur.idle - prev.idle
+        if (dt <= 0 || di < 0) return null
+        return ((dt - di).toFloat() / dt * 100f).coerceIn(0f, 100f)
+    }
+
+    /**
+     * Thermal zone temperatures are millidegrees Celsius by ABI, but some vendor zones report
+     * whole or deci-degrees. Values outside a plausible range are rejected (null).
+     */
+    fun temperatureC(raw: String?): Float? {
+        val v = raw?.trim()?.toLongOrNull() ?: return null
+        val c = when {
+            abs(v) >= 1000 -> v / 1000f
+            abs(v) >= 200 -> v / 10f
+            else -> v.toFloat()
+        }
+        return c.takeIf { it > -60f && it < 200f }
+    }
+
+    /** `getprop` output: "[key]: [value]". */
+    fun getprop(raw: String?): List<Pair<String, String>> {
+        val re = Regex("^\\[(.+?)]: \\[(.*)]$")
+        return raw?.lineSequence()?.mapNotNull { re.find(it.trim())?.destructured?.let { (k, v) -> k to v } }?.toList()
+            ?: emptyList()
+    }
+
+    /** KGSL gpu_busy_percentage is "37 %"; gpubusy is "busy total". */
+    fun kgslBusyPercent(raw: String?): Float? = raw?.trim()?.removeSuffix("%")?.trim()?.toFloatOrNull()
+
+    fun gpubusy(raw: String?): Float? {
+        val n = longs(raw)
+        if (n.size < 2 || n[1] <= 0) return null
+        return (n[0].toFloat() / n[1] * 100f).coerceIn(0f, 100f)
+    }
+
+    /**
+     * MediaTek GED gpu_utilization prints "loading idle block" or "loading". Frequency nodes
+     * print "<opp> <kHz>". Returns the first number for utilisation.
+     */
+    fun firstNumber(raw: String?): Float? = raw?.let { Regex("-?\\d+(\\.\\d+)?").find(it)?.value?.toFloatOrNull() }
+
+    fun lastNumber(raw: String?): Long? = raw?.let { Regex("\\d+").findAll(it).lastOrNull()?.value?.toLongOrNull() }
+
+    /** /sys/block/X/stat fields (sectors read = 2, sectors written = 6, io_ticks ms = 9). */
+    data class BlockStat(val sectorsRead: Long, val sectorsWritten: Long, val ioTicksMs: Long)
+
+    fun blockStat(raw: String?): BlockStat? {
+        val n = longs(raw)
+        if (n.size < 10) return null
+        return BlockStat(n[2], n[6], n[9])
+    }
+
+    private val diskStatFields = Regex("\\s+")
+    private val wholeDisk = Regex("sd[a-z]+|mmcblk\\d+|nvme\\d+n\\d+|vd[a-z]+")
+
+    fun isMonitoredDisk(name: String) = wholeDisk.matches(name)
+
+    /** /proc/diskstats prefixes the same counters as sysfs with major, minor and device name. */
+    fun diskStats(raw: String?): Map<String, BlockStat> = buildMap {
+        raw.orEmpty().lineSequence().forEach { line ->
+            val fields = line.trim().split(diskStatFields, limit = 4)
+            if (fields.size == 4 && isMonitoredDisk(fields[2])) {
+                blockStat(fields[3])?.let { put(fields[2], it) }
+            }
+        }
+    }
+
+    /** /proc/swaps reports size and used KiB separately for each active swap device. */
+    data class SwapDevice(val path: String, val sizeKb: Long, val usedKb: Long, val kind: Kind) {
+        enum class Kind { ZRAM, VBSWAP, SWAP }
+    }
+
+    private val swapZram = Regex("""zram\d+""")
+    private val swapVb = Regex("""vbswap\d*""")
+
+    fun swapDevices(raw: String?): List<SwapDevice> = raw.orEmpty().lineSequence().drop(1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("""\s+"""))
+        val size = fields.getOrNull(2)?.toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+        val used = fields.getOrNull(3)?.toLongOrNull()?.takeIf { it in 0..size } ?: return@mapNotNull null
+        val path = fields[0]
+        val device = path.substringAfterLast('/')
+        val kind = when {
+            swapZram.matches(device) && fields[1] == "partition" -> SwapDevice.Kind.ZRAM
+            swapVb.matches(device) && fields[1] == "partition" -> SwapDevice.Kind.VBSWAP
+            else -> SwapDevice.Kind.SWAP
+        }
+        SwapDevice(path, size, used, kind)
+    }.distinctBy { it.path }.toList()
+
+    fun swapSpace(raw: String?, device: String): Pair<Long, Long>? =
+        raw?.lineSequence()?.map(::words)?.firstNotNullOfOrNull { fields ->
+            if (fields.size < 4 || fields[0].substringAfterLast('/') != device) return@firstNotNullOfOrNull null
+            val total = fields[2].toLongOrNull() ?: return@firstNotNullOfOrNull null
+            val used = fields[3].toLongOrNull() ?: return@firstNotNullOfOrNull null
+            if (used in 0..total) total to (total - used) else null
+        }
+
+    /** /dev/kmsg record "prio,seq,usec,flags;message" -> (seq, usec, message). Continuation lines start with a space. */
+    data class KmsgRecord(val seq: Long, val timeUs: Long, val priority: Int, val message: String)
+
+    fun kmsg(line: String): KmsgRecord? {
+        val semi = line.indexOf(';')
+        if (semi <= 0) return null
+        val head = line.substring(0, semi).split(',')
+        if (head.size < 3) return null
+        val prio = head[0].toIntOrNull() ?: return null
+        val seq = head[1].toLongOrNull() ?: return null
+        val usec = head[2].toLongOrNull() ?: return null
+        return KmsgRecord(seq, usec, prio and 7, line.substring(semi + 1))
+    }
+
+    /** Parses a size like "512M", "2G", "1048576" into bytes. */
+    fun sizeBytes(raw: String): Long? {
+        val t = raw.trim().uppercase()
+        val m = Regex("^(\\d+)([KMG]?)B?$").find(t) ?: return null
+        val n = m.groupValues[1].toLongOrNull() ?: return null
+        return when (m.groupValues[2]) {
+            "K" -> n * 1024; "M" -> n * 1024 * 1024; "G" -> n * 1024 * 1024 * 1024; else -> n
+        }
+    }
+}

@@ -6,6 +6,7 @@ a local `local.properties` file. The Gradle wrapper and version catalog
 pin the toolchain and dependencies. Windows builds use `gradlew.bat`.
 
 ```sh
+./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ```
 

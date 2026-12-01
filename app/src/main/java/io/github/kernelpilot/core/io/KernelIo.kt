@@ -1,0 +1,575 @@
+package io.github.kernelpilot.core.io
+
+import io.github.kernelpilot.core.shell.Lane
+import io.github.kernelpilot.core.shell.Privileged
+import io.github.kernelpilot.core.shell.onLane
+import io.github.kernelpilot.core.shell.ShellResult
+import io.github.kernelpilot.core.shell.SHELL_PRINT_LINE
+import io.github.kernelpilot.core.shell.q
+import io.github.kernelpilot.kernel.NodePolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+
+enum class ReadIssue { MISSING, PERMISSION, IO, INVALID, STUCK }
+
+/** Outcome of a kernel write, after readback. */
+sealed interface WriteOutcome {
+    data class Applied(val effective: String?) : WriteOutcome
+    /** The driver accepted a request. Its cached readback cannot verify the hardware state. */
+    data class Requested(val requested: String, val readback: String?) : WriteOutcome
+    /** The write succeeded but the kernel (or a vendor service) kept or substituted another value. */
+    data class Overridden(val requested: String, val effective: String?) : WriteOutcome
+    data class Failed(val reason: String, val exitCode: Int? = null) : WriteOutcome
+    data object NoRoot : WriteOutcome
+}
+
+/**
+ * All sysfs/procfs access goes through here.
+ *
+ * Without root, reads use plain file access. With root, unreadable nodes are read in one batched
+ * root command. Inside [batch], every value and the
+ * root write permission are memoised, so discovering a section and loading its values costs one
+ * root round trip instead of one per directory and per pass. [prefix] maps kernel paths onto a
+ * fixture tree in tests; production uses "".
+ */
+class KernelIo(
+    val priv: Privileged,
+    private val prefix: String = "",
+    private val directReads: Boolean = true,
+    val guard: NodeGuard = NodeGuard.InMemory(),
+    private val readTimeoutMs: Long = READ_TIMEOUT_MS,
+    private val unverifiedTimeoutMs: Long = UNVERIFIED_TIMEOUT_MS,
+) {
+
+    private val shellTextPaths = TEXT_READ_PATHS.joinToString("|") { "*MIRBSD*:${q(prefix)}$it" }
+
+    fun file(path: String) = File(prefix + path)
+
+    /** Per-[batch] memo: path -> content (null = missing/unreadable) and glob listings. */
+    private class Memo : AbstractCoroutineContextElement(Key) {
+        val values = ConcurrentHashMap<String, Value>()
+        val moduleNotes = ConcurrentHashMap<String, String>()
+        val globs = ConcurrentHashMap<String, List<String>>()
+        val globMatchers = ConcurrentHashMap<String, Regex>()
+        companion object Key : CoroutineContext.Key<Memo>
+    }
+    /** [w] is root writability, null when the node was read without root. */
+    private class Value(val v: String?, val w: Boolean? = null)
+
+    /** Runs [block] with read memoisation; nested calls share the outer memo. */
+    suspend fun <T> batch(block: suspend () -> T): T =
+        if (coroutineContext[Memo] != null) block() else withContext(Memo()) { block() }
+
+    /** Runs [block] with a new, empty memo, for code that must see values changed after an outer [batch] started. */
+    suspend fun <T> fresh(block: suspend () -> T): T = withContext(Memo()) { block() }
+
+    /**
+     * Paths whose plain read failed recently. Without this, a non-root app retries SELinux-denied
+     * nodes (/proc/stat, zram sysfs ...) on every tick and floods the audit log. Entries expire so
+     * hotplugged or late-appearing nodes are picked up again.
+     */
+    private data class Failure(val at: Long, val issue: ReadIssue)
+    private val failedDirect = ConcurrentHashMap<String, Failure>()
+    private val manualRead = Mutex()
+    private val recovered = ConcurrentHashMap.newKeySet<String>()
+    private val interrupted = ConcurrentHashMap.newKeySet<String>()
+
+    private fun mayRevalidate(path: String): Boolean =
+        trustedNamespace(path) && NodePolicy.access(path) == NodePolicy.Access.READ &&
+            guard.quarantineReason(path)?.let { it == "Read did not return" || legacyBatchTimeout.matches(it) } == true
+
+    private fun isGuarded(path: String) =
+        path.startsWith("/proc/") && !trustedNamespace(path) ||
+            path.startsWith("/sys/kernel/") || path.startsWith("/sys/module/")
+
+    private fun now() = System.nanoTime() / 1_000_000
+
+    internal fun readIssue(path: String): ReadIssue? =
+        if (guard.quarantined(path)) ReadIssue.STUCK else failedDirect[path]?.issue
+
+    private fun directRead(path: String, bounded: Boolean = false): String? {
+        if (!directReads) return null
+        val now = now()
+        failedDirect[path]?.let { if (now - it.at < RETRY_MS) return null }
+        return try {
+            val f = file(path)
+            if (f.isDirectory) return null
+            val value = if (bounded) f.bufferedReader().use { reader ->
+                val buffer = CharArray(TUNABLE_LIMIT + 1)
+                var size = 0
+                while (size < buffer.size) {
+                    val count = reader.read(buffer, size, buffer.size - size)
+                    if (count < 0) break
+                    size += count
+                }
+                if (size <= TUNABLE_LIMIT) String(buffer, 0, size) else null
+            } else f.readText()
+            value.also { failedDirect.remove(path) }
+        } catch (e: IOException) {
+            val message = e.message.orEmpty().lowercase(Locale.ROOT)
+            val issue = when {
+                "permission denied" in message || "operation not permitted" in message -> ReadIssue.PERMISSION
+                "no such file" in message || "not a directory" in message -> ReadIssue.MISSING
+                else -> ReadIssue.IO
+            }
+            failedDirect[path] = Failure(now, issue)
+            null
+        } catch (_: SecurityException) {
+            failedDirect[path] = Failure(now, ReadIssue.PERMISSION)
+            null
+        }
+    }
+
+    suspend fun read(path: String): String? = readMany(listOf(path))[path]
+
+    /** Reads many nodes; values are trimmed. Missing or unreadable nodes map to null. */
+    suspend fun readMany(paths: Collection<String>, bounded: Boolean = false, classified: Boolean = false,
+        verifiedModulePaths: Set<String> = emptySet(),
+    ): Map<String, String?> = withContext(Dispatchers.IO) {
+        val memo = coroutineContext[Memo]
+        val result = LinkedHashMap<String, String?>(paths.size)
+        val needRoot = ArrayList<String>()
+        val revalidate = LinkedHashSet<String>()
+        for (p in paths) {
+            if (guard.quarantined(p)) {
+                result[p] = null
+                if (classified && priv.isRoot && mayRevalidate(p) && p !in recovered) revalidate += p
+                continue
+            }
+            if (p in interrupted) { result[p] = null; continue }
+            memo?.values?.get(p)?.let { result[p] = it.v; continue }
+            // A glob read in this batch listed every existing match, so a matching path it did not return does not exist.
+            if (memo != null && memo.globMatchers.values.any { it.matches(p) }) { result[p] = null; continue }
+            // Under root, a batch reads everything in one round trip and also learns writability.
+            val v = if ((memo != null || classified) && priv.isRoot) null else if (classified && isLink(p)) null else directRead(p, bounded)
+            if (v != null) { result[p] = v.trim(); memo?.values?.put(p, Value(v.trim())) } else { result[p] = null; needRoot += p }
+        }
+        if (priv.isRoot) {
+            val (guarded, ordinary) = needRoot.distinct().partition { path ->
+                classified && isGuarded(path) && NodePolicy.access(path, verifiedModulePaths) == NodePolicy.Access.READ
+            }
+            val values = HashMap<String, Pair<Boolean, String?>>()
+            val pending = ordinary.toMutableList()
+            repeat(2) {
+                if (pending.isEmpty()) return@repeat
+                val batch = rootRead(pending.joinToString(" ") { q(prefix + it) }, bounded = bounded, rejectLinks = classified)
+                values.putAll(batch.records)
+                if (batch.complete) pending.forEach { values.putIfAbsent(it, false to null) }
+                val index = pending.indexOf(batch.interruptedPath ?: batch.lastCompletedPath)
+                if (batch.timedOut && index >= 0) pending.subList(0, index + 1).clear() else pending.clear()
+            }
+            for (path in guarded) {
+                val batch = rootRead(q(prefix + path), bounded = bounded, rejectLinks = true, journalPath = path)
+                values.putAll(batch.records)
+                if (batch.complete) values.putIfAbsent(path, false to null)
+            }
+            for (path in revalidate) {
+                if (!recovered.add(path)) continue
+                val raw = readUnverified(path).first ?: continue
+                values[path] = (path in rootWritable(listOf(path))) to raw
+            }
+            for ((path, value) in values) {
+                result[path] = value.second
+                memo?.values?.put(path, Value(value.second, value.first))
+            }
+        } else if (memo != null) needRoot.forEach { memo.values[it] = Value(null) }
+        result
+    }
+
+    /**
+     * Regular files matching glob patterns with their contents, e.g. "/proc/sys/vm/*",
+     * "/proc/sys/kernel/sched_*" or "/sys/devices/system/cpu/cpufreq/policy*/*" ('*' never
+     * crosses '/'). One root round trip for all patterns; without root, plain listing and reads.
+     */
+    suspend fun readGlob(
+        patterns: List<String>,
+        exclude: Set<String> = emptySet(),
+        bounded: Boolean = false,
+        singleLine: Boolean = false,
+    ): Map<String, String?> = withContext(Dispatchers.IO) {
+        val memo = coroutineContext[Memo]
+        val out = LinkedHashMap<String, String?>()
+        val todo = ArrayList<String>()
+        for (p in patterns) {
+            val known = memo?.globs?.get(p)
+            if (known != null) known.forEach { out[it] = memo.values[it]?.v } else todo += p
+        }
+        if (todo.isEmpty()) return@withContext out
+        if (priv.isRoot) {
+            val args = globOperands(todo)
+            val quarantined = guard.quarantinedPaths().filter { path -> todo.any { globRegex(it).matches(path) } }
+            val batch = rootRead(args, exclude, bounded, singleLine, skipPaths = quarantined + interrupted)
+            val got = batch.records
+            for (p in todo) {
+                val rx = globRegex(p)
+                val matched = got.keys.filter { rx.matches(it) && !guard.quarantined(it) }.sorted()
+                matched.forEach { out[it] = got[it]!!.second; memo?.values?.put(it, Value(got[it]!!.second, got[it]!!.first)) }
+                if (batch.complete) {
+                    memo?.globs?.put(p, matched)
+                    memo?.globMatchers?.put(p, rx)
+                }
+            }
+        } else {
+            for (p in todo) {
+                val files = directGlob(p, exclude).filterNot(guard::quarantined)
+                val v = if (bounded) files.associateWith { path ->
+                    val value = directRead(path, bounded = true)?.trim()
+                    memo?.values?.put(path, Value(value))
+                    value
+                } else readMany(files)
+                out.putAll(v)
+                memo?.globs?.put(p, v.keys.toList())
+                memo?.globMatchers?.put(p, globRegex(p))
+            }
+        }
+        out
+    }
+
+    /** A regular kernel file found by [scan]: its path and the access root has, from metadata only. */
+    data class Node(val path: String, val readable: Boolean, val writable: Boolean)
+
+    /**
+     * Lists regular files matching [patterns] using metadata (stat and access checks) only, so no
+     * read handler runs. At most [limit] entries are returned; the scan never follows directories,
+     * so symlink loops cannot make it recurse. Without root, plain listing is used.
+     */
+    suspend fun scan(patterns: List<String>, exclude: Set<String> = emptySet(), limit: Int = SCAN_LIMIT): List<Node> = withContext(Dispatchers.IO) {
+        if (patterns.isEmpty()) return@withContext emptyList()
+        if (!priv.isRoot) {
+            val paths = LinkedHashSet<String>()
+            for (pattern in patterns) {
+                paths += directGlob(pattern, exclude, requireReadable = false, limit = limit).filterNot(::isLink)
+                if (paths.size >= limit) break
+            }
+            return@withContext paths.take(limit).map { Node(it, file(it).canRead(), false) }
+        }
+        val r = priv.run("$SHELL_PRINT_LINE n=0; for f in ${globOperands(patterns)}; do [ -f \"${'$'}f\" ] && [ ! -L \"${'$'}f\" ] || continue; " +
+            "n=${'$'}((n+1)); [ ${'$'}n -gt $limit ] && break; a=-; [ -r \"${'$'}f\" ] && a=r; [ -w \"${'$'}f\" ] && a=${'$'}{a}w; " +
+            "kp_line \"${'$'}a\t${'$'}f\"; done; true")
+        if (r.code < 0) return@withContext emptyList()
+        r.out.mapNotNull { line ->
+            val access = line.substringBefore('\t', ""); val path = line.substringAfter('\t', "").removePrefix(prefix)
+            if (path.isEmpty() || path.substringAfterLast('/') in exclude) null
+            else Node(path, 'r' in access, 'w' in access)
+        }.distinctBy { it.path }
+    }
+
+    /** The module's sysfs note is ELF metadata, independent of any parameter callback. */
+    internal suspend fun moduleBuildId(module: String): String? = withContext(Dispatchers.IO) {
+        require(module.matches(Regex("[a-zA-Z0-9_]+")))
+        val memo = coroutineContext[Memo]
+        memo?.moduleNotes?.get(module)?.let { return@withContext it.ifEmpty { null } }
+        val path = "/sys/module/$module/notes/.note.gnu.build-id"
+        val raw = runCatching {
+            val bytes = ByteArray(36)
+            java.io.DataInputStream(file(path).inputStream()).use { it.readFully(bytes) }
+            bytes.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+        }.getOrNull() ?: if (priv.isRoot) {
+            val operand = q(prefix + path)
+            priv.run("od -An -v -N36 -tx1 $operand").takeIf { it.ok }?.text?.filterNot(Char::isWhitespace)
+        } else null
+        val id = raw?.takeIf { it.length == 72 && it.startsWith("040000001400000003000000474e5500") }
+            ?.substring(32)
+        memo?.moduleNotes?.put(module, id.orEmpty())
+        id
+    }
+
+    private suspend fun directGlob(pattern: String, exclude: Set<String>, requireReadable: Boolean = true, limit: Int = Int.MAX_VALUE): List<String> {
+        val (fixed, rest) = splitGlob(pattern)
+        var paths = listOf(fixed)
+        for (part in rest.split('/')) {
+            val rx = globRegex(part)
+            val next = ArrayList<String>()
+            for (dir in paths) {
+                if ('*' in part) {
+                    list(dir).asSequence().filter(rx::matches).take(limit - next.size).forEach { next += "$dir/$it" }
+                } else next += "$dir/$part"
+                if (next.size >= limit) break
+            }
+            paths = next
+        }
+        return paths.filter { it.substringAfterLast('/') !in exclude && file(it).isFile && (!requireReadable || file(it).canRead()) }.sorted()
+    }
+
+    private fun isLink(path: String): Boolean = runCatching {
+        val f = file(path)
+        val leaf = File(f.parentFile?.canonicalFile, f.name)
+        leaf.canonicalFile != leaf
+    }.getOrDefault(true)
+
+    private fun globOperands(patterns: List<String>): String = patterns.joinToString(" ") { p ->
+        val (fixed, rest) = splitGlob(p)
+        require(rest.matches(GLOB)) { "Unsupported glob $p" }
+        q(prefix + fixed) + "/" + rest
+    }
+
+    /** "/a/b/c*\/d" -> ("/a/b", "c*\/d"): the longest directory prefix without wildcards, and the rest. */
+    private fun splitGlob(p: String): Pair<String, String> {
+        val star = p.indexOf('*').let { if (it < 0) p.length else it }
+        val cut = p.lastIndexOf('/', star - 1).coerceAtLeast(0)
+        return p.substring(0, cut) to p.substring(cut + 1)
+    }
+
+    /**
+     * One root command reading every operand (quoted paths or glob words); each record also says
+     * whether root may write the node. On mksh, known text nodes can be read in blocks by
+     * its builtin. Other interfaces use streaming readers to preserve the bytes including NULs.
+     */
+    private data class BatchRead(val records: Map<String, Pair<Boolean, String?>>, val complete: Boolean,
+        val timedOut: Boolean = false, val interruptedPath: String? = null, val lastCompletedPath: String? = null)
+
+    private suspend fun rootRead(
+        operands: String, exclude: Set<String> = emptySet(), bounded: Boolean = false, singleLine: Boolean = false,
+        rejectLinks: Boolean = false, skipPaths: List<String> = emptyList(), journalPath: String? = null,
+    ): BatchRead {
+        val names = exclude.joinToString("|", transform = ::q)
+        val skip = if (names.isEmpty()) "" else "case \"\${f##*/}\" in $names) continue;; esac; "
+        val refused = skipPaths.joinToString("|") { q(prefix + it) }
+        val skipPath = if (refused.isEmpty()) "" else "case \"\$f\" in $refused) continue;; esac; "
+        val read = if (singleLine) {
+            """value=; { IFS= read -r value < "${'$'}f" || [ -n "${'$'}value" ]; } && kp_line "${'$'}value" """
+        } else {
+            val limit = if (bounded) TUNABLE_LIMIT + 1 else -1
+            val external = if (bounded) """head -c $limit "${'$'}f" """ else """cat "${'$'}f" """
+            // The streaming readers stay in use for unknown, vendor and binary nodes.
+            """case "${'$'}{KSH_VERSION-}:${'$'}f" in
+                $shellTextPaths) kp_text $limit "${'$'}f";;
+                *) $external;;
+                esac"""
+        }
+        // Flush the header before opening the node. A timed-out read still identifies the path.
+        val linkCheck = if (rejectLinks) "[ ! -L \"\$f\" ] || continue; " else ""
+        val script = "$SHELL_PRINT_LINE$SHELL_TEXT for f in $operands; do [ -f \"\$f\" ] || continue; $linkCheck$skipPath$skip" +
+            "a=R; [ -w \"\$f\" ] && a=W; kp_line \"\u001E\$f\u001F\$a\u001F\"; " +
+            "if [ -r \"\$f\" ]; then $read || kp_line '\u0015'; else kp_line '\u0015'; fi; " +
+            "kp_line \"\n\u001D\"; done 2>/dev/null; true"
+        if (journalPath == null) return decodeBatch(priv.run(script, timeoutMs = readTimeoutMs), bounded)
+        var batch: BatchRead? = null
+        val result = priv.runGuarded(script, readTimeoutMs, dedicated = false) { execute ->
+            guard.journaled(listOf(journalPath)) { execute().also { batch = decodeBatch(it, bounded) } }
+        }
+        return batch ?: decodeBatch(result, bounded)
+    }
+
+    private fun decodeBatch(r: ShellResult, bounded: Boolean): BatchRead {
+        val output = r.text
+        val lastHeader = output.lastIndexOf('\u001E')
+        val lastEnd = output.lastIndexOf('\u001D')
+        val unfinished = lastHeader >= 0 && lastHeader > lastEnd
+        val path = if (unfinished) output.substring(lastHeader + 1).substringBefore('\u001F', "").removePrefix(prefix)
+            .ifEmpty { null } else null
+        if (path != null && r.code == ShellResult.TIMEOUT) {
+            val minimum = minOf(unverifiedTimeoutMs, readTimeoutMs * 3 / 4)
+            if ((r.outputIdleMs ?: 0L) >= minimum) {
+                guard.quarantine(listOf(path), "Kernel read timed out")
+            } else {
+                // A late record may have had little of the batch's deadline left. Don't
+                // stack another automatic read on top of a possibly unfinished kernel call.
+                interrupted += path
+            }
+        }
+        val parsed = parseRecords(if (unfinished) output.substring(0, lastHeader) else output, prefix)
+        val records = if (bounded) parsed.mapValues { (_, record) ->
+            if ((record.second?.length ?: 0) > TUNABLE_LIMIT) record.first to null else record
+        } else parsed
+        val lastCompleted = if (lastEnd >= 0) output.substring(0, lastEnd)
+            .substringAfterLast('\u001E', "").substringBefore('\u001F', "").removePrefix(prefix).ifEmpty { null } else null
+        return BatchRead(records, r.ok && !unfinished, r.code == ShellResult.TIMEOUT, path, lastCompleted)
+    }
+
+    /** One explicit, bounded read on a private shell, with a durable in-flight record. */
+    suspend fun readUnverified(path: String): Pair<String?, ReadIssue?> = withContext(Dispatchers.IO) {
+        if (NodePolicy.access(path) == NodePolicy.Access.NEVER) return@withContext null to ReadIssue.INVALID
+        if (!priv.isRoot) return@withContext null to ReadIssue.PERMISSION
+        if (!manualRead.tryLock()) return@withContext null to ReadIssue.IO
+        val r = try {
+            val operand = q(prefix + path)
+            val marker = "\u001E"
+            val script = "[ -f $operand ] && [ ! -L $operand ] && " +
+                "printf '%s\\n' '$marker' && head -c ${TUNABLE_LIMIT + 1} $operand"
+            priv.runGuarded(script, unverifiedTimeoutMs, dedicated = true) { execute ->
+                guard.journaled(listOf(path)) {
+                    val result = execute()
+                    val started = result.out.firstOrNull() == marker
+                    if (result.code == ShellResult.TIMEOUT && started) guard.quarantine(listOf(path), "Kernel read timed out")
+                    if (result.ok && started) {
+                        guard.release(path)
+                        interrupted.remove(path)
+                    }
+                    if (started) result.copy(out = result.out.drop(1)) else if (result.code == ShellResult.TIMEOUT)
+                        result.copy(code = ShellResult.BUSY) else result
+                }
+            }
+        } catch (_: IOException) {
+            return@withContext null to ReadIssue.IO
+        } finally {
+            manualRead.unlock()
+        }
+        when {
+            r.code == ShellResult.TIMEOUT -> null to ReadIssue.STUCK
+            !r.ok -> null to if (r.error.contains("denied", true)) ReadIssue.PERMISSION else ReadIssue.IO
+            r.text.length > TUNABLE_LIMIT -> null to ReadIssue.INVALID
+            else -> r.text.trim() to null
+        }
+    }
+
+    /**
+     * Paths root can write. Inside a [batch] this is free for nodes already read; other nodes
+     * take one round trip.
+     */
+    suspend fun writable(paths: Collection<String>): Set<String> {
+        if (paths.isEmpty() || !priv.isRoot) return emptySet()
+        val memo = coroutineContext[Memo]
+        if (memo != null) {
+            val unknown = paths.filter { !memo.values.containsKey(it) }
+            val direct = paths.filter { memo.values[it]?.let { v -> v.w == null && v.v != null } == true }
+            val known = paths.filterTo(HashSet()) { memo.values[it]?.w == true }
+            val unchecked = unknown + direct
+            return if (unchecked.isEmpty()) known else known + rootWritable(unchecked)
+        }
+        return rootWritable(paths.toList())
+    }
+
+    private suspend fun rootWritable(paths: List<String>): Set<String> {
+        val out = HashSet<String>()
+        paths.chunked(400).forEach { chunk ->
+            val script = "for f in ${chunk.joinToString(" ") { q(prefix + it) }}; do [ -w \"\$f\" ] && echo \"\$f\"; done; true"
+            priv.run(script).out.forEach { out += it.removePrefix(prefix) }
+        }
+        return out
+    }
+
+    /** Lists a directory's entry names (not paths). Empty when missing. */
+    suspend fun list(dir: String): List<String> = withContext(Dispatchers.IO) {
+        val now = now()
+        val recentlyFailed = !directReads || failedDirect[dir]?.let { now - it.at < RETRY_MS } == true
+        if (!recentlyFailed) {
+            file(dir).list()?.sorted()?.let { failedDirect.remove(dir); return@withContext it }
+            failedDirect[dir] = Failure(now, ReadIssue.IO)
+        }
+        if (!priv.isRoot) return@withContext emptyList()
+        val r = priv.run("ls -1 ${q(prefix + dir)} 2>/dev/null")
+        if (r.ok) r.out.filter { it.isNotBlank() }.sorted() else emptyList()
+    }
+
+    suspend fun exists(path: String): Boolean = withContext(Dispatchers.IO) {
+        coroutineContext[Memo]?.values?.get(path)?.let { if (it.v != null) return@withContext true }
+        if (file(path).exists()) return@withContext true
+        priv.isRoot && priv.run("[ -e ${q(prefix + path)} ]").ok
+    }
+
+    internal suspend fun canonicalPaths(paths: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+        val resolved = paths.mapNotNull { path ->
+            val entry = file(path)
+            runCatching { entry.canonicalPath }.getOrNull()?.takeIf { entry.exists() }?.let { path to it }
+        }.toMap()
+        val unresolved = paths.filterNot { it in resolved }
+        if (unresolved.isEmpty() || !priv.isRoot) return@withContext resolved
+        val operands = unresolved.joinToString(" ") { q(file(it).path) }
+        val script = """
+            for f in $operands; do
+                dest=$(readlink -f "${'$'}f") || continue
+                printf '%s\t%s\n' "${'$'}f" "${'$'}dest"
+            done
+        """.trimIndent()
+        resolved + priv.run(script).out.mapNotNull { line ->
+            val path = line.substringBefore('\t').removePrefix(prefix)
+            line.substringAfter('\t', "").takeIf { it.isNotBlank() }?.let { path to it }
+        }
+    }
+
+    /** Writes [value] as root, then reads it back. [normalize] maps raw readback to the comparable form. */
+    suspend fun write(path: String, value: String, manualReadback: Boolean = false,
+        normalize: (String) -> String = { it.trim() }): WriteOutcome =
+        writeAndRead(path, value, manualReadback, normalize, writeScript(path, value))
+
+    /** Verifies a write through a separate request getter, in the caller's input units. */
+    internal suspend fun writeVerified(path: String, value: String, readback: suspend () -> String?): WriteOutcome {
+        writeError(value, writeScript(path, value))?.let { return it }
+        val actual = fresh { readback() }
+            ?: return WriteOutcome.Failed("Kernel did not provide a verifiable value")
+        return if (actual == value) WriteOutcome.Applied(actual) else WriteOutcome.Overridden(value, actual)
+    }
+
+    private fun writeScript(path: String, value: String) =
+        "printf '%s\\n' ${q(value)} > ${q(prefix + path)}"
+
+    private suspend fun writeAndRead(path: String, value: String, manualReadback: Boolean,
+        normalize: (String) -> String, script: String): WriteOutcome {
+        writeError(value, script)?.let { return it }
+        // Read back with a fresh memo: the value just changed.
+        val raw = if (manualReadback) readUnverified(path).first else fresh { read(path) }
+        val back = raw?.let(normalize)
+        return if (back == null || back == normalize(value)) WriteOutcome.Applied(back) else WriteOutcome.Overridden(value, back)
+    }
+
+    private suspend fun writeError(value: String, script: String): WriteOutcome? {
+        require(!value.contains('\n') && !value.contains('\u0000')) { "Multi-line values are not allowed" }
+        if (!priv.ensure()) return WriteOutcome.NoRoot
+        val r = onLane(Lane.INTERACTIVE) { priv.run(script) }
+        if (r.code == ShellResult.NO_ROOT) return WriteOutcome.NoRoot
+        return if (r.ok) null else WriteOutcome.Failed(r.error, r.code)
+    }
+
+    companion object {
+        const val RETRY_MS = 60_000L
+        const val READ_TIMEOUT_MS = 15_000L
+        const val UNVERIFIED_TIMEOUT_MS = 5_000L
+        const val SCAN_LIMIT = 2000
+
+        /** Standard kernel interfaces whose read handlers only format a value (sysctl, cpufreq, block, cgroup). */
+        fun trustedNamespace(path: String): Boolean =
+            listOf("/proc/sys/kernel/", "/proc/sys/vm/", "/proc/sys/net/", "/proc/sys/fs/").any(path::startsWith) ||
+            path.startsWith("/sys/devices/system/cpu/") && ("/cpufreq/" in path || path.endsWith("/online") || path == "/sys/devices/system/cpu/possible") ||
+            path.startsWith("/sys/block/") || path.startsWith("/dev/cpuset/") || path.startsWith("/dev/stune/") ||
+            path.startsWith("/dev/cpuctl/") || path.startsWith("/sys/fs/cgroup/") ||
+            path == "/proc/stat" || path == "/proc/meminfo" || path == "/proc/swaps" || path == "/proc/diskstats" || path == "/proc/version"
+        private val TEXT_READ_PATHS = listOf(
+            "/proc/stat", "/proc/meminfo", "/proc/swaps", "/proc/diskstats", "/proc/version",
+            "/proc/sys/vm/*",
+            "/sys/block/zram0/disksize", "/sys/block/zram0/comp_algorithm", "/sys/block/zram0/mm_stat",
+        )
+        // mksh returns 1 at a short EOF in bounded mode and 2 on read errors. For a zero-byte
+        // result, the external reader distinguishes an empty file from a failed redirection.
+        private val SHELL_TEXT = """
+            kp_text() {
+                value=
+                IFS= read -r -N "${'$'}1" value < "${'$'}2"
+                status=${'$'}?
+                if [ "${'$'}status" = 0 ] || { [ "${'$'}status" = 1 ] && [ -n "${'$'}value" ]; }; then
+                    print -rn -- "${'$'}value"
+                elif [ "${'$'}status" = 1 ]; then
+                    if [ "${'$'}1" = -1 ]; then cat "${'$'}2"; else head -c "${'$'}1" "${'$'}2"; fi
+                else
+                    return "${'$'}status"
+                fi
+            };
+        """.trimIndent() + " "
+        private val legacyBatchTimeout = Regex("Read did not return within [0-9]+ s")
+        private const val TUNABLE_LIMIT = 4096
+        private val GLOB = Regex("^[A-Za-z0-9_.*/-]+$")
+
+        private fun globRegex(glob: String) = Regex(glob.split('*').joinToString("[^/]*") { Regex.escape(it) })
+
+        /** Parses the `\x1Epath\x1F(W|R)\x1Fcontent` stream of [rootRead]: path -> (writable, content or null). */
+        fun parseRecords(raw: String, prefix: String = ""): Map<String, Pair<Boolean, String?>> {
+            val out = HashMap<String, Pair<Boolean, String?>>()
+            raw.split('\u001E').forEach { rec ->
+                val a = rec.indexOf('\u001F'); if (a < 0) return@forEach
+                val b = rec.indexOf('\u001F', a + 1); if (b < 0) return@forEach
+                val path = rec.substring(0, a).removePrefix(prefix)
+                val content = rec.substring(b + 1).substringBeforeLast('\u001D')
+                out[path] = (rec.substring(a + 1, b) == "W") to (if (content.trimEnd().endsWith('\u0015')) null else content.trim())
+            }
+            return out
+        }
+    }
+}
