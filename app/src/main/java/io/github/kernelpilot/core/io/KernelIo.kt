@@ -7,6 +7,7 @@ import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.core.shell.SHELL_PRINT_LINE
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.kernel.Block
+import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.NodePolicy
 import io.github.kernelpilot.kernel.Sched
 import kotlinx.coroutines.Dispatchers
@@ -502,6 +503,35 @@ class KernelIo(
 
     private fun writeScript(path: String, value: String) =
         "printf '%s\\n' ${q(value)} > ${q(prefix + path)}"
+
+    /** Reports shell open and driver write errors separately, without changing procfs permissions. */
+    internal suspend fun writeEemOffset(path: String, value: String, parse: (String) -> String?): WriteOutcome {
+        require(Eem.isOffsetPath(path))
+        val script = """
+            (
+                node=${q(prefix + path)}
+                if [ ! -f "${'$'}node" ] || [ -L "${'$'}node" ]; then
+                    printf '%s\n' 'EEM offset node is absent or invalid' >&2
+                    exit 1
+                fi
+                opened=0
+                if { opened=1; printf '%s\n' ${q(value)} >&3; } 3>"${'$'}node"; then
+                    exit 0
+                else
+                    status=${'$'}?
+                fi
+                if [ "${'$'}opened" = 0 ]; then
+                    printf '%s\n' 'Could not open the EEM offset for writing' >&2
+                else
+                    printf '%s\n' 'The kernel rejected the EEM offset write' >&2
+                fi
+                exit "${'$'}status"
+            )
+        """.trimIndent()
+        writeError(value, script)?.let { return it }
+        val readback = fresh { readMany(listOf(path), bounded = true, classified = true)[path] }
+        return WriteOutcome.Requested(value, readback?.let(parse))
+    }
 
     /** GED has a store handler even when another tuner removed all the write bits. */
     internal suspend fun writeGedFloorIndex(value: String): WriteOutcome {
