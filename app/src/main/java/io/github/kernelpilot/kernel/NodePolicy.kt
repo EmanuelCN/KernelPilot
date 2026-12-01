@@ -2,19 +2,7 @@ package io.github.kernelpilot.kernel
 
 import io.github.kernelpilot.core.io.KernelIo
 
-/**
- * What KernelPilot may do with a dynamically discovered kernel node without the user asking.
- *
- * A procfs, sysfs or debugfs read runs the driver's handler, which may take locks, sleep, walk
- * every task or change state. Discovery therefore classifies nodes from metadata before any read:
- * - [Access.READ]: the handler is source-verified to only format a value (sysctl proc handlers,
- *   for example cpufreq, block, cgroup and known sysctl attributes).
- * - [Access.MANUAL]: listed, but its value is read only when the user asks (unknown vendor
- *   callbacks such as module parameters with custom getters).
- * - [Access.NEVER]: reading has side effects or unbounded output.
- *
- * See docs/SCHEDULER_SAFETY.md for the sources behind each rule.
- */
+/** Read policy for generic tunable discovery and public previews. */
 object NodePolicy {
     enum class Access { READ, MANUAL, NEVER }
 
@@ -30,9 +18,14 @@ object NodePolicy {
     )
     private fun neverName(name: String) = name in neverNames || "dump" in name || name.startsWith("trace") || name.endsWith("_pipe")
 
+    private val waltTaskControls = setOf(
+        "sched_task_read_pid", "sched_wake_up_idle", "sched_init_task_load", "sched_group_id",
+        "sched_per_task_boost", "sched_per_task_boost_period_ms", "sched_low_latency", "sched_pipeline",
+        "task_load_boost", "panic_on_walt_bug", "sched_enable_tp", "sched_user_hint",
+    )
     fun allowsBoot(path: String): Boolean =
         access(path) != Access.NEVER && path.substringAfterLast('/').let { name ->
-            !name.endsWith("_pid") && !name.endsWith("_uid") &&
+            name !in waltTaskControls && !name.endsWith("_pid") && !name.endsWith("_uid") &&
                 name != "stats" && !name.startsWith("stats_") && !name.endsWith("_stats")
         }
 
@@ -65,13 +58,15 @@ object NodePolicy {
     private val ioSchedDir = Regex("^/sys/block/[^/]+/queue/iosched/[^/]+$")
     private val cpuOnline = Regex("^/sys/devices/system/cpu/cpu[0-9]+/online$")
 
-    fun access(path: String, verifiedModulePaths: Set<String> = emptySet()): Access {
+    fun access(path: String): Access {
         val name = path.substringAfterLast('/')
-        if (path in neverPaths || neverName(name) || name == "boostpulse" || name == "global_state" ||
+        if (path in neverPaths || neverName(name) || Sched.isBlockedParameter(path) || name == "boostpulse" || name == "global_state" ||
             name == "uevent" || path.split('/').any { it == ".." || it == "." }) return Access.NEVER
+        val parent = path.substringBeforeLast('/')
         return when {
-            path in verifiedModulePaths || cpuOnline.matches(path) -> Access.READ
-            path.substringBeforeLast('/') == "/proc/sys/vm" -> Access.READ
+            cpuOnline.matches(path) -> Access.READ
+            Sched.isWaltParameter(path) -> Access.READ
+            parent == "/proc/sys/vm" -> Access.READ
             path.startsWith("/sys/devices/system/cpu/") && governorDir.containsMatchIn(path) && name in governorAttrs -> Access.READ
             coreCtlDir.matches(path) && name in coreCtlAttrs -> Access.READ
             ioSchedDir.matches(path) && name in ioSchedAttrs -> Access.READ
@@ -81,11 +76,10 @@ object NodePolicy {
 
     /** Read only known getters. Unknown controls remain visible as explicitly requested reads. */
     suspend fun values(io: KernelIo, nodes: List<KernelIo.Node>, extra: List<String> = emptyList(),
-        verifiedModulePaths: Set<String> = emptySet(),
     ): Map<String, String?> =
-        io.readMany(nodes.filter { it.readable && access(it.path, verifiedModulePaths) == Access.READ }.map { it.path } + extra,
-            bounded = true, classified = true, verifiedModulePaths = verifiedModulePaths)
+        io.readMany(nodes.filter { it.readable && access(it.path) == Access.READ }.map { it.path } + extra,
+            bounded = true, classified = true)
 
-    fun deferred(io: KernelIo, node: KernelIo.Node, verifiedModulePaths: Set<String> = emptySet()) =
-        access(node.path, verifiedModulePaths) == Access.MANUAL || io.guard.quarantined(node.path)
+    fun deferred(io: KernelIo, node: KernelIo.Node) =
+        access(node.path) == Access.MANUAL || io.guard.quarantined(node.path)
 }

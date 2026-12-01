@@ -36,7 +36,7 @@ class SectionCacheTest {
             val capturedAt = System.currentTimeMillis()
             file.writeText("""
                 {
-                  "root:sched": {"identity":"kernel","specs":[${Json.encodeToString(walt)}],"restorable":true,"capturedAt":$capturedAt,"revision":2},
+                  "root:sched": {"identity":"kernel","specs":[${Json.encodeToString(walt)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
                   "root:misc": {"identity":"kernel","specs":[${Json.encodeToString(eem)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
                   "root:gpu": {"identity":"kernel","specs":[${Json.encodeToString(ppm)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
                   "root:provider:gpu": {"identity":"kernel","provider":"old-gpu","restorable":false,"capturedAt":$capturedAt},

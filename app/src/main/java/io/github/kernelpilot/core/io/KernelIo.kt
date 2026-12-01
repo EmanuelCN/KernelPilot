@@ -8,6 +8,7 @@ import io.github.kernelpilot.core.shell.SHELL_PRINT_LINE
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.NodePolicy
+import io.github.kernelpilot.kernel.Sched
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -57,7 +58,6 @@ class KernelIo(
     /** Per-[batch] memo: path -> content (null = missing/unreadable) and glob listings. */
     private class Memo : AbstractCoroutineContextElement(Key) {
         val values = ConcurrentHashMap<String, Value>()
-        val moduleNotes = ConcurrentHashMap<String, String>()
         val globs = ConcurrentHashMap<String, List<String>>()
         val globMatchers = ConcurrentHashMap<String, Regex>()
         companion object Key : CoroutineContext.Key<Memo>
@@ -84,12 +84,13 @@ class KernelIo(
     private val interrupted = ConcurrentHashMap.newKeySet<String>()
 
     private fun mayRevalidate(path: String): Boolean =
-        trustedNamespace(path) && NodePolicy.access(path) == NodePolicy.Access.READ &&
+        (trustedNamespace(path) || Sched.isWaltParameter(path)) && NodePolicy.access(path) == NodePolicy.Access.READ &&
             guard.quarantineReason(path)?.let { it == "Read did not return" || legacyBatchTimeout.matches(it) } == true
 
     private fun isGuarded(path: String) =
         path.startsWith("/proc/") && !trustedNamespace(path) ||
-            path.startsWith("/sys/kernel/") || path.startsWith("/sys/module/")
+            path.startsWith("/sys/kernel/") || path.startsWith("/sys/module/") ||
+            path.startsWith("/sys/devices/system/cpu/sched_ctl/") || path.startsWith("/sys/devices/system/cpu/eas/")
 
     private fun now() = System.nanoTime() / 1_000_000
 
@@ -132,14 +133,14 @@ class KernelIo(
     suspend fun read(path: String): String? = readMany(listOf(path))[path]
 
     /** Reads many nodes; values are trimmed. Missing or unreadable nodes map to null. */
-    suspend fun readMany(paths: Collection<String>, bounded: Boolean = false, classified: Boolean = false,
-        verifiedModulePaths: Set<String> = emptySet(),
-    ): Map<String, String?> = withContext(Dispatchers.IO) {
+    suspend fun readMany(paths: Collection<String>, bounded: Boolean = false,
+        classified: Boolean = false): Map<String, String?> = withContext(Dispatchers.IO) {
         val memo = coroutineContext[Memo]
         val result = LinkedHashMap<String, String?>(paths.size)
         val needRoot = ArrayList<String>()
         val revalidate = LinkedHashSet<String>()
         for (p in paths) {
+            if (Sched.isBlockedParameter(p)) { result[p] = null; continue }
             if (guard.quarantined(p)) {
                 result[p] = null
                 if (classified && priv.isRoot && mayRevalidate(p) && p !in recovered) revalidate += p
@@ -155,7 +156,7 @@ class KernelIo(
         }
         if (priv.isRoot) {
             val (guarded, ordinary) = needRoot.distinct().partition { path ->
-                classified && isGuarded(path) && NodePolicy.access(path, verifiedModulePaths) == NodePolicy.Access.READ
+                classified && isGuarded(path) && NodePolicy.access(path) == NodePolicy.Access.READ
             }
             val values = HashMap<String, Pair<Boolean, String?>>()
             val pending = ordinary.toMutableList()
@@ -261,26 +262,6 @@ class KernelIo(
             if (path.isEmpty() || path.substringAfterLast('/') in exclude) null
             else Node(path, 'r' in access, 'w' in access)
         }.distinctBy { it.path }
-    }
-
-    /** The module's sysfs note is ELF metadata, independent of any parameter callback. */
-    internal suspend fun moduleBuildId(module: String): String? = withContext(Dispatchers.IO) {
-        require(module.matches(Regex("[a-zA-Z0-9_]+")))
-        val memo = coroutineContext[Memo]
-        memo?.moduleNotes?.get(module)?.let { return@withContext it.ifEmpty { null } }
-        val path = "/sys/module/$module/notes/.note.gnu.build-id"
-        val raw = runCatching {
-            val bytes = ByteArray(36)
-            java.io.DataInputStream(file(path).inputStream()).use { it.readFully(bytes) }
-            bytes.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
-        }.getOrNull() ?: if (priv.isRoot) {
-            val operand = q(prefix + path)
-            priv.run("od -An -v -N36 -tx1 $operand").takeIf { it.ok }?.text?.filterNot(Char::isWhitespace)
-        } else null
-        val id = raw?.takeIf { it.length == 72 && it.startsWith("040000001400000003000000474e5500") }
-            ?.substring(32)
-        memo?.moduleNotes?.put(module, id.orEmpty())
-        id
     }
 
     private suspend fun directGlob(pattern: String, exclude: Set<String>, requireReadable: Boolean = true, limit: Int = Int.MAX_VALUE): List<String> {
@@ -489,8 +470,10 @@ class KernelIo(
 
     /** Writes [value] as root, then reads it back. [normalize] maps raw readback to the comparable form. */
     suspend fun write(path: String, value: String, manualReadback: Boolean = false,
-        normalize: (String) -> String = { it.trim() }): WriteOutcome =
-        writeAndRead(path, value, manualReadback, normalize, writeScript(path, value))
+        normalize: (String) -> String = { it.trim() }): WriteOutcome {
+        if (Sched.isBlockedParameter(path)) return WriteOutcome.Failed("Scheduler parameter is disabled")
+        return writeAndRead(path, value, manualReadback, normalize, writeScript(path, value))
+    }
 
     /** Verifies a write through a separate request getter, in the caller's input units. */
     internal suspend fun writeVerified(path: String, value: String, readback: suspend () -> String?): WriteOutcome {
@@ -528,14 +511,14 @@ class KernelIo(
 
         /** Standard kernel interfaces whose read handlers only format a value (sysctl, cpufreq, block, cgroup). */
         fun trustedNamespace(path: String): Boolean =
-            listOf("/proc/sys/kernel/", "/proc/sys/vm/", "/proc/sys/net/", "/proc/sys/fs/").any(path::startsWith) ||
+            listOf("/proc/sys/kernel/", "/proc/sys/vm/", "/proc/sys/net/", "/proc/sys/fs/", "/proc/sys/walt/").any(path::startsWith) ||
             path.startsWith("/sys/devices/system/cpu/") && ("/cpufreq/" in path || path.endsWith("/online") || path == "/sys/devices/system/cpu/possible") ||
             path.startsWith("/sys/block/") || path.startsWith("/dev/cpuset/") || path.startsWith("/dev/stune/") ||
             path.startsWith("/dev/cpuctl/") || path.startsWith("/sys/fs/cgroup/") ||
             path == "/proc/stat" || path == "/proc/meminfo" || path == "/proc/swaps" || path == "/proc/diskstats" || path == "/proc/version"
         private val TEXT_READ_PATHS = listOf(
             "/proc/stat", "/proc/meminfo", "/proc/swaps", "/proc/diskstats", "/proc/version",
-            "/proc/sys/vm/*",
+            "/proc/sys/vm/*", "/proc/sys/kernel/sched_*", "/proc/sys/walt/*",
             "/sys/devices/system/cpu/cpu[0-9]*/online",
             "/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq",
             "/sys/devices/system/cpu/cpufreq/policy[0-9]*/scaling_*",

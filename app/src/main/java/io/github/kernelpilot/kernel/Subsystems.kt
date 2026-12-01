@@ -220,6 +220,146 @@ internal fun tunableLabel(name: String): String = name.split('_').filter(String:
     tunableWords[it] ?: if (it in tunableAcronyms) it.uppercase() else it
 }.replaceFirstChar(Char::titlecase)
 
+/** Scheduler sysctls and scoped vendor/debug interfaces. */
+object Sched {
+    private const val K = "/proc/sys/kernel"
+    private const val SCHED_ASSIST = "/proc/oplus_scheduler/sched_assist"
+    private const val FRAME_BOOST = "/proc/sys/fbg"
+    private const val OPLUS_EAS = "/proc/eas_opt"
+    private const val MTK_SCHED = "/sys/devices/system/cpu/sched_ctl"
+    private val prefixedControls = mapOf(
+        "$SCHED_ASSIST/sched_assist_enabled" to "enabled=",
+        "$SCHED_ASSIST/sched_assist_scene" to "scene=",
+        "$SCHED_ASSIST/sched_disable_camera_ux" to "disable=",
+        "$SCHED_ASSIST/lowend_plat_opt" to "lowend_plat_opt=",
+        "$OPLUS_EAS/group_adjust_enable" to "sa_adjust_group_enable=",
+        "$OPLUS_EAS/iowait_config/iowait_reset_ticks" to "iowait_reset_ticks=",
+        "$OPLUS_EAS/iowait_config/iowait_apply_ticks" to "iowait_apply_ticks=",
+        "$OPLUS_EAS/iowait_config/oplus_iowait_boost_enabled" to "iowait_boost_freq_enabled=",
+        "$OPLUS_EAS/iowait_config/oplus_iowait_skip_min_enabled" to "iowait_skip_min_enabled=",
+    )
+    private val schedulerModules = mapOf(
+        "migt" to "Xiaomi MIGT",
+        "mi_schedule" to "Xiaomi scheduler",
+        "oplus_bsp_sched_assist" to "OPlus Sched Assist",
+        "oplus_sched_assist" to "OPlus Sched Assist",
+        "oplus_bsp_frame_boost" to "OPlus Frame Boost",
+        "oplus_frame_boost" to "OPlus Frame Boost",
+        "oplus_bsp_eas_opt" to "OPlus EAS",
+        "cpufreq_uag" to "OPlus UAG",
+        "cpufreq_bouncing" to "OPlus CPU frequency bouncing",
+    )
+    enum class Group(val label: String) {
+        GENERAL("Scheduler"), WALT("WALT"), EAS("Energy-aware scheduling"),
+        VENDOR("Vendor scheduler"), ADVANCED("Advanced scheduler"),
+    }
+
+    private val patterns = mapOf(
+        Group.GENERAL to listOf("$K/sched_*"),
+        Group.WALT to listOf("/proc/sys/walt/*", "/proc/sys/walt/input_boost/*", "$K/walt_*", "/sys/kernel/walt/*",
+            "/sys/module/walt/parameters/*", "/sys/module/sched_walt/parameters/*"),
+        Group.EAS to listOf("/sys/kernel/eas/*", "/sys/devices/system/cpu/eas/*"),
+        Group.VENDOR to (listOf("/proc/sys/oplus_scheduler/*", "/proc/sys/mtk_scheduler/*", "/proc/sys/samsung_scheduler/*",
+            "/sys/kernel/oplus_scheduler/*", "/sys/kernel/mtk_scheduler/*", "$FRAME_BOOST/*",
+            "$MTK_SCHED/sched_util_est_ctrl", "$MTK_SCHED/sched_core_pause_info",
+            "$SCHED_ASSIST/sched_group_enabled", "$SCHED_ASSIST/sched_ddl_enabled", "$SCHED_ASSIST/disable_setting") + prefixedControls.keys +
+            schedulerModules.keys.map { "/sys/module/$it/parameters/*" }),
+        Group.ADVANCED to listOf("/sys/kernel/debug/sched/base_slice_ns", "/sys/kernel/debug/sched/min_granularity_ns",
+            "/sys/kernel/debug/sched/latency_ns", "/sys/kernel/debug/sched/wakeup_granularity_ns",
+            "/sys/kernel/debug/sched/migration_cost_ns", "/sys/kernel/debug/sched/nr_migrate", "/sys/kernel/debug/sched/features",
+            "/sys/kernel/debug/sched/preempt", "/sys/kernel/debug/sched/verbose", "/sys/kernel/debug/sched/tunable_scaling"),
+    )
+    private val excluded = setOf("debug", "trace", "trace_pipe", "debug_pipe", "trigger", "reset", "dump", "dump_info", "help")
+    private val migtDiagnostics = setOf("exec_buckets", "add_ip_group", "add_vip_group", "clean_user_group")
+
+    internal fun isBlockedParameter(path: String): Boolean =
+        // Rothko's Metis task and UID list getters can overrun the kernel output buffer.
+        path.startsWith("/sys/module/metis/parameters/") ||
+            path.startsWith("/sys/module/migt/parameters/") && path.substringAfterLast('/') in migtDiagnostics
+
+    fun vendorSection(path: String): String = when {
+        path.startsWith("$SCHED_ASSIST/") -> "OPlus Sched Assist"
+        path.startsWith("$FRAME_BOOST/") -> "OPlus Frame Boost"
+        path.startsWith("$OPLUS_EAS/") -> "OPlus EAS"
+        path.startsWith("$MTK_SCHED/") -> "MediaTek scheduler"
+        else -> schedulerModules[path.removePrefix("/sys/module/").substringBefore('/')] ?: Group.VENDOR.label
+    }
+
+    suspend fun specs(io: KernelIo, group: Group? = null): List<TunableSpec> = io.batch {
+        val matching = if (group == null) patterns.values.flatten() else patterns.getValue(group) +
+            listOf("$K/sched_*").takeIf { group != Group.GENERAL }.orEmpty()
+        val selected = io.scan(matching.distinct(), exclude = excluded).mapNotNull { node ->
+            if (NodePolicy.access(node.path) == NodePolicy.Access.NEVER) return@mapNotNull null
+            val category = categoryOf(node.path, node.path.substringAfterLast('/')) ?: return@mapNotNull null
+            if (group == null || group == category) node to category else null
+        }
+        val values = io.readMany(selected.mapNotNull { (node, _) -> node.path.takeIf { node.readable } },
+            bounded = true, classified = true)
+        selected.mapNotNull { (node, category) ->
+            val path = node.path
+            val name = path.substringAfterLast('/')
+            val id = if (path.startsWith("$K/")) "sched.$name" else "sched:$path"
+            val value = values[path]
+            if (value == null || (value.isBlank() && category != Group.WALT)) {
+                val stalled = io.guard.quarantined(path)
+                return@mapNotNull TunableSpec(id, path, tunableLabel(name), ValueKind.TEXT, category.label,
+                    deferred = stalled || category != Group.WALT, note = if (stalled) "Did not respond when last read" else null,
+                    readOnly = !node.writable, allowBoot = NodePolicy.allowsBoot(path))
+            }
+            val prefix = prefixedControls[path]
+            if (prefix != null) {
+                val readOnly = name == "sched_assist_scene" || !node.writable
+                if (parsePrefixed(value, prefix) == null) return@mapNotNull null
+                return@mapNotNull attachReader(TunableSpec(id, path, tunableLabel(name), ValueKind.INT, category.label,
+                    order = 500, readOnly = readOnly))
+            }
+            val kind = when {
+                value.contains('\n') -> ValueKind.TEXT
+                name == "sched_rr_timeslice_ms" -> ValueKind.MS
+                name.endsWith("_ns") && value.toLongOrNull() != null -> ValueKind.NS
+                value.toLongOrNull() != null -> ValueKind.INT
+                else -> ValueKind.TEXT
+            }
+            TunableSpec(id, path, tunableLabel(name), kind, category.label, order = 500,
+                allowBoot = NodePolicy.allowsBoot(path),
+                readOnly = !node.writable && io.priv.isRoot || value.contains('\n') || name == "features" || name.startsWith("stats") || name.endsWith("_stats"))
+        }
+    }
+
+    fun restore(specs: List<TunableSpec>): List<TunableSpec> =
+        specs.filterNot { isBlockedParameter(it.path) }.map(::attachReader)
+
+    private fun parsePrefixed(value: String, prefix: String) = value.trim().removePrefix(prefix).toIntOrNull()?.toString()
+
+    private fun attachReader(spec: TunableSpec): TunableSpec {
+        val prefix = prefixedControls[spec.path]?.takeUnless { spec.deferred } ?: return spec
+        return spec.copy(reader = Reader { it.read(spec.path)?.let { raw -> parsePrefixed(raw, prefix) } },
+            writer = if (spec.readOnly) null else Writer { io, _, input ->
+                io.write(spec.path, input) { parsePrefixed(it, prefix) ?: it.trim() }
+            })
+    }
+
+    internal fun isWaltParameter(path: String): Boolean =
+        matchesPattern(path, "$K/sched_*") && path.substringAfterLast('/').contains("walt") ||
+            patterns.getValue(Group.WALT).any { matchesPattern(path, it) }
+
+    private fun matchesPattern(path: String, pattern: String): Boolean =
+        pattern == path || (pattern.endsWith('*') && path.startsWith(pattern.dropLast(1)) &&
+            '/' !in path.removePrefix(pattern.dropLast(1)))
+
+    private fun categoryOf(path: String, name: String): Group? = when {
+        isWaltParameter(path) -> Group.WALT
+        path.startsWith("$K/sched_") -> when {
+            name.contains("energy") || name.contains("eas") -> Group.EAS
+            name.contains("uclamp") || name.contains("latency") || name.contains("granularity") -> Group.ADVANCED
+            else -> Group.GENERAL
+        }
+        else -> patterns.entries.firstOrNull { (g, globs) ->
+            g != Group.GENERAL && g != Group.WALT && globs.any { matchesPattern(path, it) }
+        }?.key
+    }
+}
+
 /** Miscellaneous kernel features from the reference app's Miscellaneous tab. */
 object Misc {
     suspend fun specs(io: KernelIo, kernelAtLeast518: Boolean): List<TunableSpec> {
@@ -240,6 +380,61 @@ object Misc {
         )
         val present = io.readMany(candidates.map { it.path })
         return candidates.filter { present[it.path] != null }
+    }
+}
+
+/** Cgroup v1 groups used by Android: cpusets, schedtune (4.x) and uclamp (5.4+ cpu controller). */
+object Cgroups {
+    enum class Category(val title: String, val id: String) {
+        CPUSETS("CPU sets", "cpuset"), SCHEDTUNE("SchedTune", "stune"), UCLAMP("Utilization clamping (uclamp)", "uclamp");
+
+        fun owns(spec: TunableSpec): Boolean = spec.id.startsWith("$id.")
+    }
+
+    private data class Control(val node: String, val id: String, val label: String, val kind: ValueKind, val range: LongRange? = null)
+
+    private val cpus = Control("cpuset.cpus", "cpus", "CPUs", ValueKind.CPULIST)
+    private val stune = listOf(
+        Control("schedtune.boost", "boost", "Boost", ValueKind.INT, -100L..100L),
+        Control("schedtune.prefer_idle", "prefer_idle", "Prefer idle", ValueKind.BOOL),
+    )
+    private val clamp = listOf(
+        Control("cpu.uclamp.min", "min", "Minimum", ValueKind.TEXT),
+        Control("cpu.uclamp.max", "max", "Maximum", ValueKind.TEXT),
+        Control("cpu.uclamp.latency_sensitive", "latency_sensitive", "Latency sensitive", ValueKind.BOOL),
+    )
+
+    suspend fun specs(io: KernelIo, category: Category? = null): List<TunableSpec> =
+        discover(io, category?.let(::setOf) ?: Category.entries.toSet())
+
+    suspend fun schedulerSpecs(io: KernelIo): List<TunableSpec> =
+        discover(io, setOf(Category.SCHEDTUNE, Category.UCLAMP))
+
+    private suspend fun discover(io: KernelIo, categories: Set<Category>): List<TunableSpec> {
+        val candidates = mapOf(
+            Category.CPUSETS to listOf("/dev/cpuset" to listOf(cpus.copy(node = "cpus")), "/sys/fs/cgroup" to listOf(cpus)),
+            Category.SCHEDTUNE to listOf("/dev/stune" to stune),
+            Category.UCLAMP to listOf("/dev/cpuctl" to clamp, "/sys/fs/cgroup" to clamp),
+        ).filterKeys { it in categories }
+        // Android's cgroup v2 tree holds a uid_*/pid_* directory per process; one level is enough there.
+        val patterns = candidates.values.flatten().flatMap { (root, controls) ->
+            controls.flatMap { listOfNotNull("$root/*/${it.node}", "$root/*/*/${it.node}".takeIf { root != "/sys/fs/cgroup" }) }
+        }
+        val values = io.readGlob(patterns, bounded = true, singleLine = true)
+        val orderedGroups = listOf("top-app", "foreground", "background", "system-background")
+        return candidates.flatMap { (kind, trees) ->
+            trees.flatMap { (root, controls) ->
+                values.mapNotNull { (path, raw) ->
+                    if (raw == null || !path.startsWith("$root/")) return@mapNotNull null
+                    val control = controls.firstOrNull { it.node == path.substringAfterLast('/') } ?: return@mapNotNull null
+                    val group = path.removePrefix("$root/").substringBeforeLast('/')
+                    TunableSpec("${kind.id}.$group.${control.id}", path, control.label, control.kind,
+                        group, order = 700, range = control.range)
+                }
+            }.distinctBy { it.id }.sortedWith(compareBy<TunableSpec> {
+                orderedGroups.indexOf(it.group).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE
+            }.thenBy { it.group })
+        }
     }
 }
 

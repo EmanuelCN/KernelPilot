@@ -82,8 +82,6 @@ data class TunableSpec(
     val deferred: Boolean = false,
     /** Setting can be included in boot or profile automation. */
     val allowBoot: Boolean = true,
-    /** Requires the running Xiaomi vendor module to match the inspected getter bindings. */
-    val verifyVendorModule: Boolean = false,
     val writeOnly: Boolean = false,
     /** A custom writer uses the node's existing permissions. */
     val requiresWritablePath: Boolean = false,
@@ -183,7 +181,9 @@ class TunableRepository(val io: KernelIo) {
             val paths = (live.flatMap { spec ->
                 listOfNotNull(spec.path.takeUnless { spec.writeOnly }, spec.choicesPath) + spec.readDependencies
             } + extra).distinct()
-            val values = HashMap(io.readMany(paths, classified = true))
+            val (waltPaths, otherPaths) = paths.partition(Sched::isWaltParameter)
+            val values = HashMap(io.readMany(otherPaths, classified = true))
+            if (waltPaths.isNotEmpty()) values.putAll(io.readMany(waltPaths, bounded = true, classified = true))
             live.forEach { s -> s.reader?.let { values[s.path + "#" + s.id] = it.read(io) } }
             val writable = io.writable(live.filter { !it.readOnly && (it.writer == null || it.writeOnly || it.requiresWritablePath) }.map { it.path })
             specs.map { s ->
