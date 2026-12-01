@@ -35,3 +35,20 @@ the kernel's cgroup layout. Scheduler and VM settings load readable
 values during discovery. KernelPilot skips Metis parameters because
 Rothko's task and UID list getters can overrun a kernel buffer.
 Diagnostic and action nodes also stay out of automatic discovery.
+
+## DRAM and interconnect
+
+Qualcomm bus DCVS and vendor devfreq devices can expose DDR, LLCC and
+L3 domains. Aggregate domain votes, programmable bounds and hardware
+limits are separate. Client governors and bandwidth-monitor settings
+depend on the voter. The provider normalizes frequency votes from the
+driver's units. Legacy bandwidth devices report MB/s.
+
+Exynos and Tensor MIF drivers can expose a measured memory-controller
+clock in kHz and separate floor and ceiling requests. KernelPilot can
+use a supported memory devfreq device as a fallback.
+
+MediaTek DVFSRC and DRAMC interfaces can expose live transfer rates in
+MT/s. Devfreq minimums and vendor OPP floors send requests. Some
+firmware OPP interfaces are write-only. Live rate reporting is separate
+from the requested OPP.

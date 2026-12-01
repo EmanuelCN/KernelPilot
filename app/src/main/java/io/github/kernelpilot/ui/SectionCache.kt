@@ -36,7 +36,7 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
 
     // Only these providers changed their discovery rules. Preserve the other warm sections.
     private fun revision(key: String): Int = when {
-        key == "ddr" || key == "provider:bus" -> 3
+        key == "ddr" || key == "provider:bus" -> 4
         key == "misc" -> 4
         key == "sched" -> 4
         key == "gpu" -> 4
