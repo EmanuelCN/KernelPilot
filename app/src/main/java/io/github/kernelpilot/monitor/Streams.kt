@@ -180,83 +180,162 @@ object KernelLogStream {
  * Visible composition rate from SurfaceFlinger. Older builds use layer presentation history,
  * HWUI frame stats, or a supported Qualcomm CRTC counter.
  */
-class FpsSource(private val priv: Privileged) {
+class FpsSource(
+    private val priv: Privileged,
+    private val clockNs: () -> Long = System::nanoTime,
+) {
     private var layers: List<String> = emptyList()
     private var layerAt = Long.MIN_VALUE / 2
-    private var packageName: String? = null
-    private var activeLayer: String? = null
-    private var hasDrmCounter = true
-    private val displayHistory = DisplayFrameHistory()
-    private val surfaceHistory = PresentationHistory()
-    private val gfxHistory = PresentationHistory()
-    internal var hasDisplayTimeline = true
-        private set
+    private var component: String? = null
+    private var activeLayers: List<String> = emptyList()
+    private var lastLayerPresent = 0L
+    private var drmProbeAt = Long.MIN_VALUE
+    private var timelineProbeAt = Long.MIN_VALUE
     private var timelineMisses = 0
+    private val displayHistory = DisplayFrameHistory()
+    private var surfaceHistory = PresentationHistory()
+    private val gfxHistory = PresentationHistory()
+    private var coveragePeriodNs: Long? = null
+    private var coverageSpanNs = 0L
+    private var coverageFrames = 0
+    private var preferredTimeline = false
+    private var queryLatencyMs = 0L
 
     suspend fun sample(): Float? {
         if (!priv.isRoot) return null
-        if (hasDisplayTimeline) {
-            // Reuse a root shell without making other monitoring wait on SurfaceFlinger.
-            val timeline = onLane(Lane.FPS) {
-                priv.run(
-                    "dumpsys SurfaceFlinger --frametimeline -all | " +
-                        "grep -E '^(Number of display frames|Display Frame |Actual[[:space:]]*\\|)|^[[:space:]]+(Layer - |Token:|Present State)'",
-                    timeoutMs = 1200,
-                )
-            }
+        val started = clockNs()
+        return try {
+            onLane(Lane.FPS) { sampleOnFpsLane(started) }
+        } finally {
+            queryLatencyMs = (clockNs() - started).coerceAtLeast(0) / MILLI_NS
+        }
+    }
+
+    /** Refresh rates bound how fast a ring can overwrite itself. They never enter FPS math. */
+    internal fun nextDelayMs(settingMs: Long, displayHz: Float): Long {
+        val requested = if (preferredTimeline && settingMs <= 1000) 400L else settingMs.coerceAtLeast(1000)
+        val modePeriod = if (displayHz.isFinite() && displayHz > 0) (1_000_000_000.0 / displayHz).toLong() else null
+        return presentationDelay(requested, coverageFrames, coveragePeriodNs, coverageSpanNs, modePeriod, queryLatencyMs)
+    }
+
+    private suspend fun sampleOnFpsLane(started: Long): Float? {
+        coveragePeriodNs = null
+        coverageSpanNs = 0L
+        coverageFrames = 0
+        preferredTimeline = false
+        if (started >= timelineProbeAt) {
+            val timeline = priv.run(
+                "dumpsys SurfaceFlinger --frametimeline -all | " +
+                    "grep -E '^(Number of display frames|Display Frame |Vsync Period:|Actual[[:space:]]*\\|)|^[[:space:]]+(Layer - |Token:|Present State)'",
+                timeoutMs = 1200,
+            )
             if (timeline.ok && timeline.out.any { it.startsWith("Number of display frames") }) {
                 timelineMisses = 0
-                return displayHistory.fps(timeline.out, System.nanoTime())
+                preferredTimeline = true
+                val rate = displayHistory.fps(timeline.out, clockNs())
+                coveragePeriodNs = displayHistory.periodNs
+                coverageSpanNs = displayHistory.retainedSpanNs
+                coverageFrames = 48
+                return rate
             }
-            if (++timelineMisses >= 3) hasDisplayTimeline = false
+            timelineMisses++
+            if (timelineMisses >= 3) {
+                val retryMs = (5_000L shl (timelineMisses - 3).coerceAtMost(4)).coerceAtMost(60_000L)
+                timelineProbeAt = clockNs() + retryMs * MILLI_NS
+            }
         }
 
-        val now = System.nanoTime() / 1_000_000
-        val refreshLayers = now - layerAt > 3000
-        if (refreshLayers) {
-            val focus = priv.runLong(
-                "dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus=|mFocusedApp='",
-                timeoutMs = 2000,
-            ).out.firstNotNullOfOrNull(::focusedComponent)
-                ?: priv.runLong("dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity=",
-                    timeoutMs = 2000).out.firstNotNullOfOrNull(::focusedComponent)
-            packageName = focus?.substringBefore('/')
-            layers = if (focus == null) emptyList() else
-                focusedLayers(focus, priv.runLong("dumpsys SurfaceFlinger --list", timeoutMs = 2000).out)
-            activeLayer = activeLayer?.takeIf { it in layers }
-            layerAt = now
+        // Task-change callbacks are privileged and do not cover recreated surfaces or panels.
+        // Query focus on the legacy path, then list layers only when their identity can change.
+        val focusResult = priv.run(
+            "dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus=|mFocusedApp='", timeoutMs = 1000,
+        )
+        val focus = focusResult.out.firstNotNullOfOrNull(::focusedComponent)
+            ?: priv.run("dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity=", timeoutMs = 1000)
+                .out.firstNotNullOfOrNull(::focusedComponent)
+        if (focus != component) {
+            component = focus
+            layers = emptyList()
+            activeLayers = emptyList()
+            lastLayerPresent = 0
+            layerAt = Long.MIN_VALUE / 2
+            surfaceHistory = PresentationHistory()
         }
-        var idle = false
-        for (layer in listOfNotNull(activeLayer) + layers.filterNot { it == activeLayer }) {
-            val out = priv.runLong("dumpsys SurfaceFlinger --latency ${q(layer)}", timeoutMs = 1500).out
-            val nowNs = System.nanoTime()
-            val presents = latencyPresents(out, nowNs)
-            if (presents.isEmpty()) continue
-            // Empty or idle history on a candidate can be a hidden layer. Keep a previously
-            // active surface until another focused layer actually presents.
-            val fresh = nowNs - presents.last() < 750_000_000L
-            if (fresh || (!refreshLayers && layer == activeLayer)) {
-                activeLayer = layer
-                return surfaceHistory.fps(layer, presents, nowNs)
+
+        if (focus != null) {
+            val refresh = started - layerAt >= LAYER_LIST_NS
+            if (refresh) discoverLayers(focus)
+            val candidates = if (refresh || activeLayers.isEmpty()) layers else activeLayers
+            var presents = readLayers(candidates)
+            if (!refresh && started - layerAt >= STALE_LAYER_PROBE_NS &&
+                (presents == null || presents.last() <= lastLayerPresent)
+            ) {
+                discoverLayers(focus)
+                if (layers != candidates) presents = readLayers(layers)
             }
-            idle = true
+            val now = clockNs()
+            if (presents != null && presents.isNotEmpty()) {
+                if (lastLayerPresent in 1 until presents.first() && now - lastLayerPresent < IDLE_NS) {
+                    // A disjoint ring cannot establish coverage of the missing interval.
+                    surfaceHistory = PresentationHistory()
+                }
+                lastLayerPresent = maxOf(lastLayerPresent, presents.last())
+                return surfaceHistory.fps(focus, presents, now)
+            }
+            val gfx = priv.run("dumpsys gfxinfo " + q(focus.substringBefore('/')) + " framestats", timeoutMs = 1500)
+            val presentedAt = clockNs()
+            val gfxTimes = gfxTimestamps(gfx.out, presentedAt)
+            if (gfx.ok && gfxTimes.isNotEmpty()) {
+                coverageFrames = 72
+                coverageSpanNs = retainedSpan(gfxTimes)
+                return gfxHistory.fps(focus, gfxTimes, presentedAt)
+            }
         }
-        if (idle) return 0f
-        packageName?.let { pkg ->
-            val data = priv.runLong("dumpsys gfxinfo ${q(pkg)} framestats", timeoutMs = 1500).out
-            val nowNs = System.nanoTime()
-            val presents = gfxPresents(data, nowNs)
-            if (presents.isNotEmpty()) return gfxHistory.fps(pkg, presents, nowNs)
-        }
-        if (!hasDrmCounter) return null
+        if (started < drmProbeAt) return null
         val drm = priv.run("""for f in /sys/class/drm/sde-crtc-*/measured_fps; do
             [ -r "${'$'}f" ] && cat "${'$'}f"
-        done; true""")
-        if (drm.ok && drm.out.isEmpty()) hasDrmCounter = false
+        done; true""", timeoutMs = 1200)
+        if (!drm.ok || drm.out.isEmpty()) drmProbeAt = clockNs() + 30_000L * MILLI_NS
         return drm.out.mapNotNull(::drmFps).maxOrNull()
     }
 
+    private suspend fun discoverLayers(focus: String) {
+        val result = priv.run("dumpsys SurfaceFlinger --list", timeoutMs = 1200)
+        if (result.ok && result.out.isNotEmpty()) {
+            layers = focusedLayers(focus, result.out)
+            val stillPresent = activeLayers.filter { it in layers }
+            if (activeLayers.isNotEmpty() && stillPresent.isEmpty()) {
+                lastLayerPresent = 0L
+                surfaceHistory = PresentationHistory()
+            }
+            activeLayers = stillPresent
+            layerAt = clockNs()
+        }
+    }
+
+    private suspend fun readLayers(candidates: List<String>): LongArray? {
+        if (candidates.isEmpty()) return null
+        val read = priv.run(latencyCommand(candidates), timeoutMs = 1500)
+        if (!read.ok) return null
+        val now = clockNs()
+        val histories = readLatencyBatches(read.out, candidates.size, now)
+        val valid = histories.keys.filter { histories.getValue(it).times.isNotEmpty() }
+        val fresh = valid.filter { now - histories.getValue(it).times.last() < IDLE_NS }
+        val chosen = fresh.ifEmpty { valid }
+        if (chosen.isEmpty()) return null
+        activeLayers = chosen.map(candidates::get)
+        coverageFrames = 95
+        coveragePeriodNs = chosen.minOf { histories.getValue(it).periodNs }
+        coverageSpanNs = chosen.map { retainedSpan(histories.getValue(it).times) }.filter { it > 0 }.minOrNull() ?: 0L
+        return if (chosen.size == 1) histories.getValue(chosen[0]).times
+            else Timestamps().apply { chosen.forEach { index -> histories.getValue(index).times.forEach(::add) } }.sorted()
+    }
+
     companion object {
+        private const val MILLI_NS = 1_000_000L
+        private const val STALE_LAYER_PROBE_NS = 500_000_000L
+        private const val LAYER_LIST_NS = 3_000_000_000L
+        private const val IDLE_NS = 750_000_000L
         private val measuredFps = Regex("fps:\\s*([0-9.]+)")
 
         private fun drmFps(line: String): Float? =
@@ -266,8 +345,15 @@ class FpsSource(private val priv: Privileged) {
         private val component = Regex("""([A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)""")
 
         fun focusedComponent(line: String): String? {
-            val record = line.substringAfter('{', "").substringBeforeLast('}')
-            return record.split(' ').firstOrNull(component::matches)
+            val start = line.indexOf('{')
+            val end = line.lastIndexOf('}').takeIf { it > start } ?: line.length
+            if (start < 0) return null
+            return component.findAll(line, start + 1).firstOrNull {
+                val first = it.range.first
+                val last = it.range.last + 1
+                last <= end && (first == start + 1 || line[first - 1] == ' ') &&
+                    (last == end || line[last] == ' ')
+            }?.value
         }
 
         internal fun focusedLayers(comp: String, lines: List<String>, limit: Int = 4): List<String> {
@@ -297,49 +383,124 @@ class FpsSource(private val priv: Privileged) {
          * The presentation timestamps carry the app's actual frame rate.
          */
         fun fpsFromLatency(lines: List<String>, nowNs: Long): Float? {
-            val present = latencyPresents(lines, nowNs)
-            return present.takeIf { it.isNotEmpty() }?.let { PresentationHistory().fps("layer", it, nowNs) }
+            val present = latencyTimestamps(lines, nowNs)
+            return if (present.isEmpty()) null else PresentationHistory().fps("layer", present, nowNs)
         }
 
-        internal fun latencyPresents(lines: List<String>, nowNs: Long): List<Long> {
-            if (lines.firstOrNull()?.trim()?.toLongOrNull()?.let { it > 0 } != true) return emptyList()
-            return presents(lines.asSequence().drop(1).map { row ->
-                val first = row.indexOfFirst { !it.isWhitespace() }
-                val firstEnd = if (first < 0) -1 else row.indexOfWhitespace(first)
-                var start = firstEnd
-                while (start in row.indices && row[start].isWhitespace()) start++
-                if (start in row.indices) row.substring(start, row.indexOfWhitespace(start)) else null
-            }, nowNs)
+        internal fun latencyPresents(lines: List<String>, nowNs: Long): List<Long> = latencyTimestamps(lines, nowNs).asList()
+
+        internal fun fpsFromGfxInfo(lines: List<String>, nowNs: Long): Float? {
+            val present = gfxTimestamps(lines, nowNs)
+            return if (present.isEmpty()) null else PresentationHistory().fps("app", present, nowNs)
         }
 
-        private fun String.indexOfWhitespace(from: Int): Int {
-            var end = from
-            while (end < length && !this[end].isWhitespace()) end++
-            return end
-        }
-
-        internal fun fpsFromGfxInfo(lines: List<String>, nowNs: Long): Float? =
-            gfxPresents(lines, nowNs).takeIf { it.isNotEmpty() }?.let {
-                PresentationHistory().fps("app", it, nowNs)
-            }
-
-        internal fun gfxPresents(lines: List<String>, nowNs: Long, includeDrawFlags: Boolean = false): List<Long> {
-            var column = -1
-            val rawPresents = lines.asSequence().mapNotNull { raw ->
-                val line = raw.trim()
-                if (line.startsWith("Flags,")) column = line.split(',').indexOf("DisplayPresentTime")
-                // Layout, RenderThread animation and Canvas flags can still have a real
-                // display present. The skipped-frame flag (8) and unknown flags are excluded.
-                val flags = line.substringBefore(',').toIntOrNull()
-                if (column < 0 || flags == null || (flags != 0 && (!includeDrawFlags || flags !in 1..7))) null
-                else line.split(',').getOrNull(column)
-            }
-            return presents(rawPresents, nowNs)
-        }
-
-        private fun presents(raw: Sequence<String?>, nowNs: Long): List<Long> = raw
-            .mapNotNull { it?.toLongOrNull() }
-            .filter { it > 0 && it != Long.MAX_VALUE && it <= nowNs }
-            .distinct().sorted().toList()
+        internal fun gfxPresents(lines: List<String>, nowNs: Long, includeDrawFlags: Boolean = false): List<Long> =
+            gfxTimestamps(lines, nowNs, includeDrawFlags).asList()
     }
+}
+
+internal fun latencyCommand(layers: List<String>): String =
+    layers.mapIndexed { index, layer -> "echo KP_LAYER_$index; dumpsys SurfaceFlinger --latency " + q(layer) }.joinToString("\n")
+
+internal data class LayerTimestamps(val periodNs: Long, val times: LongArray)
+
+internal fun readLatencyBatches(lines: List<String>, layers: Int, nowNs: Long): Map<Int, LayerTimestamps> = buildMap {
+    var index = -1
+    var start = 0
+    for (end in 0..lines.size) {
+        if (end < lines.size && !lines[end].startsWith("KP_LAYER_")) continue
+        if (index in 0 until layers && start < end) {
+            val records = lines.subList(start, end)
+            val period = period(records)?.takeIf { it in 1_000_000..100_000_000 }
+            if (period != null) put(index, LayerTimestamps(period, latencyTimestamps(records, nowNs)))
+        }
+        index = if (end == lines.size) -1 else lines[end].removePrefix("KP_LAYER_").toIntOrNull() ?: -1
+        start = end + 1
+    }
+}
+
+private fun period(lines: List<String>): Long? = lines.firstOrNull()?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+
+private fun latencyTimestamps(lines: List<String>, nowNs: Long): LongArray {
+    if (period(lines) == null) return LongArray(0)
+    val times = Timestamps()
+    for (index in 1 until lines.size) {
+        val row = lines[index]
+        var start = 0
+        while (start < row.length && row[start].isWhitespace()) start++
+        while (start < row.length && !row[start].isWhitespace()) start++
+        while (start < row.length && row[start].isWhitespace()) start++
+        var end = start
+        while (end < row.length && !row[end].isWhitespace()) end++
+        val present = Parse.decimal(row, start, end) ?: continue
+        if (present in 1..nowNs && present != Long.MAX_VALUE) times.add(present)
+    }
+    return times.sorted()
+}
+
+internal fun gfxTimestamps(lines: List<String>, nowNs: Long, includeDrawFlags: Boolean = false): LongArray {
+    var column = -1
+    val times = Timestamps()
+    for (raw in lines) {
+        val line = raw.trim()
+        if (line.startsWith("Flags,")) {
+            column = line.split(',').indexOf("DisplayPresentTime")
+            continue
+        }
+        if (column < 0) continue
+        var end = line.indexOf(',')
+        if (end < 0) continue
+        val flags = Parse.decimal(line, 0, end) ?: continue
+        // Layout, RenderThread and canvas draws can have actual display presents.
+        if (flags != 0L && (!includeDrawFlags || flags !in 1L..7L)) continue
+        var start = 0
+        for (field in 0 until column) {
+            if (end < 0) {
+                start = -1
+                break
+            }
+            start = end + 1
+            end = line.indexOf(',', start)
+        }
+        if (start < 0) continue
+        val present = Parse.decimal(line, start, if (end < 0) line.length else end) ?: continue
+        if (present in 1..nowNs && present != Long.MAX_VALUE) times.add(present)
+    }
+    return times.sorted()
+}
+
+private class Timestamps {
+    private var values = LongArray(128)
+    private var size = 0
+
+    fun add(value: Long) {
+        if (size == values.size) values = values.copyOf(size * 2)
+        values[size++] = value
+    }
+
+    fun sorted(): LongArray {
+        java.util.Arrays.sort(values, 0, size)
+        var unique = 0
+        for (i in 0 until size) if (unique == 0 || values[unique - 1] != values[i]) values[unique++] = values[i]
+        return values.copyOf(unique)
+    }
+}
+
+/** Ignore sparse transition windows when estimating the capacity of a provider ring. */
+internal fun retainedSpan(times: LongArray): Long =
+    if (times.size >= 24) times.last() - times.first() else 0L
+
+internal fun presentationDelay(
+    requestedMs: Long,
+    frames: Int,
+    providerPeriodNs: Long?,
+    retainedSpanNs: Long,
+    displayPeriodNs: Long?,
+    queryLatencyMs: Long,
+): Long {
+    val fastest = minOf(providerPeriodNs ?: Long.MAX_VALUE, displayPeriodNs ?: Long.MAX_VALUE)
+    var budget = requestedMs
+    if (frames > 0 && fastest != Long.MAX_VALUE) budget = minOf(budget, fastest * frames / 1_000_000L)
+    if (retainedSpanNs > 0) budget = minOf(budget, retainedSpanNs * 3 / 4 / 1_000_000L)
+    return (budget - queryLatencyMs).coerceAtLeast(25L)
 }

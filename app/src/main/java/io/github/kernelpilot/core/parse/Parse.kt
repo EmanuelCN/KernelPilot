@@ -63,29 +63,71 @@ object Parse {
         }?.toList() ?: emptyList()
 
     /** /proc/meminfo -> map of key to kB. */
-    fun meminfo(raw: String?): Map<String, Long> =
-        raw?.lineSequence()?.mapNotNull { line ->
-            val idx = line.indexOf(':')
-            if (idx <= 0) return@mapNotNull null
-            val v = line.substring(idx + 1).trim().split(' ').firstOrNull()?.toLongOrNull() ?: return@mapNotNull null
-            line.substring(0, idx).trim() to v
-        }?.toMap() ?: emptyMap()
+    fun meminfo(raw: String?): Map<String, Long> {
+        if (raw == null) return emptyMap()
+        val values = LinkedHashMap<String, Long>()
+        for (line in raw.lineSequence()) {
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            var start = colon + 1
+            while (start < line.length && line[start].isWhitespace()) start++
+            var limit = line.length
+            while (limit > start && line[limit - 1].isWhitespace()) limit--
+            val end = line.indexOf(' ', start).takeIf { it in start until limit } ?: limit
+            val value = decimal(line, start, end) ?: continue
+            values[line.substring(0, colon).trim()] = value
+        }
+        return values
+    }
 
     /** One /proc/stat "cpuN" line split into (total, idle) jiffies. idle includes iowait. */
     data class CpuTimes(val total: Long, val idle: Long)
 
-    fun procStat(raw: String?): Map<String, CpuTimes> =
-        raw?.lineSequence()?.filter { it.startsWith("cpu") }?.mapNotNull { line ->
-            val p = line.trim().split(Regex("\\s+"))
-            val nums = p.drop(1).mapNotNull { it.toLongOrNull() }
-            if (nums.size < 4) null
-            else {
-                // user nice system idle iowait irq softirq steal (guest time is already in user)
-                val total = nums.take(8).sum()
-                val idle = nums[3] + (nums.getOrNull(4) ?: 0)
-                p[0] to CpuTimes(total, idle)
+    fun procStat(raw: String?, aggregateOnly: Boolean = false): Map<String, CpuTimes> {
+        if (raw == null) return emptyMap()
+        val values = LinkedHashMap<String, CpuTimes>()
+        for (line in raw.lineSequence()) {
+            if (!line.startsWith("cpu")) continue
+            var end = 3
+            while (end < line.length && !line[end].kernelSeparator()) end++
+            if (aggregateOnly && end != 3) continue
+            val key = if (end == 3) "cpu" else line.substring(0, end)
+            var count = 0
+            var total = 0L
+            var idle = 0L
+            val limit = line.trimEnd().length
+            while (count < 8 && end < limit) {
+                while (end < limit && line[end].kernelSeparator()) end++
+                val start = end
+                while (end < limit && !line[end].kernelSeparator()) end++
+                val value = decimal(line, start, end) ?: continue
+                total += value
+                if (count == 3 || count == 4) idle += value
+                count++
             }
-        }?.toMap() ?: emptyMap()
+            if (count >= 4) values[key] = CpuTimes(total, idle)
+        }
+        return values
+    }
+
+    private fun Char.kernelSeparator() = this == ' ' || this in '\t'..'\r'
+
+    internal fun decimal(text: String, from: Int, end: Int): Long? {
+        if (from >= end) return null
+        val negative = text[from] == '-'
+        var index = if (negative || text[from] == '+') from + 1 else from
+        if (index == end) return null
+        val limit = if (negative) Long.MIN_VALUE else -Long.MAX_VALUE
+        var value = 0L
+        while (index < end) {
+            val digit = text[index++].digitToIntOrNull() ?: return null
+            if (value < limit / 10) return null
+            value *= 10
+            if (value < limit + digit) return null
+            value -= digit
+        }
+        return if (negative) value else -value
+    }
 
     /** Load in percent between two samples; null when counters went backwards (hotplug or reset). */
     fun load(prev: CpuTimes?, cur: CpuTimes?): Float? {

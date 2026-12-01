@@ -3,6 +3,7 @@ package io.github.kernelpilot
 import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
+import io.github.kernelpilot.monitor.FpsSource
 import io.github.kernelpilot.monitor.recording.FrameBatch
 import io.github.kernelpilot.monitor.recording.FrameSegment
 import io.github.kernelpilot.monitor.recording.RecordedFrame
@@ -12,12 +13,19 @@ import io.github.kernelpilot.monitor.recording.RecordingTarget
 import io.github.kernelpilot.monitor.recording.SECOND_NS
 import io.github.kernelpilot.monitor.recording.TelemetryPoint
 import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
 
 /** On-device coverage for SQLite transactions, restart recovery, graph reads, and deletion. */
 class RecordingsInstrumentation : Instrumentation() {
+    private var verifyMonitoring = false
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        verifyMonitoring = arguments?.getString("monitoring") == "true"
         start()
     }
 
@@ -26,7 +34,8 @@ class RecordingsInstrumentation : Instrumentation() {
         val result = Bundle()
         try {
             exercise(name)
-            result.putString("stream", "\nRecording persistence and interrupted-session recovery passed.\n")
+            val monitoring = if (verifyMonitoring) exerciseMonitoring() else ""
+            result.putString("stream", "\nRecording persistence and interrupted-session recovery passed.\n" + monitoring)
             finish(Activity.RESULT_OK, result)
         } catch (e: Exception) {
             result.putString("stream", "\n${e.stackTraceToString()}")
@@ -34,6 +43,28 @@ class RecordingsInstrumentation : Instrumentation() {
         } finally {
             targetContext.deleteDatabase(name)
         }
+    }
+
+    private fun exerciseMonitoring(): String = runBlocking {
+        runOnMainSync { initGraph(targetContext) }
+        check(graph.priv.ensure()) { "Root access is required for the monitoring check" }
+        val cpu = withTimeout(5_000) { graph.monitor.overlayCpu(frequency = true, load = true).first() }
+        check(cpu.cores.any { it.online && it.freqKhz != null }) { "No online CPU clock was sampled" }
+        val memory = withTimeout(5_000) { graph.monitor.memoryReadings.first() }
+        check(memory.totalKb != null && memory.availKb != null) { "No memory sample was returned" }
+
+        val fps = FpsSource(graph.priv)
+        val rates = withTimeout(10_000) {
+            List(5) {
+                val value = fps.sample()
+                delay(fps.nextDelayMs(1000, 0f))
+                value
+            }
+        }
+        check(rates.any { it != null } && rates.filterNotNull().all { it.isFinite() && it >= 0f }) {
+            "The device returned no usable presentation measurement"
+        }
+        "Monitoring passed on the live kernel. Presentation samples: $rates\n"
     }
 
     private fun exercise(name: String) {

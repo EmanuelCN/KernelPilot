@@ -5,6 +5,10 @@ import io.github.kernelpilot.core.shell.Privileged
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.monitor.FpsSource
+import io.github.kernelpilot.monitor.gfxTimestamps
+import io.github.kernelpilot.monitor.latencyCommand
+import io.github.kernelpilot.monitor.readLatencyBatches
+import io.github.kernelpilot.monitor.retainedSpan
 
 /** Only package-attributed buffer presents are accepted, even during a window transition. */
 internal class AppFrameSource(private val priv: Privileged, private val target: String) {
@@ -28,7 +32,7 @@ internal class AppFrameSource(private val priv: Privileged, private val target: 
             val result = priv.run("dumpsys SurfaceFlinger --list", timeoutMs = 750)
             if (!result.ok || result.out.isEmpty()) return@onLane null
             layers = FpsSource.focusedLayers(focus, result.out, limit = 12).filter { appBufferLayer(target, it) }
-            probed.retainAll(layers.toSet())
+            probed.clear()
             validated.retainAll(layers.toSet())
             listedAt = started
             component = focus
@@ -41,10 +45,7 @@ internal class AppFrameSource(private val priv: Privileged, private val target: 
             eligible.filter { it in validated || it !in probed }
         } else eligible
         if (candidates.isNotEmpty()) {
-            val script = candidates.mapIndexed { index, layer ->
-                "echo KP_LAYER_$index; dumpsys SurfaceFlinger --latency " + q(layer)
-            }.joinToString("\n")
-            val result = priv.run(script, timeoutMs = 950)
+            val result = priv.run(latencyCommand(candidates), timeoutMs = 950)
             if (result.ok) {
                 val histories = latencyHistories(result.out, candidates, System.nanoTime())
                 probed.addAll(histories.keys)
@@ -55,7 +56,9 @@ internal class AppFrameSource(private val priv: Privileged, private val target: 
                     val shortestPeriod = supported.values.minOf { it.periodNs }
                     // Recent AOSP retains 64 display frames, and earlier layer rings retain 127.
                     // Leave headroom for other displays, a slow command and the present fence.
-                    intervalMs = (shortestPeriod * 28 / MILLI_NS).coerceIn(100L, 475L)
+                    val nominal = (shortestPeriod * 28 / MILLI_NS).coerceIn(75L, 475L)
+                    val span = supported.values.map { it.spanNs }.filter { it > 0 }.minOrNull()
+                    intervalMs = if (span == null) nominal else minOf(nominal, (span * 3 / 4 / MILLI_NS).coerceAtLeast(25L))
                     val sameProvider = chosen == LATENCY
                     val from = coverageStart(prev, startNs, supported.mapValues { it.value.presents },
                         if (sameProvider) previousLayers else emptySet())
@@ -70,12 +73,18 @@ internal class AppFrameSource(private val priv: Privileged, private val target: 
                 }
             }
         }
-        if (native.isNotEmpty() || chosen == LATENCY) return@onLane null
+        if (native.isNotEmpty()) return@onLane null
+        // Allow HWUI after a confirmed surface replacement, while an existing surface can
+        // recover its preferred provider after a transient dump failure.
+        if (chosen == LATENCY && layers.any { it in previousLayers }) return@onLane null
         val gfx = priv.run("dumpsys gfxinfo " + q(target) + " framestats", timeoutMs = 750)
         if (!gfx.ok) return@onLane null
         val now = System.nanoTime()
-        val presents = FpsSource.gfxPresents(gfx.out, now, includeDrawFlags = true)
-        if (presents.isEmpty()) return@onLane null
+        val times = gfxTimestamps(gfx.out, now, includeDrawFlags = true)
+        if (times.isEmpty()) return@onLane null
+        val span = retainedSpan(times)
+        intervalMs = if (span > 0) (span * 3 / 4 / MILLI_NS).coerceIn(25L, 230L) else 230L
+        val presents = times.asList()
         val from = if (previousLayers.isEmpty() && previousRead > 0 && presents.first() <= prev) prev
             else maxOf(prev, presents.first())
         if (from < limitNs) {
@@ -134,27 +143,12 @@ internal fun appBufferLayer(target: String, name: String): Boolean {
     return rendered && Regex("""(?<![\w.])${Regex.escape(target)}(?![\w.])""").containsMatchIn(name)
 }
 
-internal data class LatencyHistory(val periodNs: Long, val presents: List<Long>)
+internal data class LatencyHistory(val periodNs: Long, val presents: List<Long>, val spanNs: Long = 0)
 
-internal fun latencyHistories(lines: List<String>, layers: List<String>, nowNs: Long): Map<String, LatencyHistory> {
-    val histories = mutableMapOf<String, LatencyHistory>()
-    var layer: String? = null
-    val records = ArrayList<String>(128)
-    fun writeHistory() {
-        val name = layer ?: return
-        val period = records.firstOrNull()?.trim()?.toLongOrNull()?.takeIf { it in 1_000_000..100_000_000 } ?: return
-        histories[name] = LatencyHistory(period, FpsSource.latencyPresents(records, nowNs))
-    }
-    for (line in lines) {
-        if (line.startsWith("KP_LAYER_")) {
-            writeHistory()
-            records.clear()
-            layer = layers.getOrNull(line.removePrefix("KP_LAYER_").toIntOrNull() ?: -1)
-        } else records.add(line)
-    }
-    writeHistory()
-    return histories
-}
+internal fun latencyHistories(lines: List<String>, layers: List<String>, nowNs: Long): Map<String, LatencyHistory> =
+    readLatencyBatches(lines, layers.size, nowNs).map { (index, history) ->
+        layers[index] to LatencyHistory(history.periodNs, history.times.asList(), retainedSpan(history.times))
+    }.toMap()
 
 internal fun coverageStart(
     previous: Long, start: Long, histories: Map<String, List<Long>>, oldLayers: Set<String>,

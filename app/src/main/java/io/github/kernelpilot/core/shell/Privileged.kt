@@ -406,7 +406,9 @@ class LibsuPrivileged(
     private class Lines(private val onLine: ((String) -> Unit)?, private val clock: () -> Long) : java.util.AbstractList<String>() {
         private val items = ArrayList<String>()
         private var lastOutput: Long? = null
+        private var sealed = false
         @Synchronized override fun add(element: String): Boolean {
+            if (sealed) return false
             items.add(element)
             lastOutput = clock()
             onLine?.invoke(element)
@@ -415,7 +417,12 @@ class LibsuPrivileged(
         @Synchronized fun idleMs(): Long? = lastOutput?.let { clock() - it }
         @Synchronized override fun get(index: Int): String = items[index]
         override val size: Int @Synchronized get() = items.size
-        @Synchronized fun snapshot(): List<String> = ArrayList(items)
+        @Synchronized fun snapshot(): List<String> {
+            // The sink belongs to one command. Seal it even on timeout so a late line
+            // cannot modify a result that a parser has already started consuming.
+            sealed = true
+            return if (items.isEmpty()) emptyList() else items
+        }
     }
 
     companion object {

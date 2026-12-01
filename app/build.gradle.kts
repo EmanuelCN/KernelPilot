@@ -1,4 +1,6 @@
 import java.util.Properties
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android.application)
@@ -16,6 +18,7 @@ fun Properties.signingProperty(name: String): String =
 
 android {
     namespace = "io.github.kernelpilot"
+    ndkVersion = "28.2.13676358"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -63,6 +66,8 @@ android {
     }
 
     packaging {
+        // The worker is an executable PIE installed by PackageManager alongside app libraries.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin")
     }
 
@@ -114,4 +119,52 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
+}
+
+abstract class BuildMonitorWorker @Inject constructor(
+    private val exec: ExecOperations,
+) : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: RegularFileProperty
+
+    @get:Input
+    abstract val toolchainVersion: Property<String>
+
+    @get:Internal
+    abstract val ndk: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val libraries: DirectoryProperty
+
+    @TaskAction
+    fun compile() {
+        val prebuilt = ndk.dir("toolchains/llvm/prebuilt").get().asFile
+        val bin = prebuilt.listFiles()?.singleOrNull()?.resolve("bin")
+            ?: error("No host LLVM toolchain in the Android NDK at " + prebuilt)
+        val clang = bin.resolve("clang++.exe").takeIf { it.isFile } ?: bin.resolve("clang++")
+        val targets = mapOf(
+            "arm64-v8a" to "aarch64", "armeabi-v7a" to "armv7a",
+            "x86" to "i686", "x86_64" to "x86_64",
+        )
+        for ((abi, target) in targets) {
+            val worker = libraries.file("$abi/libkernelpilot_monitor.so").get().asFile
+            worker.parentFile.mkdirs()
+            exec.exec {
+                commandLine(clang, "--target=$target-linux-android24", "-std=c++17", "-O2",
+                    "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie", "-static-libstdc++",
+                    "-Wl,-z,max-page-size=16384", source.get().asFile, "-o", worker)
+            }
+        }
+    }
+}
+
+val buildMonitorWorker = tasks.register<BuildMonitorWorker>("buildMonitorWorker") {
+    source.set(layout.projectDirectory.file("src/main/cpp/monitor_worker.cpp"))
+    ndk.set(androidComponents.sdkComponents.ndkDirectory)
+    toolchainVersion.set(android.ndkVersion)
+    libraries.set(layout.buildDirectory.dir("generated/monitorWorker"))
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildMonitorWorker::libraries)
 }
