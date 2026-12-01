@@ -91,6 +91,8 @@ import io.github.kernelpilot.ui.screens.KernelSettingsScreen
 import io.github.kernelpilot.ui.screens.LiveMonitorScreen
 import io.github.kernelpilot.ui.screens.PathBrowserScreen
 import io.github.kernelpilot.ui.screens.PpmTunablesScreen
+import io.github.kernelpilot.ui.screens.ProfileEditorScreen
+import io.github.kernelpilot.ui.screens.ProfilesScreen
 import io.github.kernelpilot.ui.screens.PropsScreen
 import io.github.kernelpilot.ui.screens.SchedulerTunablesScreen
 import io.github.kernelpilot.ui.screens.SettingsScreen
@@ -228,6 +230,7 @@ fun AppShell(start: Route) {
         entry<PpmTunables> { PpmTunablesScreen() }
         entry<SchedulerTunables> { SchedulerTunablesScreen(it.group) }
         entry<BusControl>(metadata = containerTransition) { BusControlScreen(Modifier.sharedContainer(it)) }
+        entry<Profiles> { ProfilesScreen() }
         entry<PropsRoute> { PropsScreen() }
         entry<SettingsRoute> { SettingsScreen() }
         entry<About> { AboutScreen() }
@@ -238,6 +241,7 @@ fun AppShell(start: Route) {
         entry<CgroupsRoute> { CgroupsScreen() }
         entry<GpuControl> { KernelSettingsScreen(initialTab = KernelPage.GPU) }
         entry<IoTunables> { IoTunablesScreen(it.device) }
+        entry<ProfileEditor> { ProfileEditorScreen(it.name) }
         entry<PathBrowser> { PathBrowserScreen(it.start) }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {

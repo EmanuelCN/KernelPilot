@@ -5,6 +5,8 @@ import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.Validation
+import io.github.kernelpilot.data.AppProfile
+import io.github.kernelpilot.profiles.ProfileApplier
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.test.runTest
@@ -130,6 +132,11 @@ class QualcommBusTest {
             assertEquals(WriteOutcome.Applied("5931"), bootResult)
             assertEquals("5931", kernel.read("$ddrCpu4/min_freq"))
 
+            val profile = ProfileApplier(repo, io.priv, { Bus.specs(io, nodes) }, sdk = 35)
+            profile.apply(AppProfile("Lower DDR floor", mapOf(floor.spec.id to "762")))
+            assertEquals("762", kernel.read("$ddrCpu4/min_freq"))
+            profile.restore()
+            assertEquals("5931", kernel.read("$ddrCpu4/min_freq"))
             assertTrue(repo.apply(rows.getValue("$ddrCpu4/mem_latency/ratio_ceil").spec, "300") is WriteOutcome.Applied)
         } finally {
             kernel.cleanup()

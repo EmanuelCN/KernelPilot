@@ -222,7 +222,7 @@ fun SettingsScreen() {
     val bootCount by graph.boot.state.collectAsStateWithLifecycle()
     val themeNames = mapOf("system" to stringResource(R.string.theme_system), "light" to stringResource(R.string.theme_light), "dark" to stringResource(R.string.theme_dark))
     val pageNames = mapOf("dashboard" to R.string.nav_dashboard, "live_monitor" to R.string.live_monitor, "cpu_gpu" to R.string.cpu_settings, "kernel" to R.string.nav_kernel,
-        "props" to R.string.nav_props)
+        "profiles" to R.string.nav_profiles, "props" to R.string.nav_props)
         .mapValues { res.getString(it.value) }
     val tabNames = MonitorPage.entries.associate { it.preferenceId to res.getString(it.label) }
     val startTab = MonitorPage.fromPreference(tab).preferenceId
