@@ -86,6 +86,7 @@ import io.github.kernelpilot.ui.screens.EemTunablesScreen
 import io.github.kernelpilot.ui.screens.GovernorParamsScreen
 import io.github.kernelpilot.ui.screens.GovernorProfilesScreen
 import io.github.kernelpilot.ui.screens.IoTunablesScreen
+import io.github.kernelpilot.ui.screens.KernelModulesScreen
 import io.github.kernelpilot.ui.screens.KernelSettingsScreen
 import io.github.kernelpilot.ui.screens.LiveMonitorScreen
 import io.github.kernelpilot.ui.screens.PathBrowserScreen
@@ -219,6 +220,7 @@ fun AppShell(start: Route) {
         entry<TweakTarget> { TweakTargetScreen(it) }
         entry<CpuGpu> { KernelSettingsScreen(initialTab = KernelPage.CPU) }
         entry<KernelSettings> { KernelSettingsScreen() }
+        entry<KernelModules> { KernelModulesScreen() }
         entry<KernelSection>(metadata = containerTransition) {
             KernelSettingsScreen(Modifier.sharedContainer(it), initialTab = it.tab)
         }

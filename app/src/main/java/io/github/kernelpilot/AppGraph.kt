@@ -22,6 +22,7 @@ import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.Gpu
 import io.github.kernelpilot.kernel.KernelInfo
+import io.github.kernelpilot.kernel.KernelModules
 import io.github.kernelpilot.kernel.MediaTek
 import io.github.kernelpilot.kernel.Memory
 import io.github.kernelpilot.kernel.Misc
@@ -68,6 +69,7 @@ class AppGraph(context: Context) {
     private val fixturePrefix = if (BuildConfig.DEBUG) File(app.filesDir, "fixture").takeIf { File(it, "sys").isDirectory }?.path.orEmpty() else ""
     val io = KernelIo(priv, prefix = fixturePrefix, guard = nodeGuard)
     val tunables = TunableRepository(io)
+    internal val kernelModules = KernelModules.Repository(priv)
     val settings = Settings(app)
     val sections = SectionCache(File(app.cacheDir, "kernel-sections-v4.json"), scope) {
         val moduleNames = File("/sys/module").list()?.sorted()?.joinToString(",").orEmpty()
