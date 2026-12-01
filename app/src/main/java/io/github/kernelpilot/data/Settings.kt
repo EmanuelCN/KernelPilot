@@ -151,6 +151,7 @@ class Settings(context: Context) {
         val perfmonFreq = pref(booleanPreferencesKey("perfmon_freq"), true)
         val perfmonLoad = pref(booleanPreferencesKey("perfmon_load"), true)
         val perfmonGpu = pref(booleanPreferencesKey("perfmon_gpu"), true)
+        val perfmonBus = pref(booleanPreferencesKey("perfmon_bus"), false)
         val perfmonRam = pref(booleanPreferencesKey("perfmon_ram"), true)
         val perfmonFps = pref(booleanPreferencesKey("perfmon_fps"), true)
         val perfmonPower = pref(booleanPreferencesKey("perfmon_power"), true)

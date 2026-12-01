@@ -14,11 +14,12 @@ CPU, GPU, memory, storage, thermal and power readings.
   compatible AnyKernel3 packages.
 - Track battery sessions, app drain and wakelocks where Android or
   the kernel supplies the necessary data.
+- Display selected telemetry over other apps through PerfMon.
 
 Basic readings are available without root. A compatible `su` provider
 enables protected telemetry and kernel tuning. Partition operations
 require root. Detailed Android battery statistics can also work with
-the app's documented ADB grants.
+the app's documented ADB grants. PerfMon requires overlay permission.
 
 Kernel interfaces vary with the installed kernel and vendor. Adapters
 cover Qualcomm, MediaTek, Samsung Exynos, Google Tensor and compatible

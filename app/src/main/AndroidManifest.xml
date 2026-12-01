@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Battery usage is attributed to uids; naming them needs every package, including those
          without a launcher entry (services, system components, shared uids). -->
@@ -66,6 +67,9 @@
         </service>
         <service android:name=".flash.FlashService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a user-started partition backup, restore or flash running to completion" />
+        </service>
+        <service android:name=".monitor.PerfMonService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Floating system monitor window" />
         </service>
 
         <service
