@@ -90,7 +90,24 @@ object MediaTek {
         else -> null
     }
 
+    private fun ppmState(raw: String?): String? = when (raw?.trim()) {
+        "ppm is enabled" -> "1"
+        "ppm is disabled" -> "0"
+        else -> null
+    }
+
+    private data class Policy(val index: String, val name: String, val enabled: String)
+
+    private fun policies(raw: String?) = raw.orEmpty().lineSequence().mapNotNull { line ->
+        val row = policyRow.matchEntire(line.trim()) ?: return@mapNotNull null
+        val index = row.groupValues[1].toIntOrNull()?.toString() ?: return@mapNotNull null
+        Policy(index, row.groupValues[2], if (row.groupValues[3] == "enabled") "1" else "0")
+    }.toList()
+
     internal val sharedPaths = listOf(FBT) + fpsgo
+    private val ppmPaths = listOf(PPM, POLICIES)
+
+    suspend fun ppmAvailable(io: KernelIo): Boolean = io.scan(ppmPaths, limit = 1).isNotEmpty()
 
     suspend fun specs(io: KernelIo, includeGpu: Boolean = true): List<TunableSpec> = io.batch {
         val gpuPaths = if (includeGpu) frequencyNodes + kpi + dcs + floors + caps + counts else emptyList()
@@ -218,6 +235,37 @@ object MediaTek {
                 reader = Reader { fpsgoMode(it.read(path)) },
                 writer = if (path !in writable) null else Writer { access, _, value ->
                     verifiedWrite(access, path, value, value, parse = ::fpsgoMode)
+                })
+        }
+        specs
+    }
+
+    suspend fun ppmSpecs(io: KernelIo): List<TunableSpec> = io.batch {
+        val raw = io.readMany(ppmPaths)
+        val writable = io.writable(ppmPaths.filter { raw[it] != null })
+        val specs = mutableListOf<TunableSpec>()
+        if (ppmState(raw[PPM]) != null) {
+            val canWrite = PPM in writable
+            specs += TunableSpec("mtk.ppm.enabled", PPM, "Power Policy Manager", ValueKind.BOOL, "MediaTek PPM",
+                note = "Manages thermal and power limits.", readOnly = !canWrite, allowBoot = false,
+                reader = Reader { ppmState(it.read(PPM)) },
+                writer = if (!canWrite) null else Writer { access, _, value ->
+                    val mode = boolValue(value)
+                    verifiedWrite(access, PPM, mode, mode, parse = ::ppmState)
+                })
+        }
+        for ((name, rows) in policies(raw[POLICIES]).groupBy { it.name }) {
+            val canWrite = POLICIES in writable && rows.size == 1 && policy(raw[POLICIES], name) != null
+            specs += TunableSpec("mtk.ppm.$name", POLICIES, tunableLabel(name), ValueKind.BOOL, "MediaTek PPM",
+                readOnly = !canWrite, allowBoot = false,
+                reader = Reader { policy(it.read(POLICIES), name)?.enabled },
+                writer = if (!canWrite) null else Writer { access, _, value ->
+                    val current = policy(access.read(POLICIES), name)
+                        ?: return@Writer WriteOutcome.Failed("PPM policy is unavailable")
+                    val mode = boolValue(value)
+                    verifiedWrite(access, POLICIES, "${current.index} $mode", mode) {
+                        policy(it, name)?.takeIf { policy -> policy.index == current.index }?.enabled
+                    }
                 })
         }
         specs
@@ -474,6 +522,12 @@ object MediaTek {
     }
 
     private fun boolValue(value: String) = if (value == "1" || value == "Y") "1" else "0"
+
+    private fun policy(raw: String?, name: String): Policy? {
+        val rows = policies(raw)
+        val row = rows.singleOrNull { it.name == name } ?: return null
+        return row.takeIf { rows.count { other -> other.index == row.index } == 1 }
+    }
 
     private suspend fun verifiedWrite(
         io: KernelIo, path: String, input: String, expected: String,

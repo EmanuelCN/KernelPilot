@@ -183,4 +183,48 @@ class MediaTekCompatibilityTest {
         assertFalse(shell.log.any { "/proc/gpufreqv2/gpufreq_status" in it || "chmod" in it })
     }
 
+    @Test fun ppmUsesFreshPolicyIdAndFormattedReadbackOnlyForVerifiedControls() = runTest {
+        val enabled = "/proc/ppm/enabled"
+        val status = "/proc/ppm/policy_status"
+        val dump = "/proc/ppm/dump_policy_list"
+        fun policies(id: Int, enabled: String) = "[4] PPM_POLICY_THERMAL: enabled\n" +
+            "[$id] PPM_POLICY_SYS_BOOST: $enabled\n\nUsage: echo <idx> <1/0> > /proc/ppm/policy_status"
+        kernel.file(enabled, "ppm is enabled\n")
+            .file(status, policies(6, "disabled"))
+            .file(dump, "[6] PPM_POLICY_SYS_BOOST (priority: 1)")
+        var honorPolicyWrite = true
+        val shell = HostShell { script ->
+            when {
+                script.startsWith("printf ") && script.endsWith("$enabled'") ->
+                    "printf '%s\\n' 'ppm is disabled' > ${q("${kernel.root}$enabled")}"
+                script.startsWith("printf ") && script.endsWith("$status'") && honorPolicyWrite ->
+                    "printf '%s\\n' ${q(policies(12, "enabled"))} > ${q("${kernel.root}$status")}"
+                script.startsWith("printf ") && script.endsWith("$status'") -> "true"
+                else -> script
+            }
+        }
+        val io = kernel.io(shell)
+        val repo = TunableRepository(io)
+        val specs = MediaTek.ppmSpecs(io)
+        val byId = specs.associateBy { it.id }
+        val global = byId.getValue("mtk.ppm.enabled")
+        val boost = byId.getValue("mtk.ppm.PPM_POLICY_SYS_BOOST")
+        assertFalse(shell.log.any { it.startsWith("printf ") })
+        assertFalse(specs.any { it.path == dump || it.allowBoot })
+        assertTrue(repo.load(specs).all { it.availability == Availability.WRITABLE })
+        kernel.file(status, policies(12, "disabled"))
+        assertEquals(WriteOutcome.Applied("1"), repo.apply(boost, "1"))
+        assertTrue(shell.log.any { it.startsWith("printf ") && "'12 1' > " in it && it.endsWith("$status'") })
+        honorPolicyWrite = false
+        assertEquals(WriteOutcome.Overridden("0", "1"), repo.apply(boost, "0"))
+        assertEquals(WriteOutcome.Applied("0"), repo.apply(global, "0"))
+        assertEquals("1", byId.getValue("mtk.ppm.PPM_POLICY_THERMAL").reader?.read(io))
+
+        val denied = MediaTek.ppmSpecs(kernel.io(HostShell(root = false)))
+        assertTrue(denied.isNotEmpty())
+        assertTrue(denied.all { it.readOnly && it.writer == null })
+        kernel.file(status, "[4] PPM_POLICY_THERMAL: enabled\n[4] PPM_POLICY_SYS_BOOST: enabled")
+        assertTrue(MediaTek.ppmSpecs(io).filter { it.path == status }.all { it.readOnly })
+        assertNull(MediaTek.ppmSpecs(io).firstOrNull { it.path == dump })
+    }
 }
