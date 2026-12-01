@@ -23,6 +23,9 @@ import kotlinx.serialization.Serializable
 
 // Secondary destinations
 @Serializable data object LiveMonitor : Route
+@Serializable data object PerformanceRecording : Route
+@Serializable data class PerformanceResult(val id: Long) : Route
+@Serializable data class PerformanceComparison(val baseline: Long, val other: Long) : Route
 @Serializable data object TweakSearch : Route
 @Serializable data class TweakTarget(val section: String, val id: String? = null, val group: String? = null) : Route
 @Serializable data object BatteryMonitor : Route

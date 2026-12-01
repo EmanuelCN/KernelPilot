@@ -149,3 +149,8 @@ SurfaceFlinger presentation timestamps where available. Older systems
 can use layer latency, HWUI frame stats or supported Qualcomm display
 counters. Protected timing sources require root. The configured
 display refresh rate is a separate value.
+
+Per-app recording uses target-layer presentation timing or its fallback
+and records available hardware data alongside it. The session can
+retain gaps when the timing or telemetry source is unavailable.
+Recording requires root.

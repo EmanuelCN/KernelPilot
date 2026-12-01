@@ -101,6 +101,9 @@ import io.github.kernelpilot.ui.screens.KernelSettingsScreen
 import io.github.kernelpilot.ui.screens.LiveMonitorScreen
 import io.github.kernelpilot.ui.screens.ManualFlasherScreen
 import io.github.kernelpilot.ui.screens.PathBrowserScreen
+import io.github.kernelpilot.ui.screens.PerformanceComparisonScreen
+import io.github.kernelpilot.ui.screens.PerformanceRecordingScreen
+import io.github.kernelpilot.ui.screens.PerformanceResultScreen
 import io.github.kernelpilot.ui.screens.PpmTunablesScreen
 import io.github.kernelpilot.ui.screens.ProfileEditorScreen
 import io.github.kernelpilot.ui.screens.ProfilesScreen
@@ -260,7 +263,15 @@ fun AppShell(start: Route) {
         entry<PropsRoute> { PropsScreen() }
         entry<SettingsRoute> { SettingsScreen() }
         entry<About> { AboutScreen() }
-        entry<LiveMonitor> { LiveMonitorScreen() }
+        entry<LiveMonitor> { LiveMonitorScreen { navigate(PerformanceRecording) } }
+        entry<PerformanceRecording> {
+            PerformanceRecordingScreen(
+                onResult = { navigate(PerformanceResult(it)) },
+                onCompare = { first, second -> navigate(PerformanceComparison(first, second)) },
+            )
+        }
+        entry<PerformanceResult> { PerformanceResultScreen(it.id) }
+        entry<PerformanceComparison> { PerformanceComparisonScreen(it.baseline, it.other) }
         entry<BatteryMonitor>(metadata = containerTransition) { BatteryMonitorScreen(Modifier.sharedContainer(it)) }
         entry<BatteryApps> { BatteryAppsScreen() }
         entry<BatteryDetails> { BatteryDetailsDestination() }
