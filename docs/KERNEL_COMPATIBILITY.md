@@ -87,3 +87,10 @@ PPM exposes its manager and individual policy state through vendor
 procfs. Only recognized writable policy contracts are exposed. A
 policy write resolves the current policy ID and verifies readback
 after the request.
+
+## MediaTek EEM
+
+EEM exposes calibration information where the kernel provides readable
+bank state. Compatible MT6833 firmware can accept signed offsets on a
+per-bank basis. Readback confirms the requested offset. Firmware
+determines the effective voltage.

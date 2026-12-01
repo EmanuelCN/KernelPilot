@@ -10,6 +10,7 @@ object NodePolicy {
     private val neverNames = setOf(
         "debug", "trace", "trace_pipe", "debug_pipe", "trigger", "reset", "dump", "dump_info", "help",
         "drop_caches", "compact_memory", "stat_refresh", "binning_test", "emi_clk_mem_test",
+        "eem_force_sensing", "eem_pull_data", "eem_sn_sram", "eem_efuse", "eem_hrid",
     )
     private val neverPaths = setOf(
         "/sys/kernel/debug/sched/debug", // walks every task on every runqueue
@@ -64,7 +65,7 @@ object NodePolicy {
             name == "uevent" || path.split('/').any { it == ".." || it == "." }) return Access.NEVER
         val parent = path.substringBeforeLast('/')
         return when {
-            cpuOnline.matches(path) -> Access.READ
+            cpuOnline.matches(path) || Eem.isOffsetPath(path) -> Access.READ
             Sched.isWaltParameter(path) -> Access.READ
             parent == "/proc/sys/vm" -> Access.READ
             path.startsWith("/sys/devices/system/cpu/") && governorDir.containsMatchIn(path) && name in governorAttrs -> Access.READ
