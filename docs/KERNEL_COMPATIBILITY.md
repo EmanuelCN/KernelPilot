@@ -94,3 +94,10 @@ EEM exposes calibration information where the kernel provides readable
 bank state. Compatible MT6833 firmware can accept signed offsets on a
 per-bank basis. Readback confirms the requested offset. Firmware
 determines the effective voltage.
+
+## Xiaomi thermal profiles
+
+Profile names come from the firmware mappings. A compatible writable
+thermal selector can expose numeric requests when names are unavailable.
+The app omits missing or inaccessible selectors and reports driver
+write or readback failures.
