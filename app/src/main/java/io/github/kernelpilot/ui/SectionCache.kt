@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,7 +20,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /** Live section state stays in memory. Only discovery metadata is eligible for disk storage. */
 class SectionCache(file: File, private val scope: CoroutineScope, private val identify: () -> String) {
@@ -32,6 +35,7 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
     private data class Snapshot(
         val identity: String, val specs: List<TunableSpec> = emptyList(), val restorable: Boolean,
         val capturedAt: Long, val provider: JsonElement? = null, val revision: Int = 0,
+        val dependencySignature: String? = null,
     )
 
     // Only these providers changed their discovery rules. Preserve the other warm sections.
@@ -48,6 +52,8 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
 
     private val live = ConcurrentHashMap<String, Entry>()
     private val memoryLock = Any()
+    private data class Prefetch(val items: List<Tunable>, val at: Long, val rooted: Boolean)
+    private val prefetched = LinkedHashMap<String, Prefetch>()
     @Volatile var generation: Long = 0
         private set
     private class SectionLock(val mutex: Mutex = Mutex(), var users: Int = 0)
@@ -115,6 +121,7 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
     fun put(key: String, entry: Entry, expectedGeneration: Long, discovered: Boolean = false) {
         synchronized(memoryLock) {
             if (generation != expectedGeneration) return
+            prefetched.remove(key)
             if (live.size >= MAX_SECTIONS && key !in live.keys) live.keys.firstOrNull()?.let(live::remove)
             live[key] = entry
         }
@@ -128,7 +135,8 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
         val saved = snapshots.await()
         // Plain specs have no executable adapters to reconstruct. Bound their lifetime because
         // vendor interfaces can appear after launch even when the module list does not change.
-        val restorable = entry.deps.isEmpty() && entry.specs.none { it.reader != null || it.writer != null }
+        val deps = if (tracksDependencies(key)) dependencySignature(entry.deps) else null
+        val restorable = (entry.deps.isEmpty() || deps != null) && entry.specs.none { it.reader != null || it.writer != null }
         val specs = entry.specs.map { spec ->
             if (spec.reader == null && spec.writer == null) spec else spec.copy(reader = null, writer = null)
         }
@@ -144,13 +152,42 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
             val captured = System.currentTimeMillis()
             if (previous != null && previous.identity == entry.identity && previous.revision == revision(key) && previous.restorable == restorable &&
                 captured - previous.capturedAt in 0 until MAX_AGE_MS &&
-                previous.specs == specs) return
+                previous.dependencySignature == deps && previous.specs == specs) return
             saved.remove(storageKey)
-            saved[storageKey] = Snapshot(entry.identity, specs, restorable, captured, revision = revision(key))
+            saved[storageKey] = Snapshot(entry.identity, specs, restorable, captured, revision = revision(key), dependencySignature = deps)
             while (saved.size > MAX_SECTIONS) saved.remove(saved.keys.first())
             changes.trySend(Unit)
         }
     }
+
+    internal fun prefetched(key: String, rooted: Boolean): List<Tunable>? = synchronized(memoryLock) {
+        prefetched[key]?.takeIf {
+            it.rooted == rooted && SystemClock.elapsedRealtime() - it.at in 0 until PREFETCH_AGE_MS
+        }?.items
+    }
+
+    /** Speculative rows fill a cold first frame only. The live cache keeps its original lifetime. */
+    internal suspend fun prefetch(
+        key: String, rooted: Boolean, allowed: () -> Boolean,
+        build: suspend (List<TunableSpec>) -> List<Tunable>,
+    ) {
+        if (hasLiveSection(key, rooted) || prefetched(key, rooted) != null || !allowed()) return
+        val expected = generation
+        val identity = identity()
+        val specs = if (allowed()) restore(key, rooted, identity, rebindsAdapters = false).orEmpty() else return
+        if (!allowed()) return
+        val items = build(specs)
+        if (items.isEmpty() || !allowed()) return
+        coroutineContext.ensureActive()
+        synchronized(memoryLock) {
+            if (generation != expected || hasLiveSection(key, rooted)) return
+            prefetched.remove(key)
+            prefetched[key] = Prefetch(items, SystemClock.elapsedRealtime(), rooted)
+            if (prefetched.size > MAX_PREFETCHED) prefetched.remove(prefetched.keys.first())
+        }
+    }
+
+    private fun hasLiveSection(key: String, rooted: Boolean) = live[key]?.rooted == rooted
 
     suspend fun preview(key: String, rooted: Boolean): List<Tunable> {
         val current = identity()
@@ -161,11 +198,26 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
             }
     }
 
-    suspend fun restore(key: String, rooted: Boolean, identity: String, rebindsAdapters: Boolean): List<TunableSpec>? {
+    suspend fun restore(key: String, rooted: Boolean, identity: String, rebindsAdapters: Boolean,
+        deps: Map<String, String?> = emptyMap(),
+    ): List<TunableSpec>? {
+        val signature = if (deps.isEmpty()) null else {
+            if (!tracksDependencies(key)) return null
+            dependencySignature(deps) ?: return null
+        }
         val saved = snapshots.await()
         val now = System.currentTimeMillis()
         return snapshotsLock.withLock { saved[storageKey(key, rooted)] }
-            ?.takeIf { it.identity == identity && it.revision == revision(key) && (it.restorable || rebindsAdapters) && now - it.capturedAt in 0 until MAX_AGE_MS }?.specs
+            ?.takeIf { it.identity == identity && it.revision == revision(key) && (it.restorable || rebindsAdapters) &&
+                it.dependencySignature == signature && now - it.capturedAt in 0 until MAX_AGE_MS }?.specs
+    }
+
+    private fun tracksDependencies(key: String) = key.startsWith("iotun_") || key.startsWith("gov_")
+
+    private fun dependencySignature(deps: Map<String, String?>): String? {
+        if (deps.isEmpty() || deps.values.any { it.isNullOrBlank() }) return null
+        val bytes = json.encodeToString<Map<String, String?>>(deps.toSortedMap()).encodeToByteArray()
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     suspend fun <T : Any> provider(
@@ -206,15 +258,23 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
             saved.entries.filter { (key, snapshot) -> key.startsWith(prefix) && snapshot.identity == current && snapshot.revision == revision(key.removePrefix(prefix)) && snapshot.specs.isNotEmpty() }
                 .associate { (key, snapshot) -> key.removePrefix(prefix) to snapshot.specs }
         }
-        return indexed + live.filterValues { it.rooted == rooted && it.identity == current }.mapValues { it.value.specs }
+        return indexed + live.filter { (key, entry) ->
+            !key.startsWith("profile:") && entry.rooted == rooted && entry.identity == current
+        }.mapValues { it.value.specs }
     }
 
     fun expire(key: String) {
-        live.computeIfPresent(key) { _, entry -> entry.copy(checkedAt = -MAX_AGE_MS) }
+        synchronized(memoryLock) {
+            prefetched.remove(key)
+            live.computeIfPresent(key) { _, entry -> entry.copy(checkedAt = -MAX_AGE_MS) }
+        }
     }
 
     suspend fun invalidate(key: String) {
-        live.remove(key)
+        synchronized(memoryLock) {
+            prefetched.remove(key)
+            live.remove(key)
+        }
         val saved = snapshots.await()
         snapshotsLock.withLock {
             val publicRemoved = saved.remove(storageKey(key, false)) != null
@@ -223,7 +283,11 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
         }
     }
 
-    fun clear() = synchronized(memoryLock) { generation++; live.clear() }
+    fun clear() = synchronized(memoryLock) {
+        generation++
+        live.clear()
+        prefetched.clear()
+    }
 
     suspend fun modulesChanged() {
         identityLock.withLock { signature = null }
@@ -234,6 +298,8 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
 
     companion object {
         const val MAX_AGE_MS = 5 * 60_000L
+        private const val MAX_PREFETCHED = 8
+        private const val PREFETCH_AGE_MS = 2500L
         private const val MODULE_CHECK_MS = 15_000L
         private const val MAX_SECTIONS = 40
         private const val MAX_SPECS = 600

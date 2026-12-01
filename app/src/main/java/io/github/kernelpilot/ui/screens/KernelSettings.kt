@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +78,8 @@ import io.github.kernelpilot.ui.nav.EemTunables
 import io.github.kernelpilot.ui.nav.IoTunables
 import io.github.kernelpilot.ui.nav.KernelPage
 import io.github.kernelpilot.ui.nav.LocalNavigate
+import io.github.kernelpilot.ui.nav.LocalMenuSettled
+import io.github.kernelpilot.ui.nav.PrefetchChildren
 import io.github.kernelpilot.ui.nav.PathBrowser
 import io.github.kernelpilot.ui.nav.PpmTunables
 import io.github.kernelpilot.ui.nav.Route
@@ -107,22 +111,28 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
     }) { pad ->
         val inner = PaddingValues(bottom = pad.calculateBottomPadding())
         HorizontalPager(pager, Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize(), key = { kernelTabs[it].first }) { page ->
-            when (kernelTabs[page].first) {
-                KernelPage.CPU -> CpuSettingsTab(inner)
-                KernelPage.GPU -> GpuSettingsTab(inner)
-                KernelPage.DDR -> DdrTab(inner)
-                KernelPage.IO -> IoTab(inner)
-                KernelPage.MEMORY -> {
-                    val vm = viewModel(key = "mem") {
-                        TunablesViewModel("mem", restoreAdapters = { stored ->
-                            Memory.zramSpecs(graph.io) + stored.filter { it.id.startsWith("vm.") }
-                        }) { Memory.specs(graph.io) }
+            val entrySettled = LocalMenuSettled.current
+            val settled = remember(pager, page, entrySettled) {
+                derivedStateOf { entrySettled.value && pager.settledPage == page && !pager.isScrollInProgress }
+            }
+            CompositionLocalProvider(LocalMenuSettled provides settled) {
+                when (kernelTabs[page].first) {
+                    KernelPage.CPU -> CpuSettingsTab(inner)
+                    KernelPage.GPU -> GpuSettingsTab(inner)
+                    KernelPage.DDR -> DdrTab(inner)
+                    KernelPage.IO -> IoTab(inner)
+                    KernelPage.MEMORY -> {
+                        val vm = viewModel(key = "mem") {
+                            TunablesViewModel("mem", restoreAdapters = { stored ->
+                                Memory.zramSpecs(graph.io) + stored.filter { it.id.startsWith("vm.") }
+                            }) { Memory.specs(graph.io) }
+                        }
+                        TunableList(vm, inner)
                     }
-                    TunableList(vm, inner)
+                    KernelPage.SCHEDULER -> SchedulerTab(inner)
+                    KernelPage.MISC -> MiscTab(inner)
+                    else -> CustomTab(inner)
                 }
-                KernelPage.SCHEDULER -> SchedulerTab(inner)
-                KernelPage.MISC -> MiscTab(inner)
-                else -> CustomTab(inner)
             }
         }
     }
@@ -173,14 +183,21 @@ private fun IoTab(pad: PaddingValues) {
     val devices by produceState<List<String>?>(null, showHidden, root) {
         value = if (showHidden) graph.io.list("/sys/block") else null
     }
-    val active = remember(state.items) { state.items.filter { it.availability == Availability.REFRESHING || !it.value.isNullOrBlank() && it.value != "none" } }
+    val refreshing = remember(state.items) { state.items.any { it.availability == Availability.REFRESHING } }
+    val active = remember(state.items) { state.items.filter { !it.value.isNullOrBlank() && it.value != "none" } }
     val activeNames = remember(active) { active.mapTo(HashSet()) { it.spec.group } }
     val hiddenNames = remember(devices, activeNames) { devices?.minus(activeNames) }
+    val candidates = remember(active, hiddenNames) {
+        (active.asSequence().map { it.spec.group } + hiddenNames.orEmpty().asSequence())
+            .distinct().take(2).map(::IoTunables).toList()
+    }
+    PrefetchChildren(candidates, !state.loading && !refreshing)
     val queueLabel = stringResource(R.string.tunables)
-    TunableList(vm, pad, emptyText = stringResource(R.string.no_block), visible = active, groupAction = { device ->
+    TunableList(vm, pad, emptyText = stringResource(R.string.no_block), visible = active, showEmpty = !refreshing, groupAction = { device ->
         TunableGroupAction(queueLabel, after = { true }) { navigate(IoTunables(device)) }
     }, footer = {
-        item("hidden_devices") {
+        if (refreshing && active.isEmpty()) return@TunableList
+        item("hidden_devices", contentType = "device_toggle") {
             Spacer(Modifier.height(Space.l))
             Segment(0, 1, stringResource(R.string.hidden_io_devices),
                 onClick = { showHidden = !showHidden },
@@ -283,8 +300,7 @@ fun BusControlScreen(modifier: Modifier = Modifier) {
 fun IoTunablesScreen(device: String) {
     val vm = viewModel(key = "iotun_$device") {
         TunablesViewModel("iotun_$device", deps = { Block.dependencies(device) }) {
-            val scheduler = Block.ioschedSpecs(graph.io, device)
-            Block.schedulerIfPresent(graph.io, device) + Block.queueSpecs(graph.io, device) + scheduler
+            Block.deviceSpecs(graph.io, device)
         }
     }
     SubmenuScaffold { pad ->

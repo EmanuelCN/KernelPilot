@@ -3,11 +3,14 @@ package io.github.kernelpilot.ui.components
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SearchOff
 import io.github.kernelpilot.graph
@@ -90,19 +93,17 @@ fun TunableList(
             }
         }
     }
-    if (state.loading && title == null) {
-        Loading()
-        return
-    }
     val items = visible ?: state.items
     val groups = remember(items) { items.groupBy { it.spec.group } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding() + Space.s, bottom = padding.calculateBottomPadding() + 24.dp)) {
-        if (title != null) item("heading") { SubmenuHeading(title, context) }
+        if (title != null) item("heading", contentType = "heading") { SubmenuHeading(title, context) }
+        header()
         if (state.loading) {
-            item("loading") { Loading(Modifier.fillParentMaxHeight(0.75f)) }
+            item("loading", contentType = "loading") {
+                LinearProgressIndicator(Modifier.padding(horizontal = Space.gutter, vertical = Space.m).width(80.dp))
+            }
             return@LazyColumn
         }
-        header()
         if (state.failed) item("load_error") {
             Segment(0, 1, stringResource(R.string.settings_load_failed), onClick = { vm.refresh() })
         }

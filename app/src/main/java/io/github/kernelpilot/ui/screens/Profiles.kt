@@ -3,6 +3,7 @@ package io.github.kernelpilot.ui.screens
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +60,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.core.shell.Lane
+import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.data.AppProfile
 import io.github.kernelpilot.data.Settings
@@ -69,9 +71,11 @@ import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.kernel.Gpu
 import io.github.kernelpilot.kernel.Tunable
+import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.ValueKind
 import io.github.kernelpilot.profiles.PerAppService
 import io.github.kernelpilot.profiles.SpecialSettings
+import io.github.kernelpilot.ui.SectionCache
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.LocalNav
@@ -88,6 +92,10 @@ import io.github.kernelpilot.ui.nav.ProfileEditor
 import io.github.kernelpilot.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -122,9 +130,13 @@ fun ProfileEditorScreen(name: String?) {
     }
 }
 
+private const val PROFILE_KERNEL = "profile:kernel"
+private const val PROFILE_BUS = "profile:bus"
+private const val PROFILE_VALUE_AGE_MS = 2500L
+
 /** Editor state; values default to "unchanged" so a profile only touches what the user picked. */
 class ProfileEditorModel(private val original: String?) : ViewModel() {
-    val kernelTunables = MutableStateFlow<List<Tunable>?>(null)
+    val kernelTunables = MutableStateFlow(cachedControls(graph.priv.isRoot))
     val kernel = MutableStateFlow<Map<String, String>>(emptyMap())
     val special = MutableStateFlow(SpecialParams())
     val current = MutableStateFlow<SpecialParams?>(null)
@@ -132,22 +144,69 @@ class ProfileEditorModel(private val original: String?) : ViewModel() {
     init {
         graph.profiles.value.profiles.firstOrNull { it.name == original }?.let { kernel.value = it.kernel; special.value = it.special }
         viewModelScope.launch {
-            val root = graph.priv.ensure()
-            if (root) launch { current.value = SpecialSettings.read(graph.priv) }
-            kernelTunables.value = onLane(Lane.DISCOVERY) {
+            graph.priv.ensure()
+            graph.priv.state.map { it == RootState.GRANTED }.distinctUntilChanged().collectLatest { rooted ->
+                kernelTunables.value = cachedControls(rooted)
+                current.value = null
+                coroutineScope {
+                    if (rooted) launch { current.value = SpecialSettings.read(graph.priv) }
+                    val main = loadControls(PROFILE_KERNEL, rooted, discover = {
+                        val topology = graph.topology()
+                        val gpu = graph.monitor.gpuNodes()?.let { nodes ->
+                            Gpu.specs(graph.io, nodes).filter { it.id in setOf("gpu.max", "gpu.min", "gpu.gov") }
+                        }.orEmpty()
+                        topology.clusters.flatMap(Cpu::freqSpecs) + gpu + Cpu.hotplugSpecs(graph.io, topology)
+                    })
+                    kernelTunables.value = main + cached(PROFILE_BUS, rooted)?.items.orEmpty()
+                    val bus = loadControls(PROFILE_BUS, rooted, discover = {
+                        Bus.specs(graph.io, graph.monitor.busNodes()).filter {
+                            it.allowBoot && !it.readOnly && it.kind == ValueKind.FREQ
+                        }
+                    }, filter = { it.availability == Availability.WRITABLE && it.value in it.choices })
+                    kernelTunables.value = main + bus
+                }
+            }
+        }
+    }
+
+    private fun cached(key: String, rooted: Boolean) = graph.sections[key]?.takeIf { it.rooted == rooted }
+
+    private fun cachedControls(rooted: Boolean): List<Tunable>? =
+        cached(PROFILE_KERNEL, rooted)?.let { it.items + cached(PROFILE_BUS, rooted)?.items.orEmpty() }
+
+    private suspend fun loadControls(
+        key: String, rooted: Boolean,
+        discover: suspend () -> List<TunableSpec>,
+        filter: (Tunable) -> Boolean = { true },
+    ): List<Tunable> = withContext(Dispatchers.IO) {
+        onLane(Lane.DISCOVERY) {
+            graph.sections.load(key) {
+                val now = SystemClock.elapsedRealtime()
+                val identity = graph.sections.identity()
+                val generation = graph.sections.generation
+                val cached = cached(key, rooted)?.takeIf { it.identity == identity }
+                if (cached != null && now - cached.checkedAt in 0 until PROFILE_VALUE_AGE_MS)
+                    return@load cached.items
+
                 graph.io.batch {
-                    val topology = graph.topology()
-                    val gpu = graph.monitor.gpuNodes()?.let { nodes ->
-                        Gpu.specs(graph.io, nodes).filter { it.id in setOf("gpu.max", "gpu.min", "gpu.gov") }
-                    }.orEmpty()
-                    val specs = topology.clusters.flatMap(Cpu::freqSpecs) + gpu + Cpu.hotplugSpecs(graph.io, topology)
-                    val interconnect = Bus.specs(graph.io, graph.monitor.busNodes()).filter {
-                        it.allowBoot && !it.readOnly && it.kind == ValueKind.FREQ
+                    val plan = cached?.takeIf { it.specs.isNotEmpty() && now - it.at in 0 until SectionCache.MAX_AGE_MS }
+                    var specs = plan?.specs ?: discover()
+                    var items = graph.tunables.load(specs)
+                    val readable = plan?.items.orEmpty().filter { it.raw != null }.mapTo(HashSet()) { it.spec.id }
+                    val vanished = items.any { it.raw == null && it.spec.id in readable }
+                    if (vanished) {
+                        graph.io.fresh {
+                            specs = discover()
+                            items = graph.tunables.load(specs)
+                        }
                     }
-                    val busLimits = graph.tunables.load(interconnect).filter {
-                        it.availability == Availability.WRITABLE && it.value in it.choices
+                    val visible = items.filter(filter)
+                    if (graph.priv.isRoot == rooted) {
+                        graph.sections.put(key, SectionCache.Entry(specs, emptyMap(), visible,
+                            at = if (vanished) now else plan?.at ?: now, checkedAt = SystemClock.elapsedRealtime(), rooted = rooted,
+                            identity = identity), generation)
                     }
-                    graph.tunables.load(specs) + busLimits
+                    visible
                 }
             }
         }
@@ -182,7 +241,6 @@ private fun ProfileEditorContent(name: String?, onSaved: () -> Unit, title: Stri
     val unchanged = stringResource(R.string.unchanged)
     Box(Modifier.fillMaxSize()) {
         val ts = tunables
-        if (ts == null && title == null) { Loading(); return@Box }
         val sp = specialRows(special, current)
         val nowFmt = stringResource(R.string.now_x, "%s")
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(
@@ -190,17 +248,17 @@ private fun ProfileEditorContent(name: String?, onSaved: () -> Unit, title: Stri
             bottom = LocalToolbarClearance.current + 112.dp,
         )) {
             if (title != null) item("heading") { SubmenuHeading(title) }
-            if (ts == null) {
-                item("loading") { Loading(Modifier.fillParentMaxHeight(0.75f)) }
-                return@LazyColumn
-            }
             section(R.string.special_parameters)
             itemsIndexed(sp, key = { _, r -> r.key }) { i, r ->
                 Segment(i, sp.size, stringResource(r.label), supporting = r.value ?: unchanged + (r.current?.let { " · " + nowFmt.replace("%s", it) } ?: ""),
                     onClick = { picking = Picker.Special(r) })
             }
-            val freq = ts.filter { it.spec.kind != ValueKind.BOOL }
             section(R.string.kernel_parameters)
+            if (ts == null) {
+                item("loading") { Loading(Modifier.fillMaxWidth().padding(Space.l)) }
+                return@LazyColumn
+            }
+            val freq = ts.filter { it.spec.kind != ValueKind.BOOL }
             itemsIndexed(freq, key = { _, t -> t.spec.id }) { i, t ->
                 val v = kernel[t.spec.id]
                 Segment(i, freq.size, "${t.spec.group} · ${t.spec.label}",

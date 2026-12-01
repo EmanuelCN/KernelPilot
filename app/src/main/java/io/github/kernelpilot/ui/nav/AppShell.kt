@@ -76,6 +76,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
+import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.LocalNav
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.NavActions
@@ -184,6 +185,7 @@ fun AppShell(start: Route) {
     }
     val goBack: () -> Unit = {
         if (backStack.size > 1) {
+            graph.prefetch.navigationChanged()
             val leaving = backStack.last()
             val opening = handoff.value?.takeIf { it.isShared && it.key == leaving }
             // Navigation 3 can stop seeking an unfinished opening when Back commits. Finish
@@ -211,6 +213,7 @@ fun AppShell(start: Route) {
         }
         var grows = false
         if (existing != backStack.lastIndex) {
+            graph.prefetch.navigationChanged()
             handoff.value = null
             if (route == Dashboard) returningFromCard = previous?.takeUnless { it is ToolbarRoute }
             while (backStack.lastIndex > keepThrough) backStack.removeAt(backStack.lastIndex)
@@ -313,7 +316,7 @@ fun AppShell(start: Route) {
                         rememberViewModelStoreNavEntryDecorator(),
                         rememberTransitionInputDecorator(
                             backStack, toolbarAnchor, handoff, centerButtonLayer,
-                            sharedFrame, interruptedReturn, reduced, collapseForHandoff,
+                            sharedFrame, interruptedReturn, reduced, collapseForHandoff, panel,
                         ),
                     ),
                     transitionSpec = {
@@ -391,8 +394,9 @@ private fun rememberTransitionInputDecorator(
     interruptedReturn: State<ToolbarReturn?>,
     reduced: Boolean,
     onHandoff: () -> Unit,
+    panel: AnchoredDraggableState<NavigationExpansion>,
 ): NavEntryDecorator<NavKey> = remember(
-    backStack, pill, handoff, centerButton, sharedFrame, interruptedReturn, reduced, onHandoff,
+    backStack, pill, handoff, centerButton, sharedFrame, interruptedReturn, reduced, onHandoff, panel,
 ) {
     NavEntryDecorator { entry ->
         val visibility = LocalNavAnimatedContentScope.current
@@ -400,6 +404,21 @@ private fun rememberTransitionInputDecorator(
         val entryKey = entry.metadata[ToolbarEntryIdentity]
         val key = entry.metadata[ToolbarOrigin] as? ToolbarRoute
         val moving = transition.isSeeking || transition.isRunning || transition.currentState != transition.targetState
+        val route = (entryKey as? NavKey)?.destination()
+        val settled = when (route) {
+            is KernelSection, KernelSettings, CpuGpu, GpuControl, BusControl, is TweakTarget -> {
+                val shared = LocalSharedScope.current
+                remember(transition, entryKey, shared) {
+                    derivedStateOf {
+                        entryKey == backStack.lastOrNull() && transition.currentState == EnterExitState.Visible &&
+                            transition.targetState == EnterExitState.Visible && !transition.isSeeking && !transition.isRunning &&
+                            shared?.isTransitionActive != true && panel.targetValue == NavigationExpansion.Collapsed &&
+                            panel.expansion == 0f && interruptedReturn.value == null
+                    }
+                }
+            }
+            else -> null
+        }
         Box(Modifier.fillMaxSize().motionFrameRate(moving)
             .then(if (entryKey == backStack.lastOrNull()) Modifier else Modifier.semantics { hideFromAccessibility() })
             .pointerInput(entryKey, backStack) {
@@ -411,11 +430,16 @@ private fun rememberTransitionInputDecorator(
                 } while (event.changes.any { it.pressed })
             }
         }, propagateMinConstraints = true) {
-            if (key == null || reduced) entry.Content()
+            val content = @Composable {
+                if (settled == null) entry.Content()
+                else CompositionLocalProvider(LocalMenuSettled provides settled) { entry.Content() }
+            }
+            if (key == null || reduced) content()
             else ToolbarSurface(
                 key, visibility, backStack, pill, handoff, sharedFrame,
                 hiddenDuringReturn = interruptedReturn.value?.key == key, onHandoff = onHandoff,
-            ) { entry.Content() }
+                content = content,
+            )
             val opening = handoff.value
             if (!reduced && opening?.isShared == true && entry.metadata[ToolbarEntryIdentity] == opening.source) {
                 ToolbarSharedSource(Modifier.matchParentSize(), opening, visibility, centerButton)

@@ -75,6 +75,26 @@ object NodePolicy {
         }
     }
 
+    private val cpuGovernor = Regex("^/sys/devices/system/cpu/cpufreq/policy[0-9]+/scaling_governor$")
+    private val blockRead = Regex("^/sys/block/([A-Za-z0-9_.-]+)/queue/(.+)$")
+
+    /** The narrow public preview allowlist. Check the resolved path as well as the requested one. */
+    internal fun prefetchReadable(path: String, canonical: String = path): Boolean {
+        val block = blockRead.matchEntire(path)
+        if (block != null) {
+            val (device, attribute) = block.destructured
+            if (device == "." || device == "..") return false
+            if (canonical != path && !(canonical.startsWith("/sys/devices/") &&
+                    canonical.endsWith("/$device/queue/$attribute"))) return false
+            return Block.isStandardQueueAttribute(attribute) ||
+                attribute.startsWith("iosched/") && access(path) == Access.READ
+        }
+        if (path != canonical) return false
+        return cpuGovernor.matches(path) ||
+            path.startsWith("/sys/devices/system/cpu/cpufreq/") && access(path) == Access.READ ||
+            path.startsWith("/proc/sys/vm/") && access(path) == Access.READ
+    }
+
     /** Read only known getters. Unknown controls remain visible as explicitly requested reads. */
     suspend fun values(io: KernelIo, nodes: List<KernelIo.Node>, extra: List<String> = emptyList(),
     ): Map<String, String?> =

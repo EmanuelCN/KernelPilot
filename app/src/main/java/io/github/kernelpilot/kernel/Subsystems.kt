@@ -58,6 +58,14 @@ object Block {
         "write_cache" to ValueKind.CHOICE, "async_depth" to ValueKind.INT,
     )
 
+    internal fun isStandardQueueAttribute(name: String): Boolean =
+        name == "scheduler" || queueNodes.any { it.first == name }
+
+    suspend fun deviceSpecs(io: KernelIo, device: String): List<TunableSpec> {
+        val scheduler = ioschedSpecs(io, device)
+        return schedulerIfPresent(io, device) + queueSpecs(io, device) + scheduler
+    }
+
     internal val queueTextPaths = (queueNodes.map { it.first } + "scheduler").map { "/sys/block/*/queue/$it" }
 
     suspend fun queueSpecs(io: KernelIo, dev: String): List<TunableSpec> {

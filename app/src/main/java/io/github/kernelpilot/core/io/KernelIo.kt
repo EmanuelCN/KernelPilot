@@ -11,6 +11,7 @@ import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.NodePolicy
 import io.github.kernelpilot.kernel.Sched
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -73,6 +74,43 @@ class KernelIo(
     /** [w] is root writability, null when the node was read without root. */
     private class Value(val v: String?, val w: Boolean? = null)
 
+    private class Prefetch(val allowed: () -> Boolean) : AbstractCoroutineContextElement(Key) {
+        var remaining = 40
+        val values = HashMap<String, String?>()
+        companion object Key : CoroutineContext.Key<Prefetch>
+    }
+
+    /**
+     * Preview providers use only bounded public reads and local metadata. In particular, they
+     * never borrow a monitor worker, start a root shell, or retry on a privileged path.
+     */
+    internal suspend fun <T> prefetch(allowed: () -> Boolean, block: suspend () -> T): T =
+        withContext(Prefetch(allowed)) { block() }
+
+    internal fun prefetchReadable(path: String): Boolean =
+        !isGuarded(path) && monitorReadable(path) && NodePolicy.prefetchReadable(path)
+
+    private suspend fun prefetchRead(paths: Collection<String>, preview: Prefetch): Map<String, String?> = buildMap {
+        for (path in paths) {
+            coroutineContext.ensureActive()
+            if (!preview.allowed()) break
+            if (path in preview.values) {
+                put(path, preview.values[path].takeIf { prefetchReadable(path) })
+                continue
+            }
+            if (preview.remaining == 0 || !prefetchReadable(path)) continue
+            preview.remaining--
+            val file = file(path)
+            val canonical = runCatching { file.canonicalPath.removePrefix(prefix) }.getOrNull()
+            val value = if (canonical != null && !isLink(path) &&
+                NodePolicy.prefetchReadable(path, canonical) && monitorReadable(canonical) &&
+                file.isFile && file.canRead()
+            ) directRead(path, bounded = true, trackFailures = false)?.trim() else null
+            preview.values[path] = value
+            put(path, value)
+        }
+    }
+
     /** Runs [block] with read memoisation; nested calls share the outer memo. */
     suspend fun <T> batch(block: suspend () -> T): T =
         if (coroutineContext[Memo] != null) block() else withContext(Memo()) { block() }
@@ -105,7 +143,7 @@ class KernelIo(
     internal fun readIssue(path: String): ReadIssue? =
         if (guard.quarantined(path)) ReadIssue.STUCK else failedDirect[path]?.issue
 
-    private fun directRead(path: String, bounded: Boolean = false): String? {
+    private fun directRead(path: String, bounded: Boolean = false, trackFailures: Boolean = true): String? {
         if (!directReads) return null
         val now = now()
         failedDirect[path]?.let { if (now - it.at < RETRY_MS) return null }
@@ -122,7 +160,7 @@ class KernelIo(
                 }
                 if (size <= TUNABLE_LIMIT) String(buffer, 0, size) else null
             } else f.readText()
-            value.also { failedDirect.remove(path) }
+            value.also { if (trackFailures) failedDirect.remove(path) }
         } catch (e: IOException) {
             val message = e.message.orEmpty().lowercase(Locale.ROOT)
             val issue = when {
@@ -130,10 +168,10 @@ class KernelIo(
                 "no such file" in message || "not a directory" in message -> ReadIssue.MISSING
                 else -> ReadIssue.IO
             }
-            failedDirect[path] = Failure(now, issue)
+            if (trackFailures) failedDirect[path] = Failure(now, issue)
             null
         } catch (_: SecurityException) {
-            failedDirect[path] = Failure(now, ReadIssue.PERMISSION)
+            if (trackFailures) failedDirect[path] = Failure(now, ReadIssue.PERMISSION)
             null
         }
     }
@@ -187,6 +225,7 @@ class KernelIo(
     /** Reads many nodes; values are trimmed. Missing or unreadable nodes map to null. */
     suspend fun readMany(paths: Collection<String>, bounded: Boolean = false,
         classified: Boolean = false): Map<String, String?> = withContext(Dispatchers.IO) {
+        coroutineContext[Prefetch]?.let { return@withContext prefetchRead(paths, it) }
         val memo = coroutineContext[Memo]
         val result = LinkedHashMap<String, String?>(paths.size)
         val needRoot = ArrayList<String>()
@@ -249,6 +288,7 @@ class KernelIo(
         bounded: Boolean = false,
         singleLine: Boolean = false,
     ): Map<String, String?> = withContext(Dispatchers.IO) {
+        check(coroutineContext[Prefetch] == null)
         val memo = coroutineContext[Memo]
         val out = LinkedHashMap<String, String?>()
         val todo = ArrayList<String>()
@@ -297,13 +337,17 @@ class KernelIo(
      */
     suspend fun scan(patterns: List<String>, exclude: Set<String> = emptySet(), limit: Int = SCAN_LIMIT): List<Node> = withContext(Dispatchers.IO) {
         if (patterns.isEmpty()) return@withContext emptyList()
-        if (!priv.isRoot) {
+        val preview = coroutineContext[Prefetch]
+        if (preview != null && !preview.allowed()) return@withContext emptyList()
+        val max = if (preview == null) limit else minOf(limit, 48)
+        if (preview != null || !priv.isRoot) {
             val paths = LinkedHashSet<String>()
             for (pattern in patterns) {
-                paths += directGlob(pattern, exclude, requireReadable = false, limit = limit).filterNot(::isLink)
-                if (paths.size >= limit) break
+                val remaining = if (preview == null) limit else max - paths.size
+                paths += directGlob(pattern, exclude, requireReadable = false, limit = remaining).filterNot(::isLink)
+                if (paths.size >= max || preview?.allowed() == false) break
             }
-            return@withContext paths.take(limit).map { Node(it, file(it).canRead(), false) }
+            return@withContext paths.take(max).map { Node(it, file(it).canRead(), false) }
         }
         val r = priv.run("$SHELL_PRINT_LINE n=0; for f in ${globOperands(patterns)}; do [ -f \"${'$'}f\" ] && [ ! -L \"${'$'}f\" ] || continue; " +
             "n=${'$'}((n+1)); [ ${'$'}n -gt $limit ] && break; a=-; [ -r \"${'$'}f\" ] && a=r; [ -w \"${'$'}f\" ] && a=${'$'}{a}w; " +
