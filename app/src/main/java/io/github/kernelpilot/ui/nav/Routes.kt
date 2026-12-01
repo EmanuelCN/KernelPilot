@@ -25,6 +25,12 @@ import kotlinx.serialization.Serializable
 @Serializable data object LiveMonitor : Route
 @Serializable data object TweakSearch : Route
 @Serializable data class TweakTarget(val section: String, val id: String? = null, val group: String? = null) : Route
+@Serializable data object BatteryMonitor : Route
+@Serializable data object BatteryApps : Route
+@Serializable data object BatteryDetails : Route
+@Serializable data object BatteryPower : Route
+@Serializable data object BatterySessions : Route
+@Serializable data object BatterySettings : Route
 @Serializable data class GovernorParams(val clusterKey: String) : Route
 @Serializable data object GovernorProfilesRoute : Route
 @Serializable data object CoreControl : Route

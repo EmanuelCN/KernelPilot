@@ -12,10 +12,13 @@ CPU, GPU, memory, storage, thermal and power readings.
 - Back up, restore and flash supported boot partitions and images,
   including dedicated recovery where present. The flasher supports
   compatible AnyKernel3 packages.
+- Track battery sessions, app drain and wakelocks where Android or
+  the kernel supplies the necessary data.
 
 Basic readings are available without root. A compatible `su` provider
 enables protected telemetry and kernel tuning. Partition operations
-require root.
+require root. Detailed Android battery statistics can also work with
+the app's documented ADB grants.
 
 Kernel interfaces vary with the installed kernel and vendor. Adapters
 cover Qualcomm, MediaTek, Samsung Exynos, Google Tensor and compatible

@@ -124,10 +124,12 @@ import kotlin.math.roundToInt
 
 private data class Destination(val route: Route, val label: Int, val icon: ImageVector)
 
+// Three groups of four keep every row complete and every destination the same size.
 private val destinationGroups = listOf(
     R.string.nav_group_overview to listOf(
         Destination(Dashboard, R.string.nav_dashboard, Icons.Rounded.Dashboard),
         Destination(LiveMonitor, R.string.live_monitor, Icons.Rounded.Monitor),
+        Destination(BatteryMonitor, R.string.battery_monitor, Icons.Rounded.BatteryStd),
         Destination(KernelSettings, R.string.nav_kernel, Icons.Rounded.Memory),
     ),
     R.string.nav_group_kernel_tools to listOf(

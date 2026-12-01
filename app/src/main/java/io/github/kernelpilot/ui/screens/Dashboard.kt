@@ -119,6 +119,7 @@ import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.ScreenScaffold
+import io.github.kernelpilot.ui.nav.BatteryMonitor
 import io.github.kernelpilot.ui.nav.KernelSection
 import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.theme.Space
@@ -332,7 +333,9 @@ fun DashboardScreen() {
                     val fahrenheit by graph.settings.flow(Settings.batteryFahrenheit).collectAsStateWithLifecycle(Settings.batteryFahrenheit.default)
                     val battery = batteryFacts
                     DashboardCard(R.string.battery, Icons.Rounded.BatteryFull,
-                        headerDetail = battery?.designMah?.let { "$it mAh" }) {
+                        modifier = Modifier.sharedContainer(BatteryMonitor),
+                        headerDetail = battery?.designMah?.let { "$it mAh" },
+                        onClick = { navigate(BatteryMonitor) }) {
                         BatteryReadings(battery, fahrenheit)
                     }
                 }

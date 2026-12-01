@@ -1,0 +1,406 @@
+package io.github.kernelpilot.ui.screens
+
+import io.github.kernelpilot.ui.components.submenuInsets
+import io.github.kernelpilot.ui.components.SubmenuHeading
+import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.AppSheet
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Button
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Arrangement
+import android.os.Build
+import io.github.kernelpilot.ui.theme.Space
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.kernelpilot.ui.nav.LocalNavigate
+import androidx.compose.foundation.lazy.LazyListScope
+import io.github.kernelpilot.R
+import io.github.kernelpilot.core.parse.Format
+import io.github.kernelpilot.data.Pref
+import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.graph
+import io.github.kernelpilot.data.BatterySession
+import io.github.kernelpilot.monitor.BatteryAccounting
+import io.github.kernelpilot.monitor.BatterySessionIpc
+import io.github.kernelpilot.monitor.BatteryUsage
+import io.github.kernelpilot.monitor.BatteryStatsAccess
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.ContentCopy
+import io.github.kernelpilot.monitor.BatteryStatsParser
+import io.github.kernelpilot.monitor.MonitorService
+import io.github.kernelpilot.ui.components.Notice
+import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.SwitchSegment
+import io.github.kernelpilot.ui.components.section
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+@Composable
+fun BatteryMonitorScreen(modifier: Modifier = Modifier) {
+    BatteryOverview(LocalNavigate.current, modifier)
+}
+
+@Composable
+fun BatterySettingsDestination() {
+    BatteryOptionsTab(visible = true)
+}
+
+@Composable
+fun BatteryDetailsDestination() {
+    val ctx = LocalContext.current
+    val view = rememberBatteryView()
+    val sessions = remember(ctx) { BatterySessionIpc.observe(ctx) }
+    val session by sessions.collectAsStateWithLifecycle(null)
+    val service by graph.settings.flow(Settings.batteryService).collectAsStateWithLifecycle(null)
+    val refreshRate = remember(ctx) { displayRefreshRate(ctx) }
+    val boot = remember(ctx) {
+        android.provider.Settings.Global.getInt(ctx.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+    }
+    val start = session?.startWall?.takeIf { it > 0 }
+    val end = session?.takeIf { it.bootCount == boot && boot >= 0 && it.lastElapsed > 0 }?.let {
+        System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime() + it.lastElapsed
+    }
+    val period = when {
+        start == null -> null
+        end != null && end > start -> timeRange(ctx, start, end)
+        else -> stringResource(R.string.range_since, batteryDateTime(ctx, start))
+    }
+    val raw = (view?.data?.live as? BatteryUsage.Load.Ok)?.result
+
+    LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
+        item("heading") { SubmenuHeading(stringResource(R.string.detailed_stats), period) }
+        section(R.string.monitor_session, topPadding = 0.dp)
+        refreshRate?.let { hz -> item("refresh") { Notice(Icons.Rounded.Info, stringResource(R.string.display_refresh_rate, hz)) } }
+        if (service == false) item("service-off") { Notice(Icons.Rounded.Info, stringResource(R.string.battery_service_off)) }
+        if (session != null && start == null && service == true) item("no-session") {
+            Text(stringResource(R.string.battery_monitor_session_empty),
+                Modifier.padding(horizontal = Space.gutter, vertical = Space.s), style = MaterialTheme.typography.bodyMedium)
+        }
+        monitorSessionRows(session?.takeIf { start != null })
+        val load = view?.data?.live
+        when (load) {
+            is BatteryUsage.Load.Failed -> item("raw-failed") {
+                Notice(Icons.Rounded.Info, stringResource(R.string.app_usage_failed, load.reason))
+            }
+            BatteryUsage.Load.NoAccess -> item("raw-no-access") {
+                Notice(Icons.Rounded.Info, stringResource(R.string.battery_raw_stats_needs_access))
+            }
+            else -> rawStats(raw)
+        }
+    }
+}
+
+private fun LazyListScope.monitorSessionRows(session: BatterySession?) {
+    fun pct(ms: Long, total: Long?) = if (total == null || total <= 0) "—" else "%.2f%%".format(ms * 100.0 / total)
+    fun rate(value: Float?) = value?.let { "%.2f%% %s".format(it, graph.app.getString(R.string.per_hour)) } ?: "—"
+    section(R.string.screen_on, topPadding = Space.m)
+    val onRows = listOf(
+        R.string.duration to Format.duration(session?.screenOnDrainMs),
+        R.string.battery_drained to Format.percent(session?.screenOnDrain),
+        R.string.active_drain to rate(session?.let { BatteryAccounting.perHour(it.screenOnDrain, it.screenOnDrainMs) }),
+    )
+    itemsIndexed(onRows, key = { i, _ -> "on_$i" }) { i, (label, value) ->
+        BatteryStatRow(i, onRows.size, stringResource(label), value)
+    }
+    section(R.string.screen_off, topPadding = Space.m)
+    val off = session?.screenOffDrainMs
+    val deepSleep = session?.dischargeDeepSleepMs
+    val awake = if (off != null && deepSleep != null) off - deepSleep else null
+    val offRows = listOf(
+        R.string.duration to Format.duration(off),
+        R.string.battery_drained to Format.percent(session?.screenOffDrain),
+        R.string.deep_sleep to (deepSleep?.let { Format.duration(it) + " (" + pct(it, off) + ")" } ?: "—"),
+        R.string.awake to (awake?.let { Format.duration(it) + " (" + pct(it, off) + ")" } ?: "—"),
+        R.string.idle_drain to rate(session?.let { BatteryAccounting.perHour(it.screenOffDrain, it.screenOffDrainMs) }),
+    )
+    itemsIndexed(offRows, key = { i, _ -> "off_$i" }) { i, (label, value) ->
+        BatteryStatRow(i, offRows.size, stringResource(label), value)
+    }
+}
+
+private fun LazyListScope.rawStats(raw: BatteryStatsParser.Result?) {
+    if (raw == null) return
+    section(R.string.raw_stats, topPadding = Space.m)
+    item("raw") { RawStatsRows(raw) }
+}
+
+@Composable
+private fun RawStatsRows(raw: BatteryStatsParser.Result) {
+    // Android's own figures since its last statistics reset: fuel-gauge discharge counters are
+    // measurements; times come from the framework's clocks.
+    val rawRows = with(raw) { listOfNotNull(
+        statsStart?.let { stringResource(R.string.android_stats_since) to java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(it) },
+        timeOnBattery?.let { stringResource(R.string.time_on_battery) to it },
+        screenOnMs?.let { stringResource(R.string.screen_on) to Format.duration(it) },
+        dischargeMah?.let { stringResource(R.string.android_discharge) to String.format(Locale.US, "%.0f mAh", it) },
+        screenOnDischargeMah?.let { stringResource(R.string.android_screen_on_discharge) to String.format(Locale.US, "%.0f mAh", it) },
+        screenOffDischargeMah?.let { stringResource(R.string.android_screen_off_discharge) to String.format(Locale.US, "%.0f mAh", it) },
+        screenOnMah?.let { stringResource(R.string.android_screen_on_estimate) to String.format(Locale.US, "%.0f mAh", it) },
+        screenOffMah?.let { stringResource(R.string.android_screen_off_estimate) to String.format(Locale.US, "%.0f mAh", it) },
+        brightness.takeIf { it.isNotEmpty() }?.let { b -> stringResource(R.string.screen_brightness) to
+            b.entries.joinToString(" · ") { (k, v) -> "$k ${Format.duration(v / 1000 * 1000)}" } },
+        learnedCapacity?.let { stringResource(R.string.learned_capacity) to it },
+    ) }
+    Column {
+        rawRows.forEachIndexed { index, (label, value) ->
+            BatteryStatRow(index, rawRows.size, label, value, stacked =
+                label == stringResource(R.string.time_on_battery) || label == stringResource(R.string.screen_brightness) ||
+                    label == stringResource(R.string.android_stats_since))
+        }
+    }
+}
+
+@Composable
+private fun BatteryStatRow(index: Int, count: Int, label: String, value: String, stacked: Boolean = false) {
+    val style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Segment(index, count, label,
+        supportingContent = if (stacked) ({ Text(value, style = style, color = color) }) else null,
+        trailing = if (!stacked) ({
+            Text(value, Modifier.widthIn(max = 144.dp), style = style, color = color, textAlign = TextAlign.End)
+        }) else null)
+}
+
+@Composable
+private fun BatteryOptionsTab(visible: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    @Composable fun <T> v(p: Pref<T>) = graph.settings.flow(p).collectAsStateWithLifecycle(p.default).value
+    fun <T> set(p: Pref<T>, x: T, restart: Boolean = false) = scope.launch { graph.settings.set(p, x); if (restart) MonitorService.startIfEnabled(ctx) }
+    var levelSheet by remember { mutableStateOf(false) }
+    var adbSheet by rememberSaveable { mutableStateOf(false) }
+    var idleSheet by remember { mutableStateOf(false) }
+    var confirmBatteryReset by rememberSaveable { mutableStateOf(false) }
+    var showBatteryPowerHelp by rememberSaveable { mutableStateOf(false) }
+    var batteryPowerSettingsUnavailable by rememberSaveable { mutableStateOf(false) }
+    val xiaomi = remember { isXiaomiDevice(Build.MANUFACTURER, Build.BRAND) }
+    val chinaFirmware = remember { isHyperOsChinaBuild(Build.VERSION.INCREMENTAL, Build.DISPLAY) }
+    val batteryMonitoring = v(Settings.batteryService)
+    val showPowerSettings = xiaomi && batteryMonitoring
+    LaunchedEffect(visible, showPowerSettings, chinaFirmware) {
+        if (visible && showPowerSettings && chinaFirmware && !graph.settings.get(Settings.batteryPowerPromptShown)) {
+            graph.settings.set(Settings.batteryPowerPromptShown, true)
+            showBatteryPowerHelp = true
+        }
+    }
+    val level = v(Settings.resetLevel); val idle = v(Settings.idleDrainThreshold); val bf = v(Settings.batteryFahrenheit)
+    LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
+        item("heading") { SubmenuHeading(stringResource(R.string.settings)) }
+        item { SwitchSegment(0, if (showPowerSettings) 2 else 1, stringResource(R.string.battery_service),
+            batteryMonitoring, { set(Settings.batteryService, it, restart = true) },
+            supporting = stringResource(R.string.battery_service_summary)) }
+        if (showPowerSettings) {
+            item {
+                Segment(1, 2, stringResource(R.string.battery_background_settings),
+                    supporting = stringResource(R.string.battery_background_settings_summary),
+                    onClick = {
+                        batteryPowerSettingsUnavailable = false
+                        showBatteryPowerHelp = true
+                    })
+            }
+        }
+        advancedStatsSection(ctx, onSetup = { adbSheet = true })
+        section(R.string.reset_stats)
+        item {
+            Segment(0, 5, stringResource(R.string.battery_reset_action),
+                supporting = stringResource(if (batteryMonitoring) R.string.battery_reset_summary else R.string.battery_reset_unavailable),
+                enabled = batteryMonitoring,
+                onClick = { confirmBatteryReset = true })
+        }
+        item { SwitchSegment(1, 5, stringResource(R.string.reset_at_level), v(Settings.resetAtLevelEnabled), { set(Settings.resetAtLevelEnabled, it) }) }
+        item { Segment(2, 5, stringResource(R.string.reset_level), supporting = "$level%", onClick = { levelSheet = true }) }
+        item { SwitchSegment(3, 5, stringResource(R.string.reset_on_plug), v(Settings.resetOnPlug), { set(Settings.resetOnPlug, it) }) }
+        item { SwitchSegment(4, 5, stringResource(R.string.reset_on_reboot), v(Settings.resetOnReboot), { set(Settings.resetOnReboot, it) }) }
+        section(R.string.alerts)
+        item { SwitchSegment(0, 2, stringResource(R.string.idle_drain_alert), v(Settings.idleDrainAlert), { set(Settings.idleDrainAlert, it) }) }
+        item { Segment(1, 2, stringResource(R.string.idle_drain_threshold), supporting = String.format(Locale.US, "%.1f%%", idle), onClick = { idleSheet = true }) }
+        section(R.string.notification)
+        item { Segment(0, 3, stringResource(R.string.battery_temp_unit), supporting = stringResource(if (bf) R.string.fahrenheit else R.string.celsius),
+            onClick = { set(Settings.batteryFahrenheit, !bf) }) }
+        item { SwitchSegment(1, 3, stringResource(R.string.battery_icon), v(Settings.batteryIcon), { set(Settings.batteryIcon, it, restart = true) }) }
+        item { SwitchSegment(2, 3, stringResource(R.string.charging_watts), v(Settings.chargingWatts), { set(Settings.chargingWatts, it) },
+            supporting = stringResource(R.string.charging_watts_summary)) }
+    }
+    if (visible && showPowerSettings && showBatteryPowerHelp) {
+        AppDialog(
+            onDismissRequest = { showBatteryPowerHelp = false },
+            title = { Text(stringResource(R.string.battery_background_settings)) },
+            text = {
+                val message = if (batteryPowerSettingsUnavailable) R.string.battery_background_settings_unavailable
+                    else R.string.battery_background_settings_help
+                Text(stringResource(message))
+            },
+            confirmButton = {
+                if (!batteryPowerSettingsUnavailable) {
+                    Button(onClick = {
+                        if (openBatteryPowerSettings(ctx)) showBatteryPowerHelp = false
+                        else batteryPowerSettingsUnavailable = true
+                    }) { Text(stringResource(R.string.battery_background_settings_open)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatteryPowerHelp = false }) {
+                    Text(stringResource(if (batteryPowerSettingsUnavailable) R.string.cancel else R.string.later))
+                }
+            },
+        )
+    }
+    if (confirmBatteryReset) {
+        AppDialog(
+            onDismissRequest = { confirmBatteryReset = false },
+            title = { Text(stringResource(R.string.battery_reset_action)) },
+            text = { Text(stringResource(R.string.battery_reset_summary)) },
+            confirmButton = {
+                Button(onClick = {
+                    confirmBatteryReset = false
+                    MonitorService.requestBatteryStatsReset(ctx)
+                }, enabled = batteryMonitoring) { Text(stringResource(R.string.reset)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatteryReset = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+    if (adbSheet) AdbSetupSheet(onDismiss = { adbSheet = false })
+    if (levelSheet) ResetLevelSheet(level, onApply = { set(Settings.resetLevel, it); levelSheet = false },
+        onDismiss = { levelSheet = false })
+    if (idleSheet) ChoiceSheet(stringResource(R.string.idle_drain_threshold), listOf(1f, 2f, 3f, 5f, 8f, 10f), idle, { String.format(Locale.US, "%.0f%%", it) },
+        { set(Settings.idleDrainThreshold, it); idleSheet = false }, { idleSheet = false })
+}
+
+@Composable
+private fun ResetLevelSheet(current: Int, onApply: (Int) -> Unit, onDismiss: () -> Unit) {
+    var input by rememberSaveable(current) { mutableStateOf(current.toString()) }
+    val level = input.toIntOrNull()?.takeIf { it in 0..100 }
+    AppSheet(onDismiss) { close ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = Space.xl).padding(bottom = Space.l),
+            verticalArrangement = Arrangement.spacedBy(Space.m)) {
+            Text(stringResource(R.string.reset_level), style = MaterialTheme.typography.titleLargeEmphasized)
+            OutlinedTextField(value = input, onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) input = it },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text(stringResource(R.string.battery_percentage)) }, suffix = { Text("%") },
+                isError = input.isNotEmpty() && level == null,
+                supportingText = { Text(stringResource(R.string.battery_reset_range)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                shape = MaterialTheme.shapes.medium)
+            Button(onClick = { level?.let { picked -> close { onApply(picked) } } },
+                enabled = level != null, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.apply))
+            }
+        }
+    }
+}
+
+private fun displayRefreshRate(ctx: android.content.Context): Int? = runCatching {
+    ctx.getSystemService(android.hardware.display.DisplayManager::class.java)
+        ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate?.let { Math.round(it) }
+}.getOrNull()
+
+/**
+ * Privileged statistics access, chosen by capability: an existing root grant is used automatically;
+ * the ADB grant is offered only to unrooted users, and only while it is missing.
+ */
+private fun androidx.compose.foundation.lazy.LazyListScope.advancedStatsSection(ctx: android.content.Context, onSetup: () -> Unit) {
+    section(R.string.advanced_battery_stats)
+    item("advanced-access") {
+        val root by graph.priv.state.collectAsStateWithLifecycle()
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        // Re-check after returning from a terminal or the usage-access screen.
+        val resumed by lifecycle.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+        val adb = remember(resumed, root) { BatteryStatsAccess.adbGranted(ctx) }
+        val dump = remember(resumed, root) { BatteryStatsAccess.dumpGranted(ctx) }
+        val usage = remember(resumed, root) { BatteryStatsAccess.usageStatsGranted(ctx) }
+        val checking = root == io.github.kernelpilot.core.shell.RootState.UNKNOWN || root == io.github.kernelpilot.core.shell.RootState.CHECKING
+        val (status, summary) = when {
+            root == io.github.kernelpilot.core.shell.RootState.GRANTED -> R.string.access_root to R.string.access_root_summary
+            checking -> R.string.access_checking to R.string.access_checking_summary
+            adb -> R.string.access_adb to R.string.access_adb_summary
+            dump && !usage -> R.string.access_partial to R.string.access_partial_summary
+            else -> R.string.access_basic to R.string.access_basic_summary
+        }
+        val offerSetup = root != io.github.kernelpilot.core.shell.RootState.GRANTED && !checking && !adb
+        // The same outcome the Battery monitor shows: a failed read is reported, not hidden.
+        val last by graph.batteryUsage.last.collectAsStateWithLifecycle()
+        val failure = (last as? BatteryUsage.Load.Failed)?.reason
+        val supporting = stringResource(summary) + (failure?.let { "\n" + stringResource(R.string.access_last_read_failed, it) } ?: "")
+        Segment(0, 1, stringResource(status), supporting = supporting,
+            onClick = if (offerSetup) onSetup else null,
+            trailing = if (offerSetup) { { Text(stringResource(R.string.set_up), color = MaterialTheme.colorScheme.primary) } } else null)
+    }
+}
+
+@Composable
+private fun AdbSetupSheet(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val commands = remember { BatteryStatsAccess.adbCommands(ctx.packageName) }
+    var result by remember { mutableStateOf<Int?>(null) }
+    AppSheet(onDismiss) { close ->
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.xl).padding(bottom = Space.xl),
+            verticalArrangement = Arrangement.spacedBy(Space.m)) {
+            Text(stringResource(R.string.adb_setup_title), style = MaterialTheme.typography.titleLargeEmphasized)
+            Text(stringResource(R.string.adb_setup_unlocks), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.adb_setup_steps), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            commands.forEach { command ->
+                androidx.compose.material3.Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                    Row(Modifier.fillMaxWidth().padding(start = Space.m), verticalAlignment = Alignment.CenterVertically) {
+                        Text(command, Modifier.weight(1f).padding(vertical = Space.m), style = io.github.kernelpilot.ui.theme.AppTheme.ext.monoSmall)
+                        io.github.kernelpilot.ui.components.IconAction(androidx.compose.material.icons.Icons.Rounded.ContentCopy,
+                            stringResource(R.string.copy), { copy(ctx, command) })
+                    }
+                }
+            }
+            androidx.compose.material3.OutlinedButton(onClick = { copy(ctx, commands.joinToString("\n")) }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.copy_all_commands))
+            }
+            Text(stringResource(R.string.adb_setup_usage_alt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = {
+                runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }) { Text(stringResource(R.string.open_usage_access)) }
+            result?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary) }
+            Button(onClick = {
+                graph.batteryUsage.invalidate()
+                result = when {
+                    BatteryStatsAccess.adbGranted(ctx) -> R.string.adb_check_ok
+                    BatteryStatsAccess.dumpGranted(ctx) -> R.string.adb_check_usage_missing
+                    else -> R.string.adb_check_missing
+                }
+                if (BatteryStatsAccess.adbGranted(ctx)) close {}
+            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.check_again)) }
+        }
+    }
+}
+
+private fun copy(ctx: android.content.Context, text: String) {
+    ctx.getSystemService(android.content.ClipboardManager::class.java)
+        ?.setPrimaryClip(android.content.ClipData.newPlainText("adb", text))
+}

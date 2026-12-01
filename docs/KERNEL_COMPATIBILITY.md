@@ -122,3 +122,22 @@ Module information is available where the running kernel exposes it.
 Insertion and removal require root and supported kernel commands. The
 kernel controls module format, compatibility and signature policy.
 Module operations can change the set of discoverable interfaces.
+
+## Battery monitoring and attribution
+
+The foreground service records up to seven days of local history.
+Android supplies available battery current, charge and temperature
+readings. The app can calibrate current against the charge counter
+when it has enough consistent readings. Android's battery history
+can extend the local view.
+
+Android history and estimated per-app drain require root or the
+`DUMP` and `PACKAGE_USAGE_STATS` ADB grants shown in Battery Usage.
+Usage Access alone can supply foreground activity events. Wakelock
+coverage depends on the underlying statistics. Android 13 and above
+require notification permission to show battery notifications in the
+notification drawer.
+
+The ADB battery-statistics fallback calls a process API introduced in
+Android 8.0 (API 26). On Android 7.0 and 7.1, basic measurements and
+the separately authorized root path remain available where supported.
