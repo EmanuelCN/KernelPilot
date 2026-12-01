@@ -11,6 +11,9 @@ object Format {
         else -> "${khz / 1000} MHz"
     }
 
+    fun gpuClock(khz: Long?, exact: Boolean = false): String =
+        if (khz == 0L) "0 MHz" else mhzFromKhz(khz, exact)
+
     /** Compact number for dense grids: MHz, or kHz with unit when below 1 MHz. */
     fun shortFreq(khz: Long?): String = when {
         khz == null || khz <= 0 -> "—"
