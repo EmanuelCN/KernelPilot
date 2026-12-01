@@ -1,7 +1,24 @@
 # KernelPilot
 
-KernelPilot is an Android application built with Kotlin and Jetpack
-Compose. It requires Android 7.0 (API 24) or later.
+KernelPilot is an Android kernel manager and system monitor for Android
+7.0 (API 24) and later. Its dashboard and live views show available
+CPU, GPU, memory, storage, thermal and power readings.
 
-See the [build guide](docs/BUILD.md) and
-[third-party notices](docs/THIRD_PARTY.md).
+- Tune supported clocks, governors, I/O, memory and scheduler settings.
+  Save eligible settings for guarded application after boot.
+
+Basic readings are available without root. A compatible `su` provider
+enables protected telemetry and kernel tuning.
+
+Kernel interfaces vary with the installed kernel and vendor. Adapters
+cover Qualcomm, MediaTek, Samsung Exynos, Google Tensor and compatible
+standard Linux interfaces.
+
+Install a signed release APK, or follow the [build and installation
+guide][build] to build a debug or release APK. See the [kernel interface
+reference][kernel] for compatibility details and the [third-party
+notices][license] for licenses and attribution.
+
+[build]: docs/BUILD.md
+[kernel]: docs/KERNEL_COMPATIBILITY.md
+[license]: docs/THIRD_PARTY.md

@@ -101,3 +101,17 @@ Profile names come from the firmware mappings. A compatible writable
 thermal selector can expose numeric requests when names are unavailable.
 The app omits missing or inaccessible selectors and reports driver
 write or readback failures.
+
+## Monitoring and saved controls
+
+The dashboard and live views use demand-driven samples. Public Android
+APIs provide basic battery and uptime readings. Access to CPU counters,
+process details, wakeup sources and the kernel log depends on the
+running system. The process view rechecks a selected process's start
+time before signaling it with root.
+
+Apply-on-boot resolves saved settings against the interfaces available
+on the current boot. The boot guard can disable automatic application
+after repeated incomplete attempts. Creating
+`/data/local/tmp/kernelpilot_noboot` suppresses applying saved settings
+at startup.

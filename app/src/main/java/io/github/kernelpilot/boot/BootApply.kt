@@ -1,0 +1,247 @@
+package io.github.kernelpilot.boot
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import io.github.kernelpilot.MainActivity
+import io.github.kernelpilot.R
+import io.github.kernelpilot.core.io.WriteOutcome
+import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.graph
+import io.github.kernelpilot.initGraph
+import io.github.kernelpilot.kernel.Eem
+import io.github.kernelpilot.kernel.Props
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import io.github.kernelpilot.kernel.migrateSaved
+import java.util.concurrent.atomic.AtomicReference
+
+object Channels {
+    const val BOOT = "boot"
+    const val MONITOR = "monitor"
+    const val ALERTS = "alerts"
+    const val FLASH = "flash"
+
+    fun ensure(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(BOOT, ctx.getString(R.string.channel_boot), NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(MONITOR, ctx.getString(R.string.channel_monitor), NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(ALERTS, ctx.getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(FLASH, ctx.getString(R.string.channel_flash), NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun openApp(ctx: Context): PendingIntent = PendingIntent.getActivity(ctx, 0,
+        Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        initGraph(context)
+        try {
+            ContextCompat.startForegroundService(context, Intent(context, BootApplyService::class.java))
+        } catch (e: RuntimeException) {
+            Log.w("BootApply", "Could not start boot apply", e)
+        }
+    }
+}
+
+/** Persisted boot-loop guard: whether apply-on-boot is on, whether an apply is unconfirmed, and failures in a row. */
+data class BootGuardState(val enabled: Boolean, val inProgress: Boolean, val strikes: Int)
+
+/**
+ * The guard's transitions, kept pure so every path is unit-tested. [BootGuardState.inProgress] is
+ * set only right before kernel writes and cleared once the system stayed up for the observation
+ * period, so finding it set at boot means the last apply was followed by a reboot or crash.
+ */
+object BootGuard {
+    const val MAX_STRIKES = 2
+
+    /** At boot: counts an unconfirmed previous apply as a strike, then clears the flag (that attempt is accounted for). */
+    fun onBoot(s: BootGuardState, protection: Boolean = true): Pair<BootGuardState, Boolean> {
+        if (!s.enabled) return s to false
+        if (!protection) return onStable(s) to true
+        if (!s.inProgress) return s to true
+        val strikes = s.strikes + 1
+        return if (strikes >= MAX_STRIKES) BootGuardState(false, false, strikes) to false else BootGuardState(true, false, strikes) to true
+    }
+
+    fun beforeWrites(s: BootGuardState, protection: Boolean = true) = s.copy(inProgress = protection)
+
+    /** The system stayed up after applying: the settings are safe. */
+    fun onStable(s: BootGuardState) = s.copy(inProgress = false, strikes = 0)
+
+    /** Cancelled before any write: nothing was applied, so nothing to observe; earlier strikes stay. */
+    fun onCancelled(s: BootGuardState) = s.copy(inProgress = false)
+}
+
+// Keep the usual settling window for EEM, including when the user's general delay is zero.
+internal fun bootApplyDelaySeconds(configured: Int, settlingEem: Boolean): Int =
+    configured.coerceIn(if (settlingEem) 30 else 0, 300)
+
+/**
+ * Applies opt-in boot settings after a delay, guarded by [BootGuard]. The user can cancel while
+ * waiting; once writing starts the job runs to the end of the observation period (cancelling
+ * half way would leave unobserved settings applied). Creating
+ * /data/local/tmp/kernelpilot_noboot (e.g. with `adb shell`) also skips it.
+ */
+class BootApplyService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
+    private enum class Phase { WAITING, APPLYING, CANCELLED }
+    private val phase = AtomicReference(Phase.WAITING)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        initGraph(this)
+        Channels.ensure(this)
+        if (intent?.action == ACTION_CANCEL) {
+            if (phase.compareAndSet(Phase.WAITING, Phase.CANCELLED)) {
+                job?.cancel()
+                graph.scope.launch { saveGuard(BootGuard.onCancelled(loadGuard())); withContext(Dispatchers.Main) { finish(getString(R.string.boot_cancelled)) } }
+            }
+            return START_NOT_STICKY
+        }
+        startFg(getString(R.string.boot_waiting), cancellable = true)
+        if (job == null) job = scope.launch { runApply() }
+        return START_NOT_STICKY
+    }
+
+    private suspend fun loadGuard() = graph.settings.let { s ->
+        BootGuardState(s.get(Settings.bootEnabled), s.get(Settings.bootInProgress), s.get(Settings.bootStrikes))
+    }
+
+    private suspend fun saveGuard(g: BootGuardState) = graph.settings.let { s ->
+        s.set(Settings.bootEnabled, g.enabled); s.set(Settings.bootInProgress, g.inProgress); s.set(Settings.bootStrikes, g.strikes)
+    }
+
+    private fun startFg(text: String, cancellable: Boolean) {
+        val b = NotificationCompat.Builder(this, Channels.BOOT)
+            .setSmallIcon(R.drawable.ic_stat_chip).setContentTitle(getString(R.string.boot_title)).setContentText(text).setOngoing(true)
+        if (cancellable) b.addAction(0, getString(R.string.cancel),
+            PendingIntent.getService(this, 1, Intent(this, BootApplyService::class.java).setAction(ACTION_CANCEL), PendingIntent.FLAG_IMMUTABLE))
+        ServiceCompat.startForeground(this, NOTIF_ID, b.build(), if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+    }
+
+    private suspend fun runApply() {
+        val s = graph.settings
+        val boot = graph.boot.value.values
+        val props = graph.props.value.props.filterValues { it.onBoot }
+        if (!s.get(Settings.bootEnabled) || (boot.isEmpty() && props.isEmpty())) { done(null); return }
+
+        val (guard, proceed) = BootGuard.onBoot(loadGuard(), s.get(Settings.bootProtection))
+        saveGuard(guard)
+        if (!proceed) {
+            if (!guard.enabled && guard.strikes >= BootGuard.MAX_STRIKES) {
+                s.set(Settings.bootDisabledReason, getString(R.string.boot_guard_reason, guard.strikes))
+                alert(getString(R.string.boot_guard_title), getString(R.string.boot_guard_reason, guard.strikes))
+            }
+            done(null); return
+        }
+
+        // Root managers can take a while after BOOT_COMPLETED.
+        var root = false
+        repeat(12) { if (!root) { root = graph.priv.request(); if (!root) delay(5000) } }
+        if (!root) { alert(getString(R.string.boot_title), getString(R.string.boot_no_root)); done(null); return }
+        if (graph.priv.run("[ -e /data/local/tmp/kernelpilot_noboot ]").ok) {
+            alert(getString(R.string.boot_title), getString(R.string.boot_skipped_file)); done(null); return
+        }
+
+        val eemIds = boot.keys.filterTo(HashSet(), Eem::isFirmwareOffsetId)
+        // BOOT_COMPLETED follows the property change, but init processes its actions asynchronously.
+        val eemReady = eemIds.isEmpty() || graph.priv.run("getprop sys.boot_completed").let {
+            it.ok && it.text.trim() == "1"
+        }
+        val delaySec = bootApplyDelaySeconds(s.get(Settings.bootDelaySec), eemReady && eemIds.isNotEmpty())
+        for (left in delaySec downTo 1) { if (left % 5 == 0) startFg(getString(R.string.boot_countdown, left), cancellable = true); delay(1000) }
+
+        // From here on the user can no longer cancel. Check the saved switch after the countdown.
+        if (!phase.compareAndSet(Phase.WAITING, Phase.APPLYING)) return
+        val writing = loadGuard()
+        if (!writing.enabled) { done(null); return }
+        val protection = s.get(Settings.bootProtection)
+        saveGuard(BootGuard.beforeWrites(writing, protection))
+        startFg(getString(R.string.boot_applying), cancellable = false)
+        val otherValues = boot.filterKeys { it !in eemIds }
+        val specs = if (otherValues.isEmpty()) emptyMap() else graph.discoverAll().associateBy { it.id }
+        val entries = otherValues.mapNotNull { (id, v) -> specs[id]?.let { it to it.migrateSaved(v) } }
+        var applied = 0
+        var failed = 0
+        var overridden = 0
+        var requested = 0
+        var matching = 0
+        fun count(out: WriteOutcome) {
+            when (out) {
+                is WriteOutcome.Applied -> applied++
+                is WriteOutcome.Overridden -> overridden++
+                is WriteOutcome.Requested -> {
+                    requested++
+                    if (out.requested == out.readback) matching++
+                }
+                else -> failed++
+            }
+        }
+        graph.tunables.applyAll(entries, includeManual = true) { _, out -> count(out) }
+        props.forEach { (name, p) -> if (Props.set(graph.io, name, p.value) is Props.Result.Ok) applied++ else failed++ }
+        val eemSpecs = if (eemReady) Eem.bootSpecs(graph.io, eemIds).filterNot { it.readOnly } else emptyList()
+        graph.tunables.applyAll(eemSpecs.map { it to boot.getValue(it.id) }) { _, out -> count(out) }
+
+        val skipped = if (eemReady) 0 else eemIds.size
+        val missing = boot.size - entries.size - eemSpecs.size - skipped
+        val summary = buildString {
+            append(getString(R.string.boot_summary, applied, overridden, failed, missing))
+            if (requested > 0) append("\n").append(getString(R.string.boot_eem_requests, requested, matching))
+            if (skipped > 0) append("\n").append(getString(R.string.boot_eem_skipped))
+        }
+        alert(getString(R.string.boot_done), summary)
+        if (!protection) { done(null); return }
+        startFg(getString(R.string.boot_stabilising), cancellable = false)
+        delay(STABLE_MS)
+        saveGuard(BootGuard.onStable(loadGuard()))
+        done(null)
+    }
+
+    private fun alert(title: String, text: String) {
+        val n = NotificationCompat.Builder(this, Channels.ALERTS).setSmallIcon(R.drawable.ic_stat_chip)
+            .setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(Channels.openApp(this)).setAutoCancel(true).build()
+        runCatching { getSystemService(NotificationManager::class.java).notify(ALERT_ID, n) }
+    }
+
+    private suspend fun done(message: String?) = withContext(Dispatchers.Main) { finish(message) }
+
+    private fun finish(message: String?) {
+        message?.let { alert(getString(R.string.boot_title), it) }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+
+    companion object {
+        const val ACTION_CANCEL = "cancel"
+        const val NOTIF_ID = 10
+        const val ALERT_ID = 11
+        const val STABLE_MS = 90_000L
+    }
+}
+

@@ -1,0 +1,51 @@
+package io.github.kernelpilot.ui.nav
+
+import androidx.navigation3.runtime.NavKey
+import kotlinx.serialization.Serializable
+
+@Serializable sealed interface Route : NavKey
+
+/** Keeps toolbar origin with the saved back-stack entry, including after process recreation. */
+@Serializable internal data class ToolbarRoute(val route: Route) : NavKey
+
+// Top-level destinations (navigation rail)
+@Serializable data object Dashboard : Route
+@Serializable data object CpuGpu : Route
+@Serializable data object KernelSettings : Route
+@Serializable data object PropsRoute : Route
+@Serializable data object SettingsRoute : Route
+@Serializable data object About : Route
+
+// Secondary destinations
+@Serializable data object LiveMonitor : Route
+@Serializable data object TweakSearch : Route
+@Serializable data class TweakTarget(val section: String, val id: String? = null, val group: String? = null) : Route
+@Serializable data class GovernorParams(val clusterKey: String) : Route
+@Serializable data object GovernorProfilesRoute : Route
+@Serializable data object CoreControl : Route
+@Serializable data object CgroupsRoute : Route
+@Serializable data object GpuControl : Route
+@Serializable data class KernelSection(val tab: Int) : Route
+@Serializable data object EemTunables : Route
+@Serializable data object PpmTunables : Route
+@Serializable data class SchedulerTunables(val group: String) : Route
+@Serializable data object BusControl : Route
+@Serializable data class IoTunables(val device: String) : Route
+@Serializable data class PathBrowser(val start: String) : Route
+
+object KernelPage {
+    const val IO = 0
+    const val MEMORY = 1
+    const val SCHEDULER = 2
+    const val MISC = 3
+    const val CUSTOM = 4
+    const val CPU = 5
+    const val GPU = 6
+    const val DDR = 7
+}
+
+/** Ids used by the "start-up page" setting. */
+val startPages = linkedMapOf<String, Route>(
+    "dashboard" to Dashboard, "live_monitor" to LiveMonitor, "cpu_gpu" to KernelSection(KernelPage.CPU), "kernel" to KernelSettings,
+    "props" to PropsRoute,
+)

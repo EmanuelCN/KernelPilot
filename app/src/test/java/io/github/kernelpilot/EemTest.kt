@@ -1,5 +1,6 @@
 package io.github.kernelpilot
 
+import io.github.kernelpilot.boot.bootApplyDelaySeconds
 import io.github.kernelpilot.core.io.WriteOutcome
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.kernel.Availability
@@ -167,6 +168,9 @@ class EemTest {
         val id = "eem:$big:offset"
         val shell = kernel.shell()
         val io = kernel.io(shell, direct = false)
+        assertEquals(0, bootApplyDelaySeconds(0, settlingEem = false))
+        assertEquals(30, bootApplyDelaySeconds(0, settlingEem = true))
+        assertEquals(60, bootApplyDelaySeconds(60, settlingEem = true))
 
         assertTrue(Eem.bootSpecs(io, emptySet()).isEmpty())
         assertTrue(shell.log.isEmpty())
