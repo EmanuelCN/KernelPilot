@@ -1,6 +1,7 @@
 package io.github.kernelpilot.ui.nav
 
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
@@ -204,6 +205,7 @@ internal val AnchoredDraggableState<NavigationExpansion>.expansion: Float
 @Composable
 internal fun FloatingNavigation(
     panel: AnchoredDraggableState<NavigationExpansion>,
+    panelSpec: FiniteAnimationSpec<Float>,
     currentRoute: Route,
     modifier: Modifier = Modifier,
     maxMenuHeight: Dp,
@@ -219,9 +221,8 @@ internal fun FloatingNavigation(
 ) {
     val current = destinations.firstOrNull { it.route == currentRoute } ?: destinations.first()
     val scope = rememberCoroutineScope()
-    val scheme = MaterialTheme.motionScheme
-    val panelSpec = scheme.defaultSpatialSpec<Float>()
     val colors = MaterialTheme.colorScheme
+    val reduced = LocalReducedMotion.current
     val visible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
     val recordCenter = if (visible || selectingDestination) Modifier.drawWithContent {
         centerButtonLayer.record { this@drawWithContent.drawContent() }
@@ -341,7 +342,9 @@ internal fun FloatingNavigation(
                                 }
                             }
                         },
-                        modifier = Modifier.clipToBounds(),
+                        modifier = Modifier.clipToBounds().then(
+                            if (reduced) Modifier.graphicsLayer { alpha = panel.expansion } else Modifier,
+                        ),
                     ) { measurables, constraints ->
                         val menu = measurables.single().measure(constraints.copy(minHeight = 0))
                         val distance = menu.height.toFloat()
@@ -372,7 +375,9 @@ internal fun FloatingNavigation(
                             Text(stringResource(current.label), Modifier.weight(1f, fill = false).padding(horizontal = Space.s),
                                 style = MaterialTheme.typography.labelLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Rounded.KeyboardArrowUp, if (expanded) closeLabel else menuLabel,
-                                Modifier.size(20.dp).graphicsLayer { rotationZ = panel.expansion * 180f })
+                                Modifier.size(20.dp).graphicsLayer {
+                                    rotationZ = if (reduced) { if (expanded) 180f else 0f } else panel.expansion * 180f
+                                })
                         }
                         DockButton(onSearch, Modifier.width(actionWidth).height(48.dp), PaddingValues(0.dp), enabled = canSearch) {
                             Icon(Icons.Rounded.Search, stringResource(R.string.tweak_search), Modifier.size(21.dp))

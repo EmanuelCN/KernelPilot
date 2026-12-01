@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import io.github.kernelpilot.R
+import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motionFrameRate
 
@@ -59,6 +60,7 @@ internal fun ClusterSelector(
     onSettings: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reduced = LocalReducedMotion.current
     val shape = MaterialTheme.shapes.extraLarge
     val bounds = remember(clusters) { mutableStateMapOf<Int, Rect>() }
     val interaction = remember { MutableInteractionSource() }
@@ -71,7 +73,7 @@ internal fun ClusterSelector(
         }
     }
     val settingsRotation by animateFloatAsState(
-        if (settingsOpen) 30f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "CPU Stats settings",
+        if (settingsOpen && !reduced) 30f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "CPU Stats settings",
     )
     val minimumWidth = 64.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     val slots = clusters.size + 1
@@ -89,7 +91,7 @@ internal fun ClusterSelector(
                 interactionSource = interaction,
             )
             .motionFrameRate(selection.inMotion)) {
-            Canvas(Modifier.matchParentSize().graphicsLayer()) {
+            if (!reduced) Canvas(Modifier.matchParentSize().graphicsLayer()) {
                 if (clusters.isEmpty()) return@Canvas
                 val position = selection.position.coerceIn(0f, clusters.lastIndex.toFloat())
                 val index = position.toInt()
@@ -100,9 +102,11 @@ internal fun ClusterSelector(
             FlowRow(Modifier.fillMaxWidth().selectableGroup(), maxItemsInEachRow = columns) {
                 clusters.forEachIndexed { index, name ->
                     val selected = (selection.requestedPage ?: pager.currentPage) == index
+                    val highlight = if (reduced) Modifier.fadeTabSelection(selected, Space.xs)
+                        else Modifier.onGloballyPositioned { bounds[index] = Rect(it.positionInParent(), it.size.toSize()) }
                     Box(
                         Modifier.weight(1f).fillMaxRowHeight().heightIn(min = 52.dp)
-                            .onGloballyPositioned { bounds[index] = Rect(it.positionInParent(), it.size.toSize()) }
+                            .then(highlight)
                             .selectable(selected, interactionSource = null, indication = null, role = Role.Tab,
                                 onClick = { selection.select(index) })
                             .padding(horizontal = Space.xs, vertical = Space.xs),

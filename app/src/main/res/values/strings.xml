@@ -604,7 +604,7 @@
     <string name="kernel_clang_lld">Clang / LLD</string>
     <string name="wireguard">WireGuard</string>
     <string name="reduce_app_motion">Reduce app motion</string>
-    <string name="reduce_app_motion_summary">Use short fades and simplify animations in navigation, tabs, and live charts.</string>
+    <string name="reduce_app_motion_summary">Use brief fades for screen changes and controls, and keep live charts steady.</string>
     <string name="chart_ram_used">RAM</string>
     <string name="chart_swap_used">ZRAM</string>
     <string name="chart_bus_freq">%1$s frequency</string>

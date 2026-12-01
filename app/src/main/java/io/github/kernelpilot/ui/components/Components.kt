@@ -175,19 +175,18 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, topPadding: Dp =
 @Composable
 internal fun Modifier.revealInitialValue(waiting: Boolean): Modifier {
     val initiallyWaiting = remember { waiting }
-    val reducedMotion = LocalReducedMotion.current
     if (!initiallyWaiting) return this
     var revealed by remember { mutableStateOf(false) }
     if (revealed) return this
     val opacity = remember { Animatable(0f) }
     val scheme = MaterialTheme.motionScheme
-    LaunchedEffect(waiting, reducedMotion, scheme) {
+    LaunchedEffect(waiting, scheme) {
         if (!waiting) {
-            if (!reducedMotion) opacity.animateTo(1f, scheme.fastEffectsSpec())
+            opacity.animateTo(1f, scheme.fastEffectsSpec())
             revealed = true
         }
     }
-    return if (reducedMotion) this else graphicsLayer { alpha = opacity.value.coerceIn(0f, 1f) }
+    return graphicsLayer { alpha = opacity.value.coerceIn(0f, 1f) }
 }
 
 @Composable

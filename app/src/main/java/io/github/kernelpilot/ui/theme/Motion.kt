@@ -4,6 +4,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.SnapSpec
@@ -33,6 +34,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 
 internal val LocalReducedMotion = staticCompositionLocalOf { false }
+internal val LocalSystemRemovesAnimations = staticCompositionLocalOf { false }
+private val reducedPanelSpec = tween<Float>(durationMillis = 160)
 
 @Composable
 internal fun Modifier.motionFrameRate(active: Boolean): Modifier =
@@ -82,11 +85,17 @@ internal class ReducedAppMotionScheme : MotionScheme {
 class Motion(private val s: MotionScheme, private val rtl: Boolean, private val reduced: Boolean) {
     private val sign get() = if (rtl) -1 else 1
 
+    internal fun navigationPanelSpec(animationsDisabled: Boolean): FiniteAnimationSpec<Float> = when {
+        animationsDisabled -> snap()
+        reduced -> reducedPanelSpec
+        else -> s.defaultSpatialSpec()
+    }
+
     fun forward(): ContentTransform = if (reduced) containerFade() else
         (slideInHorizontally(s.defaultSpatialSpec<IntOffset>()) { sign * it / 8 } + fadeIn(s.defaultEffectsSpec())) togetherWith
             (slideOutHorizontally(s.defaultSpatialSpec<IntOffset>()) { -sign * it / 16 } + fadeOut(s.fastEffectsSpec()))
 
-    fun back(keepIncomingStationary: Boolean = false): ContentTransform = if (reduced) containerFade() else
+    fun back(keepIncomingStationary: Boolean = false): ContentTransform = if (reduced) containerFade(returning = true) else
         ContentTransform(
             backEnter(keepIncomingStationary, -sign),
             slideOutHorizontally(s.defaultSpatialSpec<IntOffset>()) { sign * it / 8 } + fadeOut(s.fastEffectsSpec()),
@@ -94,7 +103,7 @@ class Motion(private val s: MotionScheme, private val rtl: Boolean, private val 
         )
 
     /** [edge] is the NavigationEvent swipe edge (0 left, 1 right). */
-    fun predictiveBack(edge: Int, keepIncomingStationary: Boolean = false): ContentTransform = if (reduced) containerFade() else
+    fun predictiveBack(edge: Int, keepIncomingStationary: Boolean = false): ContentTransform = if (reduced) containerFade(returning = true) else
         ContentTransform(
             backEnter(keepIncomingStationary, if (edge == 1) 1 else -1),
             scaleOut(s.defaultSpatialSpec(), targetScale = 0.96f) + fadeOut(s.defaultEffectsSpec()),
@@ -113,7 +122,12 @@ class Motion(private val s: MotionScheme, private val rtl: Boolean, private val 
     )
 
     /** For a screen whose container grows from the element that opened it: only the rest fades. */
-    fun containerFade(): ContentTransform = fadeIn(s.defaultEffectsSpec()) togetherWith fadeOut(s.fastEffectsSpec())
+    fun containerFade(returning: Boolean = false): ContentTransform {
+        val enter = fadeIn(s.defaultEffectsSpec())
+        val exit = fadeOut(s.fastEffectsSpec())
+        return if (reduced) ContentTransform(enter, exit, targetContentZIndex = if (returning) -1f else 0f, sizeTransform = null)
+        else enter togetherWith exit
+    }
 
     fun enterExpand(from: Alignment.Vertical): EnterTransition = if (reduced) fadeIn(s.fastEffectsSpec()) else
         fadeIn(s.defaultEffectsSpec()) + androidx.compose.animation.expandVertically(s.defaultSpatialSpec(), expandFrom = from)
