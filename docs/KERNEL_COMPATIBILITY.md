@@ -80,3 +80,10 @@ Samsung's MediaTek GED variant exposes kHz requests with indexed
 readback. The app verifies the request against the working OPP table.
 Effective limits can differ where the GPU driver or vendor power
 policy applies additional votes.
+
+## MediaTek PPM
+
+PPM exposes its manager and individual policy state through vendor
+procfs. Only recognized writable policy contracts are exposed. A
+policy write resolves the current policy ID and verifies readback
+after the request.
