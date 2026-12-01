@@ -1,0 +1,431 @@
+package io.github.kernelpilot.ui.nav
+
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import io.github.kernelpilot.R
+import io.github.kernelpilot.ui.theme.LocalReducedMotion
+import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.motionFrameRate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private data class Destination(val route: Route, val label: Int, val icon: ImageVector)
+
+private val destinationGroups = listOf(
+    R.string.nav_group_overview to listOf(
+        Destination(Dashboard, R.string.nav_dashboard, Icons.Rounded.Dashboard),
+        Destination(LiveMonitor, R.string.live_monitor, Icons.Rounded.Monitor),
+        Destination(KernelSettings, R.string.nav_kernel, Icons.Rounded.Memory),
+    ),
+    R.string.nav_group_utilities to listOf(
+        Destination(PropsRoute, R.string.nav_props, Icons.Rounded.EditNote),
+        Destination(SettingsRoute, R.string.nav_settings, Icons.Rounded.Settings),
+        Destination(About, R.string.nav_about, Icons.Rounded.Info),
+    ),
+)
+
+private val destinations = destinationGroups.flatMap { it.second }
+internal val menuRoutes = destinations.mapTo(mutableSetOf()) { it.route }
+internal val floatingNavigationColor: Color
+    @Composable get() = with(MaterialTheme.colorScheme) {
+        lerp(surfaceContainerHigh, secondaryContainer, 0.6f)
+    }
+internal val toolbarHeight = 52.dp
+internal val toolbarBottomMargin = Space.s
+internal val toolbarClearance = toolbarHeight + toolbarBottomMargin + Space.xs
+internal val NavigationElevation = 5.dp
+internal const val NavigationScrimAlpha = 0.42f
+
+/** The floating surface's corner radius: the pill's when collapsed, slightly tighter as the menu. */
+internal fun navigationCornerRadius(expansion: Float): Dp = toolbarHeight / 2 - 8.dp * expansion
+
+internal enum class NavigationExpansion { Collapsed, Expanded }
+
+internal val AnchoredDraggableState<NavigationExpansion>.expansion: Float
+    get() {
+        val distance = -anchors.positionOf(NavigationExpansion.Expanded)
+        return if (distance > 0f && offset.isFinite()) (-offset / distance).coerceIn(0f, 1f) else 0f
+    }
+
+@Composable
+internal fun FloatingNavigation(
+    panel: AnchoredDraggableState<NavigationExpansion>,
+    currentRoute: Route,
+    modifier: Modifier = Modifier,
+    maxMenuHeight: Dp,
+    canGoBack: Boolean,
+    canSearch: Boolean,
+    onBack: () -> Unit,
+    onSearch: () -> Unit,
+    onDestination: (Route) -> Unit,
+    onToolbarPosition: (Rect) -> Unit,
+    onCenterButtonPosition: (Rect) -> Unit,
+    centerButtonLayer: GraphicsLayer,
+    selectingDestination: Boolean,
+) {
+    val current = destinations.firstOrNull { it.route == currentRoute } ?: destinations.first()
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.motionScheme
+    val panelSpec = scheme.defaultSpatialSpec<Float>()
+    val colors = MaterialTheme.colorScheme
+    val visible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
+    val recordCenter = if (visible || selectingDestination) Modifier.drawWithContent {
+        centerButtonLayer.record { this@drawWithContent.drawContent() }
+        drawLayer(centerButtonLayer)
+    } else Modifier
+    val closesMenuOnBack = visible && !selectingDestination
+    val moving by remember(panel) { derivedStateOf { panel.expansion > 0f && panel.expansion < 1f } }
+    val expanded = panel.targetValue == NavigationExpansion.Expanded
+    // Expose destinations to accessibility once their complete touch targets are revealed.
+    val menuReady by remember(panel) { derivedStateOf { panel.expansion >= 0.995f } }
+    val menuLabel = stringResource(R.string.open_navigation)
+    val closeLabel = stringResource(R.string.close_navigation)
+    val close: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, panelSpec) } }
+    val toggle: () -> Unit = {
+        val next = if (panel.targetValue == NavigationExpansion.Expanded) NavigationExpansion.Collapsed else NavigationExpansion.Expanded
+        scope.launch { panel.animateTo(next, panelSpec) }
+    }
+    val scroll = rememberScrollState()
+    LaunchedEffect(panel.settledValue) {
+        if (panel.settledValue == NavigationExpansion.Collapsed) scroll.scrollTo(0)
+    }
+    val minimumFling = with(LocalDensity.current) { 125.dp.toPx() }
+    val menuScroll = remember(panel, panelSpec, minimumFling) {
+        object : NestedScrollConnection {
+            private var dragging = false
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!dragging || source != NestedScrollSource.UserInput) return Offset.Zero
+                return Offset(0f, panel.dispatchRawDelta(available.y))
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+                val moved = panel.dispatchRawDelta(available.y)
+                dragging = dragging || moved > 0f
+                return Offset(0f, moved)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!dragging) return Velocity.Zero
+                dragging = false
+                val dismiss = available.y > minimumFling || (available.y >= -minimumFling && panel.expansion < 0.65f)
+                panel.animateTo(if (dismiss) NavigationExpansion.Collapsed else NavigationExpansion.Expanded, panelSpec)
+                return Velocity(0f, available.y)
+            }
+        }
+    }
+    val drag = Modifier.anchoredDraggable(
+        panel, Orientation.Vertical,
+        flingBehavior = AnchoredDraggableDefaults.flingBehavior(panel, animationSpec = panelSpec),
+    )
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(visible) { if (visible) focus.requestFocus() }
+    val shape = remember(panel) {
+        object : Shape {
+            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                return RoundedCornerShape(navigationCornerRadius(panel.expansion)).createOutline(size, layoutDirection, density)
+            }
+        }
+    }
+
+    Box(modifier, contentAlignment = Alignment.BottomCenter) {
+        if (visible) {
+            Box(Modifier.matchParentSize().drawBehind { drawRect(colors.scrim, alpha = panel.expansion * NavigationScrimAlpha) }
+                .clickable(indication = null, interactionSource = null, onClickLabel = closeLabel, onClick = close)
+                .semantics { hideFromAccessibility() })
+        }
+        Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(start = Space.gutter, end = Space.gutter, bottom = toolbarBottomMargin)) {
+            Surface(
+                modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
+                    .motionFrameRate(moving)
+                    .then(if (visible) Modifier.focusProperties { onExit = { cancelFocusChange() } } else Modifier)
+                    .focusGroup()
+                    .semantics {
+                        if (visible) paneTitle = menuLabel
+                        isTraversalGroup = true
+                    },
+                shape = shape,
+                color = floatingNavigationColor,
+                contentColor = colors.onSurface,
+                shadowElevation = NavigationElevation,
+            ) {
+                Column {
+                    // Measure one menu at its full size and clip its viewport. Its first rows
+                    // are revealed first while the toolbar keeps the same on-screen bounds.
+                    Layout(
+                        content = {
+                            Column(
+                                Modifier.fillMaxWidth().heightIn(max = maxMenuHeight)
+                                    .then(if (menuReady) Modifier else Modifier.semantics { hideFromAccessibility() })
+                            ) {
+                                Box(Modifier.fillMaxWidth().height(22.dp).then(drag), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(width = 28.dp, height = 3.dp)
+                                        .background(colors.outline, RoundedCornerShape(50)))
+                                }
+                                Column(
+                                    Modifier.fillMaxWidth().nestedScroll(menuScroll).verticalScroll(scroll)
+                                        .selectableGroup().padding(start = Space.s, end = Space.s, bottom = Space.xs),
+                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                                ) {
+                                    destinationGroups.forEachIndexed { index, (label, group) ->
+                                        Text(stringResource(label), Modifier.padding(start = Space.s, top = if (index == 0) Space.xxs else Space.s).semantics { heading() },
+                                            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                        group.chunked(2).forEach { row ->
+                                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                                row.forEach { DestinationItem(it, currentRoute, menuReady, onDestination, Modifier.weight(1f).fillMaxHeight()) }
+                                                // An odd group keeps the same cell width instead of stretching its last item.
+                                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.clipToBounds(),
+                    ) { measurables, constraints ->
+                        val menu = measurables.single().measure(constraints.copy(minHeight = 0))
+                        val distance = menu.height.toFloat()
+                        if (distance > 0f && panel.anchors.positionOf(NavigationExpansion.Expanded) != -distance) {
+                            panel.updateAnchors(DraggableAnchors {
+                                NavigationExpansion.Collapsed at 0f
+                                NavigationExpansion.Expanded at -distance
+                            })
+                        }
+                        val revealed = (distance * panel.expansion).roundToInt()
+                        layout(menu.width, revealed) { menu.placeRelative(0, 0) }
+                    }
+                    val actionWidth = 56.dp
+                    Row(
+                        Modifier.fillMaxWidth().height(toolbarHeight).then(drag)
+                            .onGloballyPositioned { onToolbarPosition(it.boundsInRoot()) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DockButton(if (closesMenuOnBack) close else onBack, Modifier.width(actionWidth).height(48.dp),
+                            PaddingValues(0.dp), enabled = visible || canGoBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(if (closesMenuOnBack) R.string.close_navigation else R.string.back), Modifier.size(21.dp))
+                        }
+                        DockButton(toggle, Modifier.weight(1f).height(48.dp).focusRequester(focus)
+                            .onGloballyPositioned { onCenterButtonPosition(it.boundsInRoot()) }
+                            .then(recordCenter),
+                            PaddingValues(horizontal = Space.xs)) {
+                            Icon(current.icon, null, Modifier.size(19.dp))
+                            Text(stringResource(current.label), Modifier.weight(1f, fill = false).padding(horizontal = Space.s),
+                                style = MaterialTheme.typography.labelLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Rounded.KeyboardArrowUp, if (expanded) closeLabel else menuLabel,
+                                Modifier.size(20.dp).graphicsLayer { rotationZ = panel.expansion * 180f })
+                        }
+                        DockButton(onSearch, Modifier.width(actionWidth).height(48.dp), PaddingValues(0.dp), enabled = canSearch) {
+                            Icon(Icons.Rounded.Search, stringResource(R.string.tweak_search), Modifier.size(21.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var predicting by remember { mutableStateOf(false) }
+    PredictiveBackHandler(enabled = closesMenuOnBack || predicting) { events ->
+        predicting = true
+        try {
+            val origin = panel.offset
+            panel.anchoredDrag(dragPriority = MutatePriority.PreventUserInput) {
+                events.collect { event -> dragTo(origin * (1f - event.progress)) }
+            }
+            panel.animateTo(NavigationExpansion.Collapsed, panelSpec)
+        } catch (cancelled: CancellationException) {
+            scope.launch { panel.animateTo(NavigationExpansion.Expanded, panelSpec) }
+            throw cancelled
+        } finally {
+            predicting = false
+        }
+    }
+}
+
+@Composable
+private fun DestinationItem(
+    destination: Destination, currentRoute: Route, enabled: Boolean, onDestination: (Route) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val selected = currentRoute == destination.route
+    val color = if (selected) colors.onSecondaryContainer else colors.onSurface
+    Row(
+        modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.large)
+            .background(if (selected) colors.secondaryContainer else Color.Transparent)
+            .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onDestination(destination.route) })
+            .padding(horizontal = Space.s, vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        Icon(destination.icon, null, Modifier.size(20.dp), tint = color)
+        Text(stringResource(destination.label), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = color)
+    }
+}
+
+@Composable
+private fun DockButton(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val reduced = LocalReducedMotion.current
+    val scheme = MaterialTheme.motionScheme
+    val press = animateFloatAsState(
+        if (pressed) 1f else 0f,
+        animationSpec = if (pressed) scheme.fastEffectsSpec() else scheme.defaultEffectsSpec(),
+        label = "Dock press",
+    )
+    val colors = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+        FilledTonalButton(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            shapes = ButtonDefaults.shapes(shape = RectangleShape, pressedShape = RectangleShape),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = Color.Transparent,
+                contentColor = colors.onSurface,
+                disabledContainerColor = Color.Transparent,
+            ),
+            interactionSource = interaction,
+            contentPadding = contentPadding,
+        ) {
+            Row(
+                Modifier.graphicsLayer {
+                    val scale = if (reduced) 1f else 1f - 0.08f * press.value
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = 1f - 0.28f * press.value
+                }.drawBehind {
+                    if (focused) {
+                        val half = 7.dp.toPx()
+                        drawLine(colors.primary, Offset(center.x - half, size.height + 2.dp.toPx()),
+                            Offset(center.x + half, size.height + 2.dp.toPx()), strokeWidth = 1.dp.toPx())
+                    }
+                },
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
+        }
+    }
+}
