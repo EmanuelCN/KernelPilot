@@ -6,6 +6,7 @@ import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.core.shell.SHELL_PRINT_LINE
 import io.github.kernelpilot.core.shell.q
+import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.NodePolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -535,8 +536,17 @@ class KernelIo(
         private val TEXT_READ_PATHS = listOf(
             "/proc/stat", "/proc/meminfo", "/proc/swaps", "/proc/diskstats", "/proc/version",
             "/proc/sys/vm/*",
+            "/sys/devices/system/cpu/cpu[0-9]*/online",
+            "/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq",
+            "/sys/devices/system/cpu/cpufreq/policy[0-9]*/scaling_*",
+            "/sys/devices/system/cpu/cpufreq/policy[0-9]*/cpuinfo_*",
+            "/sys/devices/system/cpu/cpufreq/policy[0-9]*/related_cpus",
+            "/sys/devices/system/cpu/cpufreq/policy[0-9]*/affected_cpus",
+            "/sys/devices/system/cpu/cpufreq/policy[0-9]*/stats/time_in_state",
             "/sys/block/zram0/disksize", "/sys/block/zram0/comp_algorithm", "/sys/block/zram0/mm_stat",
-        )
+            "/sys/class/thermal/thermal_zone[0-9]*/type", "/sys/class/thermal/thermal_zone[0-9]*/temp",
+            "/sys/class/power_supply/battery/charge_full", "/sys/class/power_supply/battery/charge_full_design",
+        ) + Block.queueTextPaths + NodePolicy.ioSchedTextPaths
         // mksh returns 1 at a short EOF in bounded mode and 2 on read errors. For a zero-byte
         // result, the external reader distinguishes an empty file from a failed redirection.
         private val SHELL_TEXT = """

@@ -36,12 +36,45 @@ object NodePolicy {
                 name != "stats" && !name.startsWith("stats_") && !name.endsWith("_stats")
         }
 
+    private val governorAttrs = setOf(
+        "rate_limit_us", "up_rate_limit_us", "down_rate_limit_us", "hispeed_load", "hispeed_freq",
+        "pl", "rtg_boost_freq", "target_load_thresh", "target_load_shift", "boost", "adaptive_low_freq",
+        "adaptive_high_freq", "above_hispeed_delay", "boostpulse_duration", "go_hispeed_load",
+        "min_sample_time", "target_loads", "timer_rate", "timer_slack", "io_is_busy",
+        "sampling_rate", "sampling_rate_min", "up_threshold", "down_threshold", "sampling_down_factor",
+        "ignore_nice_load", "powersave_bias", "freq_step",
+    )
+    private val coreCtlAttrs = setOf(
+        "min_cpus", "max_cpus", "busy_up_thres", "busy_down_thres", "offline_delay_ms", "task_thres",
+        "enable", "not_preferred", "nr_prev_assist_thresh", "boost",
+    )
+    private val ioSchedAttrs = setOf(
+        "fifo_batch", "front_merges", "read_expire", "write_expire", "writes_starved", "async_depth",
+        "back_seek_max", "back_seek_penalty", "fifo_expire_async", "fifo_expire_sync", "slice_idle",
+        "slice_idle_us", "low_latency", "max_budget", "timeout_sync", "strict_guarantees",
+        "target_latency", "read_lat_nsec", "write_lat_nsec",
+        "max_write_starvation", "tgroup_shallow_depth", "async_write_shallow_depth",
+        "read_latency", "write_latency", "flush_latency", "discard_latency", "inflight",
+        "wb_on_rqs", "wb_off_rqs", "wb_on_dirty_bytes", "wb_off_dirty_bytes",
+        "wb_on_sync_write_bytes", "wb_off_sync_write_bytes", "wb_on_dirty_busy_written_bytes",
+        "wb_on_dirty_busy_msecs", "wb_off_delay_msecs", "wb_triggered",
+    )
+    private val governorDir = Regex("/(?:schedutil|walt|interactive|ondemand|conservative)/[^/]+$")
+    private val coreCtlDir = Regex("^/sys/devices/system/cpu/cpu[0-9]+/core_ctl/[^/]+$")
+    internal val ioSchedTextPaths = ioSchedAttrs.map { "/sys/block/*/queue/iosched/$it" }
+    private val ioSchedDir = Regex("^/sys/block/[^/]+/queue/iosched/[^/]+$")
+    private val cpuOnline = Regex("^/sys/devices/system/cpu/cpu[0-9]+/online$")
+
     fun access(path: String, verifiedModulePaths: Set<String> = emptySet()): Access {
         val name = path.substringAfterLast('/')
         if (path in neverPaths || neverName(name) || name == "boostpulse" || name == "global_state" ||
             name == "uevent" || path.split('/').any { it == ".." || it == "." }) return Access.NEVER
         return when {
-            path in verifiedModulePaths -> Access.READ
+            path in verifiedModulePaths || cpuOnline.matches(path) -> Access.READ
+            path.substringBeforeLast('/') == "/proc/sys/vm" -> Access.READ
+            path.startsWith("/sys/devices/system/cpu/") && governorDir.containsMatchIn(path) && name in governorAttrs -> Access.READ
+            coreCtlDir.matches(path) && name in coreCtlAttrs -> Access.READ
+            ioSchedDir.matches(path) && name in ioSchedAttrs -> Access.READ
             else -> Access.MANUAL
         }
     }

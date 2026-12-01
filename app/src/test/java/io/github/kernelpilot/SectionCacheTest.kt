@@ -40,16 +40,17 @@ class SectionCacheTest {
                   "root:misc": {"identity":"kernel","specs":[${Json.encodeToString(eem)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
                   "root:gpu": {"identity":"kernel","specs":[${Json.encodeToString(ppm)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
                   "root:provider:gpu": {"identity":"kernel","provider":"old-gpu","restorable":false,"capturedAt":$capturedAt},
-                  "root:mem": {"identity":"kernel","specs":[${Json.encodeToString(memory)}],"restorable":true,"capturedAt":$capturedAt,"revision":2}
+                  "root:mem": {"identity":"kernel","specs":[${Json.encodeToString(memory)}],"restorable":true,"capturedAt":$capturedAt,"revision":2},
+                  "root:ppm": {"identity":"kernel","specs":[${Json.encodeToString(ppm)}],"restorable":true,"capturedAt":$capturedAt}
                 }
             """.trimIndent())
             val cache = SectionCache(file, scope) { "kernel" }
-            for (key in listOf("sched", "misc", "gpu")) {
+            for (key in listOf("sched", "misc", "gpu", "mem")) {
                 assertNull(cache.restore(key, true, "kernel", true))
                 assertEquals(emptyList<Tunable>(), cache.preview(key, rooted = true))
             }
-            assertEquals(listOf(memory), cache.restore("mem", true, "kernel", false))
-            assertEquals(setOf("mem"), cache.searchable(rooted = true).keys)
+            assertEquals(listOf(ppm), cache.restore("ppm", true, "kernel", false))
+            assertEquals(setOf("ppm"), cache.searchable(rooted = true).keys)
             assertEquals("rediscovered-gpu", cache.provider("gpu", true, String.serializer()) { "rediscovered-gpu" })
         } finally {
             scope.cancel()
