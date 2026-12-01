@@ -102,21 +102,6 @@ fun GovernorParamsScreen(clusterKey: String) {
 }
 
 @Composable
-fun CoreControlScreen() {
-    val vm = viewModel(key = "corectl") {
-        // core_ctl dirs follow CPU hotplug, so online state changes mean rediscovery.
-        TunablesViewModel("corectl", deps = { graph.topology().possible.map(Cpu::onlinePath) }) {
-            val t = graph.topology(); Cpu.hotplugSpecs(graph.io, t) + Cpu.coreCtlSpecs(graph.io, t)
-        }
-    }
-    SubmenuScaffold { pad ->
-        TunableList(vm, pad, title = stringResource(R.string.core_control), emptyText = stringResource(R.string.no_hotplug), header = {
-            item { Notice(Icons.Rounded.Info, stringResource(R.string.hotplug_note)) }
-        })
-    }
-}
-
-@Composable
 fun CgroupsScreen() {
     val vm = viewModel(key = "cgroups") { TunablesViewModel("cgroups") { Cgroups.specs(graph.io, Cgroups.Category.CPUSETS) } }
     SubmenuScaffold { pad ->

@@ -58,6 +58,25 @@ class KernelBackendTest {
         assertEquals(3187200L, t.clusters.last().maxKhz)
     }
 
+    @Test fun onlineMaskTracksCpusWithoutHotplugNodesAndExternalChanges() = runTest {
+        val cpus = listOf(0, 2, 5, 6)
+        k.file("${Cpu.BASE}/online", "0,5-6")
+        val io = k.io()
+        assertEquals(mapOf(0 to true, 2 to false, 5 to true, 6 to true), Cpu.onlineStates(io, cpus))
+        k.file("${Cpu.BASE}/online", "0,2,6")
+        assertEquals(mapOf(0 to true, 2 to true, 5 to false, 6 to true), Cpu.onlineStates(io, cpus))
+    }
+
+    @Test fun onlineStateFallsBackToPerCpuNodesAndProcStat() = runTest {
+        k.file(Cpu.onlinePath(4), "0").file(Cpu.onlinePath(7), "1")
+        val io = k.io()
+        val cpus = listOf(0, 4, 6, 7)
+        assertEquals(mapOf(4 to false, 7 to true), Cpu.onlineStates(io, cpus))
+
+        k.file("/proc/stat", "cpu 100 0 0 390\ncpu0 60 0 0 240\ncpu7 40 0 0 150\n")
+        assertEquals(mapOf(0 to true, 4 to false, 6 to false, 7 to true), Cpu.onlineStates(io, cpus))
+    }
+
     /** Legacy 3.10 (msm8996-era): per-CPU cpufreq dirs, offline CPUs have none. */
     @Test fun legacyPerCpuTopologyWithOfflineCores() = runTest {
         k.file("/sys/devices/system/cpu/possible", "0-3")
