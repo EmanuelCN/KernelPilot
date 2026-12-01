@@ -1,0 +1,5 @@
+<resources>
+    <color name="launcher_bg">#005141</color>
+    <color name="window_light">#F5FBF7</color>
+    <color name="window_dark">#0F1512</color>
+</resources>

@@ -1,0 +1,55 @@
+# Gradle, Kotlin and Android build outputs
+.gradle/
+.kotlin/
+build/
+.gradle-user-home/
+.externalNativeBuild/
+.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE and local SDK settings
+.idea/
+*.iml
+.vscode/
+local.properties
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
+
+# Local credentials and signing
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+
+# Local references and diagnostics
+/reference/
+/screenshots.zip
+/logcat*.txt
+*.log
+*.hprof
+*.trace
+*.perfetto-trace
+hs_err_pid*
+*.tmp
+*.swp
+
+# Local release deliverables
+/dist/
+
+# Local LLM guidelines
+.agents/
+AGENTS.md

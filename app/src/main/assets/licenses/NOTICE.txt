@@ -1,0 +1,17 @@
+KernelPilot bundles the following components licensed under Apache License 2.0.
+See Apache-2.0.txt in this directory for the license terms.
+
+AndroidX, Jetpack Compose, Material 3, Navigation 3, Lifecycle, DataStore,
+and ProfileInstaller
+The Android Open Source Project
+https://android.googlesource.com/platform/frameworks/support/
+
+libsu
+John Wu (topjohnwu)
+https://github.com/topjohnwu/libsu
+
+Kotlin, kotlinx.coroutines and kotlinx.serialization
+JetBrains and contributors
+https://github.com/JetBrains/kotlin
+https://github.com/Kotlin/kotlinx.coroutines
+https://github.com/Kotlin/kotlinx.serialization
