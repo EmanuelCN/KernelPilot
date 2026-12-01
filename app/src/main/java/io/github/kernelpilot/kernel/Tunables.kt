@@ -218,7 +218,8 @@ class TunableRepository(val io: KernelIo) {
         val (raw, issue) = io.readUnverified(spec.path)
         val item = raw?.let {
             val choices = spec.choicesPath?.let { path -> io.readUnverified(path).first }
-            val readOnly = spec.readOnly || it.contains('\n')
+            val readOnly = spec.readOnly || it.contains('\n') ||
+                (Gpu.isKgslPopp(spec.path) && !Gpu.poppWritable(io, spec.path))
             build(spec.copy(deferred = false, allowBoot = spec.allowBoot && NodePolicy.allowsBoot(spec.path),
                 readOnly = readOnly), it, choices, !readOnly && spec.path in io.writable(listOf(spec.path)))
         }

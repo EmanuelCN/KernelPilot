@@ -52,3 +52,31 @@ MediaTek DVFSRC and DRAMC interfaces can expose live transfer rates in
 MT/s. Devfreq minimums and vendor OPP floors send requests. Some
 firmware OPP interfaces are write-only. Live rate reporting is separate
 from the requested OPP.
+
+## GPU clocks and controls
+
+Qualcomm KGSL uses exposed devfreq bounds, native minimum clocks or
+power-level indices with a matching frequency table. Standard devfreq
+and KGSL `gpuclk` report Hz. Native `*_clock_mhz` attributes use MHz.
+The driver can expose its maximum frequency and GMU constraints
+separately from the configurable frequency limits.
+
+Pixel Mali uses vendor scaling attributes where present. Samsung
+Exynos supplies a vendor GPU directory on supported kernels. Other
+Mali, Xclipse and PowerVR implementations can use standard GPU devfreq
+where available. Vendor clock values are normalized for display.
+
+MediaTek legacy GPUFREQ accepts fixed clocks in kHz on supported
+drivers. GED min and max frequencies use indices and need a compatible
+operating-point table and level count. DCS, KPI, FPSGO and FBT controls
+require recognized interfaces and readable state.
+
+GPUFREQ v2 fixed-clock requests use OPP indices. Dual-domain interfaces
+can expose separate GPU and STACK tables and bounds. An independent
+limiter can set a minimum or maximum frequency separately from a fixed
+clock.
+
+Samsung's MediaTek GED variant exposes kHz requests with indexed
+readback. The app verifies the request against the working OPP table.
+Effective limits can differ where the GPU driver or vendor power
+policy applies additional votes.

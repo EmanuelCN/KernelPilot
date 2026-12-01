@@ -503,6 +503,44 @@ class KernelIo(
     private fun writeScript(path: String, value: String) =
         "printf '%s\\n' ${q(value)} > ${q(prefix + path)}"
 
+    /** GED has a store handler even when another tuner removed all the write bits. */
+    internal suspend fun writeGedFloorIndex(value: String): WriteOutcome {
+        require(value.toIntOrNull()?.let { it >= 0 } == true)
+        val path = "/sys/kernel/ged/hal/custom_boost_gpu_freq"
+        val script = """
+            (
+                node=${q(prefix + path)}
+                opened=0
+                if { opened=1; printf '%s\n' ${q(value)} >&3; } 3>"${'$'}node"; then
+                    exit 0
+                else
+                    status=${'$'}?
+                fi
+                # A store-handler error must never be retried as a permissions problem.
+                [ "${'$'}opened" = 0 ] && [ -f "${'$'}node" ] && [ ! -L "${'$'}node" ] || exit "${'$'}status"
+                info=${'$'}(stat -c '%a:%u' "${'$'}node") || exit "${'$'}status"
+                case "${'$'}info" in
+                    400:0|440:0|444:0) mode=${'$'}{info%:*} ;;
+                    *) exit "${'$'}status" ;;
+                esac
+                restore() {
+                    if chmod "${'$'}mode" "${'$'}node"; then
+                        trap - EXIT HUP INT TERM
+                    else
+                        printf '%s\n' 'Could not restore the original GED floor permissions' >&2
+                        return 1
+                    fi
+                }
+                trap 'restore' EXIT
+                trap 'exit 1' HUP INT TERM
+                chmod u+w "${'$'}node" || exit 1
+                # Restore while holding the open descriptor, before entering the driver store.
+                { restore && printf '%s\n' ${q(value)} >&3; } 3>"${'$'}node"
+            )
+        """.trimIndent()
+        return writeAndRead(path, value, false, String::trim, script)
+    }
+
     private suspend fun writeAndRead(path: String, value: String, manualReadback: Boolean,
         normalize: (String) -> String, script: String): WriteOutcome {
         writeError(value, script)?.let { return it }
@@ -554,6 +592,11 @@ class KernelIo(
             "/sys/block/zram0/disksize", "/sys/block/zram0/comp_algorithm", "/sys/block/zram0/mm_stat",
             "/sys/class/thermal/thermal_zone[0-9]*/type", "/sys/class/thermal/thermal_zone[0-9]*/temp",
             "/sys/class/power_supply/battery/charge_full", "/sys/class/power_supply/battery/charge_full_design",
+            "/sys/class/kgsl/kgsl-3d0/gpuclk", "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+            "/sys/class/kgsl/kgsl-3d0/gpubusy", "/sys/class/kgsl/kgsl-3d0/gpu_available_frequencies",
+            "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq", "/sys/class/kgsl/kgsl-3d0/devfreq/min_freq",
+            "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq", "/sys/class/kgsl/kgsl-3d0/devfreq/governor",
+            "/sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies", "/sys/class/kgsl/kgsl-3d0/devfreq/available_governors",
         ) + DCVS_TEXT_PATHS + Block.queueTextPaths + NodePolicy.ioSchedTextPaths
         // mksh returns 1 at a short EOF in bounded mode and 2 on read errors. For a zero-byte
         // result, the external reader distinguishes an empty file from a failed redirection.
