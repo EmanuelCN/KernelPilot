@@ -21,3 +21,17 @@ and zram. TCP congestion control and miscellaneous settings are
 discovered where the running kernel exposes them. The backend
 leaves action nodes and unrecognized read handlers out of automatic
 value loading.
+
+## Scheduler and Android cgroups
+
+Scheduler discovery covers standard kernel sysctls, supported scheduler
+debugfs attributes and vendor interfaces, including WALT parameters.
+Availability depends on the running scheduler and its registered
+handlers. WALT parameters can appear through scheduler sysctls, WALT
+sysctls or vendor modules.
+
+Android CPU sets, schedtune and utilization-clamp controls depend on
+the kernel's cgroup layout. Scheduler and VM settings load readable
+values during discovery. KernelPilot skips Metis parameters because
+Rothko's task and UID list getters can overrun a kernel buffer.
+Diagnostic and action nodes also stay out of automatic discovery.

@@ -38,7 +38,7 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
     private fun revision(key: String): Int = when {
         key == "ddr" || key == "provider:bus" -> 3
         key == "misc" -> 4
-        key == "sched" -> 3
+        key == "sched" -> 4
         key == "gpu" -> 4
         key == "provider:gpu" -> 2
         key == "mem" -> 3
