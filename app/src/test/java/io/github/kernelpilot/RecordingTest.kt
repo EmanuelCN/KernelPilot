@@ -1,0 +1,246 @@
+package io.github.kernelpilot
+
+import androidx.datastore.preferences.core.preferencesOf
+import io.github.kernelpilot.data.RecordingOverlayAppearance
+import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.kernel.Bus
+import io.github.kernelpilot.kernel.Thermal
+import io.github.kernelpilot.monitor.FpsSource
+import io.github.kernelpilot.monitor.PerfMonService
+import io.github.kernelpilot.monitor.ThermalReading
+import io.github.kernelpilot.monitor.ThermalSample
+import io.github.kernelpilot.monitor.cpuTemperature
+import io.github.kernelpilot.ui.components.ChartMath
+import io.github.kernelpilot.monitor.recording.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class RecordingTest {
+    @Test fun recordingAppearanceLoadsIndependentlyAndFitsSupportedBounds() {
+        val default = RecordingOverlayAppearance.from(null)
+        assertEquals(156, default.widthDp)
+        assertEquals(48, default.heightDp)
+        assertEquals(1f, default.opacity, 0f)
+        assertFalse(default.fpsOnly)
+        val saved = RecordingOverlayAppearance.from(preferencesOf(
+            Settings.recordingWidthDp.key to 500,
+            Settings.recordingHeightDp.key to 10,
+            Settings.recordingOpacity.key to 0.58f,
+            Settings.recordingFpsOnly.key to true,
+            Settings.perfmonWidthDp.key to 144,
+        ))
+        assertEquals(280, saved.widthDp)
+        assertEquals(28, saved.heightDp)
+        assertEquals(0.58f, saved.opacity, 0f)
+        assertTrue(saved.fpsOnly)
+        val smallest = RecordingOverlayAppearance.from(preferencesOf(
+            Settings.recordingWidthDp.key to 1,
+            Settings.recordingHeightDp.key to 1,
+            Settings.recordingOpacity.key to 0f,
+        ))
+        assertEquals(88, smallest.widthDp)
+        assertEquals(28, smallest.heightDp)
+        assertEquals(0f, smallest.opacity, 0f)
+        assertEquals(default, RecordingOverlayAppearance.from(preferencesOf(Settings.recordingOpacity.key to Float.NaN)))
+    }
+
+    @Test fun notificationShadeKeepsTargetAndSeparatesItsCoverage() {
+        val active = "mFocusedApp=ActivityRecord{a u0 example.game/.MainActivity t7}"
+        val focus = foregroundApp(listOf(
+            "Display: mDisplayId=1 (organized)", "mCurrentFocus=Window{a u0 unrelated.display/.MainActivity}",
+            "Display: mDisplayId=0 (organized)", "mCurrentFocus=Window{b u0 NotificationShade}", active,
+        ))
+        assertEquals("example.game", focus.packageName)
+        assertTrue(focus.systemPanel)
+        assertEquals("example.game", foregroundApp(listOf(active, "mCurrentFocus=null")).packageName)
+        assertEquals("other.game", foregroundApp(listOf("mCurrentFocus=Window{b u0 other.game/.MainActivity}")).packageName)
+        assertFalse(foregroundApp(listOf(active, "mCurrentFocus=Window{b u0 example.game/.MainActivity}")).systemPanel)
+        assertEquals(ForegroundApp(null, systemPanel = true), foregroundApp(listOf("mCurrentFocus=Window{b u0 QuickSettings}")))
+
+        val frames = FrameAccumulator(1000)
+        frames.append(1000, 1100, listOf(1020, 1040, 1060, 1080))
+        val after = frames.append(1600, 1700, listOf(1130, 1540, 1620, 1640))!!
+        assertEquals(FrameSegment(600, 700), after.coverage)
+        assertEquals(listOf(RecordedFrame(620, null), RecordedFrame(640, 20)), after.frames)
+    }
+
+    @Test fun fpsChartUsesMobileMarksAndKeepsTheActualPeakAcrossZoom() {
+        val at121 = ChartMath.fpsAxis(121.0)
+        assertEquals(121.0, at121.max, 0.0)
+        assertEquals(listOf(0.0, 60.0, 90.0, 120.0), at121.ticks)
+        assertEquals(listOf(0.0, 60.0, 90.0, 120.0, 144.0, 165.0, 185.0, 200.0), ChartMath.fpsAxis(200.0).ticks)
+        assertEquals(listOf(0.0, 15.0, 30.0, 45.0, 55.0), ChartMath.fpsAxis(55.0).ticks)
+        assertEquals(1.0, ChartMath.fpsAxis(0.0).max, 0.0)
+    }
+
+    @Test fun frameTimeChartLabelsCadenceBudgetsAndKeepsLongIntervals() {
+        val axis = ChartMath.frameBudgetAxis(18.0)
+        val at120 = 1000.0 / 120
+        val at60 = 1000.0 / 60
+        assertTrue(axis.max >= 18.0)
+        assertEquals("8.3 ms", ChartMath.label(axis, at120))
+        assertEquals("16.7 ms", ChartMath.label(axis, at60))
+        assertTrue(axis.ticks.containsAll(listOf(at120, at60)))
+        val labels = ChartMath.frameBudgetLabels(axis, 1.5).sorted()
+        assertTrue(labels.containsAll(listOf(at120, at60)))
+        assertTrue(labels.zipWithNext().all { (lo, hi) -> hi - lo >= 1.5 })
+        assertTrue(ChartMath.frameBudgetAxis(9.0).ticks.contains(at120))
+    }
+
+    @Test fun clockAxisOnlyLabelsDriverStepsAndKeepsMeasurementsOutsideTheTable() {
+        val steps = listOf(124_000L, 220_000L, 315_000L, 401_000L, 500_000L, 550_000L, 680_000L)
+        val axis = ChartMath.clockStepAxis(steps, 100_000.0, 700_000.0)!!
+        assertEquals(100_000.0, axis.min, 0.0)
+        assertEquals(700_000.0, axis.max, 0.0)
+        assertTrue(axis.ticks.all { it.toLong() in steps })
+        assertEquals(steps.first().toDouble(), axis.ticks.first(), 0.0)
+        assertEquals(steps.last().toDouble(), axis.ticks.last(), 0.0)
+        assertNull(ChartMath.clockStepAxis(emptyList(), 100_000.0, 700_000.0))
+    }
+
+    @Test fun recordingClockTablesKeepFrequencyUnitsSeparateFromBandwidthVotes() {
+        val ddr = Bus.Nodes("DDR", "/mock/cur_freq", null, null, null, false, listOf(200_000_000L, 600_000_000L),
+            clocks = listOf(Bus.Clock(Bus.ClockDomain.LLCC, "/mock/llcc", supportedKhz = listOf(200_000L, 600_000L))))
+        assertEquals(mapOf("freq.memory" to listOf(200_000L, 600_000L), "freq.bus.LLCC" to listOf(200_000L, 600_000L)),
+            recordingClockSteps(null, bus = ddr))
+        assertFalse("freq.memory" in recordingClockSteps(null, bus = ddr.copy(isBandwidth = true)))
+    }
+
+    @Test fun temperatureAxisAlwaysLabelsTheMeasuredSessionPeak() {
+        val visible = ChartMath.temperatureAxis(28.5, 39.4, 43.4)
+        assertEquals(43.4, visible.max, 0.0)
+        assertEquals(visible.max, visible.ticks.last(), 0.0)
+        assertEquals("43.4 °C", ChartMath.label(visible, visible.max))
+        assertTrue(visible.min < 28.5)
+        assertEquals(45.1, ChartMath.temperatureAxis(28.5, 45.1, 43.4).ticks.last(), 0.0)
+        val level = ChartMath.temperatureAxis(32.0, 32.0, 32.0)
+        assertTrue(level.min < level.max)
+        assertEquals(level.max, level.ticks.last(), 0.0)
+    }
+
+    @Test fun frameTimeZoomKeepsTheTypicalRangeReadableWithAnOutlier() {
+        val ceiling = ChartMath.frameTimeZoomCeiling(8.3, 12.0, 200.0)!!
+        assertEquals(40.0, ceiling, 0.0)
+        val zoomed = ChartMath.frameBudgetAxis(200.0, ceilingMs = ceiling)
+        assertEquals(40.0, zoomed.max, 0.0)
+        assertTrue(1000.0 / 120 in zoomed.ticks)
+        assertTrue(1000.0 / 60 in zoomed.ticks)
+        assertEquals(200.0, ChartMath.frameBudgetAxis(200.0).max, 0.0)
+        assertNull(ChartMath.frameTimeZoomCeiling(8.3, 12.0, 32.0))
+    }
+
+    @Test fun recordingControlScalesWithBothWindowDimensions() {
+        val default = PerfMonService.recordingControlRadius(156, 48, 1f)
+        assertTrue(PerfMonService.recordingControlRadius(210, 48, 1f) > default)
+        assertTrue(PerfMonService.recordingControlRadius(156, 72, 1f) > default)
+        assertTrue(PerfMonService.recordingControlRadius(112, 40, 1f) < default)
+    }
+
+    @Test fun recordedCpuTempIgnoresGenericZoneWhenJunctionZonesExist() {
+        val readings = listOf(
+            ThermalReading(Thermal.Zone(0, "cpu-thermal", "/thermal/0"), 78f),
+            ThermalReading(Thermal.Zone(1, "cpu0-top-thermal", "/thermal/1"), 53f),
+            ThermalReading(Thermal.Zone(2, "cpu1-bottom-thermal", "/thermal/2"), 58f),
+        )
+        assertEquals(58f, ThermalSample(readings).cpuTemperature()!!, 0f)
+        assertEquals(78f, ThermalSample(readings.take(1)).cpuTemperature()!!, 0f)
+    }
+
+    @Test fun presentationWindowsAreAttributedSortedAndDeduplicated() {
+        val target = "example.game"
+        assertFalse(appBufferLayer(target, "VRI-KernelPilot PerfMon"))
+        assertFalse(appBufferLayer(target, "VRI-example.game.overlay/.MainActivity#8"))
+        assertFalse(appBufferLayer(target, "VRI-Splash Screen example.game#11"))
+        assertTrue(appBufferLayer(target, "SurfaceView[example.game/.MainActivity](BLAST)#123"))
+        val lines = listOf(
+            "KP_LAYER_0", "8333333", "101 115 109", "110 115 110", "0 0 0", "120 ${Long.MAX_VALUE} 122",
+            "142 150 145", "130 135 132", "KP_LAYER_1", "8333333", "101 115 108",
+        )
+        val histories = latencyHistories(lines, listOf("game", "hud"), 140)
+        assertEquals(listOf(115L, 135L), histories.getValue("game").presents)
+        assertEquals(listOf(115L), histories.getValue("hud").presents)
+    }
+
+    @Test fun hwuiFallbackNeedsActualPresentsAndPreservesFirstDraw() {
+        val rows = listOf(
+            "Flags,FrameCompleted,DisplayPresentTime", "1,71,80", "0,75,81", "0,82,0",
+            "8,82,90", "0,82,${Long.MAX_VALUE}", "0,82,101",
+        )
+        assertEquals(listOf(81L), FpsSource.gfxPresents(rows, 100))
+        assertEquals(listOf(80L, 81L), FpsSource.gfxPresents(rows, 100, includeDrawFlags = true))
+        assertTrue(FpsSource.gfxPresents(listOf("Flags,FrameCompleted", "0,80"), 100, includeDrawFlags = true).isEmpty())
+    }
+
+    @Test fun captureStartsAtSessionCutoffAndDoesNotBridgeLostHistory() {
+        val capture = FrameAccumulator(1000)
+        val first = capture.append(900, 1030, listOf(999, 1000, 1010, 1010, 1025, 1030))!!
+        assertEquals(FrameSegment(0, 30), first.coverage)
+        assertEquals(listOf(RecordedFrame(0, null), RecordedFrame(10, 10), RecordedFrame(25, 15)), first.frames)
+        val idle = capture.append(1020, 1080, listOf(1010, 1025))!!
+        assertTrue(idle.frames.isEmpty())
+        val recovered = capture.append(1070, 1120, listOf(1025, 1090))!!
+        assertEquals(listOf(RecordedFrame(90, 65)), recovered.frames)
+        val gap = capture.append(1150, 1170, listOf(1140, 1155, 1165))!!
+        assertEquals(FrameSegment(150, 170), gap.coverage)
+        assertEquals(listOf(RecordedFrame(155, null), RecordedFrame(165, 10)), gap.frames)
+        val changed = capture.append(1170, 1190, listOf(1175), sourceChanged = true)!!
+        assertNull(changed.frames.single().intervalNs)
+        assertNull(capture.append(1170, 1180, emptyList()))
+    }
+
+    @Test fun overwrittenRingAndSurfaceRecreationKeepGaps() {
+        val old = (101L..227L).toList()
+        assertEquals(101L, coverageStart(100, 80, mapOf("game" to old), setOf("game")))
+        assertEquals(103L, coverageStart(103, 80, mapOf("game" to old), setOf("game")))
+        assertEquals(110L, coverageStart(100, 80, mapOf("game" to listOf(110, 120)), setOf("game")))
+        assertEquals(100L, coverageStart(100, 80, mapOf("game" to emptyList()), setOf("game")))
+        assertEquals(110L, coverageStart(100, 80, mapOf("new" to listOf(110, 120)), setOf("game")))
+    }
+
+    @Test fun nearestRankUsesActualIntervalsAndRequiresEnoughTailObservations() {
+        assertEquals(null, percentileIndex(99, .99, 100))
+        assertEquals(98L, percentileIndex(100, .99, 100))
+        assertEquals(null, percentileIndex(999, .999, 1000))
+        assertEquals(998L, percentileIndex(1000, .999, 1000))
+        assertEquals(60.0, FrameStats(count = 90, measuredNs = 1_500_000_000L).averageFps!!, 0.0001)
+        val stats = FrameStats(p50Ms = 10.0, p95Ms = 30.0, p99Ms = 40.0, p999Ms = 80.0)
+        assertEquals(25.0, stats.low1!!, 0.0001)
+        assertEquals(12.5, stats.low01!!, 0.0001)
+        assertEquals(20.0, stats.spreadMs!!, 0.0001)
+        assertNull(FrameStats().averageFps)
+    }
+
+    @Test fun powerUsesTimestampsAndDoesNotExtrapolateOrBridgeCharging() {
+        val power = PowerIntegration()
+        power.add(100_000_000, 2.0)
+        power.add(1_100_000_000, 4.0)
+        power.add(2_900_000_000, 6.0)
+        power.add(2_700_000_000, 400.0) // Stale samples do not change peak or energy.
+        val full = power.stats(3_000_000_000)
+        assertEquals(12.0, full.joules!!, .00001)
+        assertEquals(12 / 2.8, full.averageWatts!!, .00001)
+        assertEquals(6.0, full.peakWatts!!, .00001)
+        power.add(3_000_000_000, null)
+        power.add(4_000_000_000, 8.0)
+        power.add(5_000_000_000, 8.0)
+        val partial = power.stats(5_010_000_000)
+        assertEquals(20.0, partial.observedJoules!!, .00001)
+        assertEquals(3_800_000_000, partial.observedNs)
+        assertNull(partial.joules)
+        power.add(9_000_000_000, 8.0) // Missed polls are not treated as continuous power.
+        assertEquals(20.0, power.stats(9_000_000_000).observedJoules!!, .00001)
+    }
+
+    @Test fun plotRetainsAnIsolatedStutterAndMissingSnapshot() {
+        val plot = PlotSamples(0, 100_000, null)
+        for (i in 1..250) plot.add(i.toLong(), when (i) {
+            91 -> 70.0
+            93 -> Double.NaN
+            else -> 8.0
+        })
+        val series = plot.series()
+        assertTrue(series.times.size <= 7)
+        assertEquals(70f, series.values[series.times.indexOf(91)], 0f)
+        assertTrue(series.values[series.times.indexOf(93)].isNaN())
+    }
+}

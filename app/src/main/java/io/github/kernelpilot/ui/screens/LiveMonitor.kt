@@ -153,7 +153,7 @@ internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
 
 /** Pages are composed only while visible, so each tab samples only while shown. */
 @Composable
-fun LiveMonitorScreen(modifier: Modifier = Modifier) {
+fun LiveMonitorScreen(modifier: Modifier = Modifier, onRecording: () -> Unit = {}) {
     // Read the saved tab from the warm in-memory copy for the first frame.
     val app = graph
     val start = remember { app.liveMonitorStartTab.value }
@@ -175,7 +175,7 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier) {
         HorizontalPager(pager, Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize(),
             beyondViewportPageCount = 0, key = { pages[it].preferenceId }) { page ->
             when (pages[page]) {
-                MonitorPage.PERFMON -> PerfMonTab()
+                MonitorPage.PERFMON -> PerfMonTab(onRecording)
                 MonitorPage.HARDWARE -> CpuGpuTab(compact(Settings.monitorCpuGpuCompact)) {
                     toggleCompact(Settings.monitorCpuGpuCompact)
                 }
@@ -199,7 +199,7 @@ fun LiveMonitorScreen(modifier: Modifier = Modifier) {
 private fun <T> pref(p: Pref<T>): T = graph.settings.flow(p).collectAsStateWithLifecycle(p.default).value
 
 @Composable
-private fun PerfMonTab() {
+private fun PerfMonTab(onRecording: () -> Unit) {
     val preferences by graph.settingsSnapshot.collectAsStateWithLifecycle()
     val saved = preferences ?: return Loading(Modifier.fillMaxSize())
     fun <T> value(pref: Pref<T>): T = saved[pref.key] ?: pref.default
@@ -226,6 +226,12 @@ private fun PerfMonTab() {
     var slidersExpanded by rememberSaveable { mutableStateOf(false) }
     val appearanceMotion = motion
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + Space.l)) {
+        section(R.string.perfmon_app_performance)
+        item("performance_recording") {
+            Segment(0, 1, stringResource(R.string.performance_recording),
+                supporting = stringResource(R.string.performance_recording_summary), onClick = onRecording,
+                trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) })
+        }
         section(R.string.perfmon_window)
         item {
             SwitchSegment(0, 2, stringResource(R.string.perfmon_window), enabled, supporting = stringResource(R.string.perfmon_window_summary), onChange = { on ->

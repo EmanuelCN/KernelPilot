@@ -1,0 +1,89 @@
+package io.github.kernelpilot
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.os.Bundle
+import io.github.kernelpilot.monitor.recording.FrameBatch
+import io.github.kernelpilot.monitor.recording.FrameSegment
+import io.github.kernelpilot.monitor.recording.RecordedFrame
+import io.github.kernelpilot.monitor.recording.RecordingEnd
+import io.github.kernelpilot.monitor.recording.RecordingStore
+import io.github.kernelpilot.monitor.recording.RecordingTarget
+import io.github.kernelpilot.monitor.recording.SECOND_NS
+import io.github.kernelpilot.monitor.recording.TelemetryPoint
+import java.util.UUID
+import kotlin.math.abs
+
+/** On-device coverage for SQLite transactions, restart recovery, graph reads, and deletion. */
+class RecordingsInstrumentation : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun onStart() {
+        val name = "recording-test-${UUID.randomUUID()}.db"
+        val result = Bundle()
+        try {
+            exercise(name)
+            result.putString("stream", "\nRecording persistence and interrupted-session recovery passed.\n")
+            finish(Activity.RESULT_OK, result)
+        } catch (e: Exception) {
+            result.putString("stream", "\n${e.stackTraceToString()}")
+            finish(Activity.RESULT_CANCELED, result)
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun exercise(name: String) {
+        val app = RecordingTarget("example.game", "Game")
+        val duration = 2 * SECOND_NS
+        val store = RecordingStore(targetContext, name)
+        val first = store.begin(app, 42, "Fixture", 10, 20,
+            cpuClusterNames = mapOf("0,1,2" to "Little"),
+            clockStepsKhz = mapOf("freq.cluster.0,1,2" to listOf(400_000L, 800_000L)))
+        val frames = List(120) { index ->
+            RecordedFrame(index * (SECOND_NS / 60), if (index == 0) null else SECOND_NS / 60)
+        }
+        val battery = listOf(0L, SECOND_NS, duration).map {
+            TelemetryPoint(it, mapOf(
+                "battery.power" to 3.0, "battery.level" to 80.0,
+                "battery.current" to -750.0, "battery.voltage" to 4.0,
+                "temp.cpu" to 42.5, "temp.battery" to 29.0,
+            ))
+        }
+        store.append(first, listOf(
+            FrameBatch(FrameSegment(0, SECOND_NS), frames.filter { it.timeNs < SECOND_NS }),
+            FrameBatch(FrameSegment(SECOND_NS, duration), frames.filter { it.timeNs >= SECOND_NS }),
+        ), "Fixture", battery)
+        check(store.history().isEmpty())
+        store.finish(first, duration, RecordingEnd.SAVED, "Fixture", mapOf("freq.gpu" to listOf(180_000L, 400_000L)))
+        val unfinished = store.begin(app, 43, "Fixture", 10, 20)
+        store.append(unfinished, listOf(FrameBatch(FrameSegment(0, SECOND_NS), frames.take(60))), "Fixture", emptyList())
+        store.close()
+
+        RecordingStore(targetContext, name).use { recovered ->
+            val history = recovered.history()
+            check(history.map { it.id } == listOf(unfinished, first))
+            check(history.first().end == RecordingEnd.PROCESS_ENDED)
+            check(history.first().durationNs == SECOND_NS)
+            val summary = history.last()
+            check(summary.target == app && summary.end == RecordingEnd.SAVED)
+            check(summary.startMonotonicNs == 10L && summary.startBootTimeNs == 20L)
+            check(summary.cpuClusterNames == mapOf("0,1,2" to "Little"))
+            check(summary.clockStepsKhz.keys == setOf("freq.cluster.0,1,2", "freq.gpu"))
+            check(summary.frames.averageFps == 60.0 && summary.frames.count == 120L)
+            check(summary.frames.minFps == 59 && summary.frames.maxFps == 61)
+            check(summary.frames.low1?.let { abs(it - 60.0) < .001 } == true && summary.frames.low01 == null)
+            check(summary.power.joules == 6.0 && summary.energyPerFrameMj == 50.0)
+            check(summary.averages["temp.cpu"] == 42.5 && summary.peaks["temp.battery"] == 29.0)
+            val plots = recovered.details(summary, 0, 2000)
+            check(plots.keys == setOf("fps", "ft", "battery.power", "temp.cpu", "temp.battery"))
+            check(recovered.distribution(first).counts.sum() == 119L)
+            recovered.delete(first)
+            check(recovered.history().single().id == unfinished)
+            check(recovered.distribution(first).counts.sum() == 0L)
+        }
+    }
+}

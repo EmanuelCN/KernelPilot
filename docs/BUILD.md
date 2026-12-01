@@ -47,3 +47,11 @@ the API 26 process call in the ADB battery-statistics fallback. See
 [Battery monitoring and attribution][battery] for the current limits.
 
 [battery]: KERNEL_COMPATIBILITY.md#battery-monitoring-and-attribution
+
+## Recording instrumentation
+
+The recording persistence test runs on an Android device or emulator.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest
+```

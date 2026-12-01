@@ -34,6 +34,7 @@ import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.ValueKind
 import io.github.kernelpilot.monitor.Monitor
+import io.github.kernelpilot.monitor.recording.PerformanceRecorder
 import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.BatteryStatsAccess
 import io.github.kernelpilot.flash.Flasher
@@ -154,6 +155,7 @@ class AppGraph(context: Context) {
         onLane(Lane.DISCOVERY) { sections.provider("bus-v2", priv.isRoot, Bus.Nodes.serializer()) { Bus.discover(io) } }
     }) { topology() }
     internal val activityVisible = MutableStateFlow(false)
+    internal val recorder by lazy { PerformanceRecorder(this) }
     val dashboard = dashboardFacts()
     val processes = monitor.processes(settings.flow(Settings.procSampleMs), app.packageManager)
 
