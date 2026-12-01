@@ -24,12 +24,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -79,7 +80,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -88,6 +91,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
@@ -102,6 +106,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.platform.InspectorInfo
@@ -119,9 +124,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import io.github.kernelpilot.R
+import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
+import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.ui.theme.motionFrameRate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -155,13 +164,14 @@ private val destinations = destinationGroups.flatMap { it.second }
 internal val menuLabels = destinations.associate { it.route to it.label }
 internal val menuRoutes = menuLabels.keys
 internal val floatingNavigationColor: Color
-    @Composable get() = with(MaterialTheme.colorScheme) {
-        lerp(surfaceContainerHigh, secondaryContainer, 0.6f)
-    }
+    @Composable get() = AppTheme.ext.floatingNavigationContainer
 internal val toolbarHeight = 52.dp
 internal val toolbarBottomMargin = Space.s
 internal val toolbarClearance = toolbarHeight + toolbarBottomMargin + Space.xs
-internal val NavigationElevation = 5.dp
+private val NavigationElevation = 5.dp
+private val LightNavigationElevation = 2.dp
+private val LightNavigationAmbientShadow = Color.Black.copy(alpha = 0.32f)
+private val LightNavigationSpotShadow = Color.Black.copy(alpha = 0.42f)
 internal const val NavigationScrimAlpha = 0.42f
 
 /** The floating surface's corner radius: the pill's when collapsed, slightly tighter as the menu. */
@@ -223,6 +233,7 @@ internal fun FloatingNavigation(
     val current = destinations.firstOrNull { it.route == currentRoute } ?: destinations.first()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
+    val appearance = LocalThemeAppearance.current
     val reduced = LocalReducedMotion.current
     val visible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
     val recordCenter = if (visible || selectingDestination) Modifier.drawWithContent {
@@ -291,7 +302,26 @@ internal fun FloatingNavigation(
 
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
         if (visible) {
-            Box(Modifier.matchParentSize().drawBehind { drawRect(colors.scrim, alpha = panel.expansion * NavigationScrimAlpha) }
+            val scrim = if (appearance == ThemeAppearance.Light) {
+                val navigationBars = WindowInsets.navigationBars
+                Modifier.drawWithCache {
+                    val navTop = (size.height - navigationBars.getBottom(this)).coerceAtLeast(1f)
+                    val fadeStart = (navTop - (toolbarBottomMargin + Space.m).toPx()).coerceAtLeast(0f)
+                    // Blend content into the window before it is clipped at the system bar.
+                    // This keeps the square ends of cards from showing around the menu corners.
+                    val brush = Brush.verticalGradient(listOf(colors.surface.copy(alpha = 0f), colors.surface),
+                        startY = fadeStart, endY = navTop)
+                    onDrawBehind {
+                        val expansion = panel.expansion
+                        drawRect(brush, topLeft = Offset(0f, fadeStart), size = Size(size.width, size.height - fadeStart),
+                            alpha = expansion)
+                        drawRect(colors.scrim, alpha = expansion * NavigationScrimAlpha)
+                    }
+                }
+            } else {
+                Modifier.drawBehind { drawRect(colors.scrim, alpha = panel.expansion * NavigationScrimAlpha) }
+            }
+            Box(Modifier.matchParentSize().then(scrim)
                 .clickable(indication = null, interactionSource = null, onClickLabel = closeLabel, onClick = close)
                 .semantics { hideFromAccessibility() })
         }
@@ -299,6 +329,10 @@ internal fun FloatingNavigation(
             .padding(start = Space.gutter, end = Space.gutter, bottom = toolbarBottomMargin)) {
             Surface(
                 modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
+                    .then(if (appearance == ThemeAppearance.Light) {
+                        Modifier.shadow(LightNavigationElevation, shape, clip = false,
+                            ambientColor = LightNavigationAmbientShadow, spotColor = LightNavigationSpotShadow)
+                    } else Modifier)
                     .motionFrameRate(moving)
                     .then(if (visible) Modifier.focusProperties { onExit = { cancelFocusChange() } } else Modifier)
                     .focusGroup()
@@ -309,7 +343,7 @@ internal fun FloatingNavigation(
                 shape = shape,
                 color = floatingNavigationColor,
                 contentColor = colors.onSurface,
-                shadowElevation = NavigationElevation,
+                shadowElevation = if (appearance == ThemeAppearance.Dark) NavigationElevation else 0.dp,
             ) {
                 Column {
                     // Measure one menu at its full size and clip its viewport. Its first rows
@@ -320,27 +354,15 @@ internal fun FloatingNavigation(
                                 Modifier.fillMaxWidth().heightIn(max = maxMenuHeight)
                                     .then(if (menuReady) Modifier else Modifier.semantics { hideFromAccessibility() })
                             ) {
-                                Box(Modifier.fillMaxWidth().height(22.dp).then(drag), contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth().height(Space.l).then(drag), contentAlignment = Alignment.Center) {
                                     Box(Modifier.size(width = 28.dp, height = 3.dp)
                                         .background(colors.outline, RoundedCornerShape(50)))
                                 }
-                                Column(
+                                DestinationGrid(
+                                    currentRoute, menuReady, onDestination,
                                     Modifier.fillMaxWidth().nestedScroll(menuScroll).verticalScroll(scroll)
                                         .selectableGroup().padding(start = Space.s, end = Space.s, bottom = Space.xs),
-                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
-                                ) {
-                                    destinationGroups.forEachIndexed { index, (label, group) ->
-                                        Text(stringResource(label), Modifier.padding(start = Space.s, top = if (index == 0) Space.xxs else Space.s).semantics { heading() },
-                                            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                                        group.chunked(2).forEach { row ->
-                                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                                                row.forEach { DestinationItem(it, currentRoute, menuReady, onDestination, Modifier.weight(1f).fillMaxHeight()) }
-                                                // An odd group keeps the same cell width instead of stretching its last item.
-                                                if (row.size == 1) Spacer(Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                }
+                                )
                             }
                         },
                         modifier = Modifier.clipToBounds().then(
@@ -408,24 +430,106 @@ internal fun FloatingNavigation(
     }
 }
 
+private object DestinationRow
+
 @Composable
-private fun DestinationItem(
-    destination: Destination, currentRoute: Route, enabled: Boolean, onDestination: (Route) -> Unit,
+private fun DestinationGrid(
+    currentRoute: Route,
+    enabled: Boolean,
+    onDestination: (Route) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val selected = currentRoute == destination.route
-    val color = if (selected) colors.onSecondaryContainer else colors.onSurface
+    val tileColor = lerp(floatingNavigationColor, colors.onSurface, 0.06f)
+    Layout(
+        modifier = modifier,
+        content = {
+            destinationGroups.forEachIndexed { index, (label, group) ->
+                Text(
+                    stringResource(label),
+                    Modifier.padding(start = Space.s, top = if (index == 0) 0.dp else Space.xs)
+                        .semantics { heading() },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                group.chunked(2).forEach { row ->
+                    Row(Modifier.layoutId(DestinationRow), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        row.forEach { destination ->
+                            DestinationItem(
+                                destination, currentRoute == destination.route, enabled, tileColor,
+                                onClick = { onDestination(destination.route) },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        // Use the tallest wrapped label at the actual column width to size every row.
+        val rowHeight = measurables.filter { it.layoutId == DestinationRow }.maxOf { it.minIntrinsicHeight(width) }
+        val rowConstraints = constraints.copy(minHeight = rowHeight, maxHeight = rowHeight)
+        val items = measurables.map { it.measure(if (it.layoutId == DestinationRow) rowConstraints else constraints) }
+        val gap = Space.xs.roundToPx()
+        layout(width, items.sumOf { it.height } + gap * (items.size - 1)) {
+            var y = 0
+            items.forEach { item ->
+                item.placeRelative(0, y)
+                y += item.height + gap
+            }
+        }
+    }
+}
+
+@Composable
+private fun DestinationItem(
+    destination: Destination,
+    selected: Boolean,
+    enabled: Boolean,
+    tileColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shapes = MaterialTheme.shapes
+    val motion = MaterialTheme.motionScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val selection by animateFloatAsState(
+        if (selected) 1f else 0f, motion.fastEffectsSpec(), label = "Tile selection",
+    )
+    val press by animateFloatAsState(
+        if (pressed) 1f else 0f, motion.fastSpatialSpec(), label = "Tile press",
+    )
+    val selectedFraction = selection.coerceIn(0f, 1f)
+    val pressedFraction = press.coerceIn(0f, 1f)
+    val contentColor = lerp(colors.onSurface, colors.onSecondaryContainer, selectedFraction)
+    val containerColor = lerp(tileColor, colors.secondaryContainer, selectedFraction)
+    val shape = remember(shapes, selectedFraction, pressedFraction) {
+        RoundedCornerShape(object : CornerSize {
+            override fun toPx(shapeSize: Size, density: Density): Float {
+                val resting = shapes.large.topStart.toPx(shapeSize, density)
+                val selected = shapes.extraLarge.topStart.toPx(shapeSize, density)
+                val pressed = shapes.medium.topStart.toPx(shapeSize, density)
+                return lerp(lerp(resting, selected, selectedFraction), pressed, pressedFraction)
+            }
+        })
+    }
     Row(
-        modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.large)
-            .background(if (selected) colors.secondaryContainer else Color.Transparent)
-            .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onDestination(destination.route) })
-            .padding(horizontal = Space.s, vertical = Space.xs),
+        modifier.heightIn(min = 48.dp).clip(shape)
+            .background(lerp(containerColor, contentColor, 0.04f * pressedFraction))
+            .selectable(selected, enabled = enabled, role = Role.Tab, interactionSource = interaction, onClick = onClick)
+            .padding(start = Space.m, end = Space.xs, top = Space.xxs, bottom = Space.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s),
     ) {
-        Icon(destination.icon, null, Modifier.size(20.dp), tint = color)
-        Text(stringResource(destination.label), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = color)
+        Icon(destination.icon, null, Modifier.size(20.dp), tint = contentColor)
+        Text(
+            stringResource(destination.label), Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.labelLarge, color = contentColor,
+        )
     }
 }
 
