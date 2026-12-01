@@ -169,7 +169,8 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
     }
 
     suspend fun <T : Any> provider(
-        name: String, rooted: Boolean, serializer: KSerializer<T>, discover: suspend () -> T?,
+        name: String, rooted: Boolean, serializer: KSerializer<T>, refresh: Boolean = false,
+        discover: suspend () -> T?,
     ): T? {
         val identity = identity()
         val key = storageKey("provider:$name", rooted)
@@ -179,8 +180,14 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
         val stored = previous?.takeIf { now - it.capturedAt in 0 until MAX_AGE_MS }?.provider?.let {
             runCatching { json.decodeFromJsonElement(serializer, it) }.getOrNull()
         }
-        if (stored != null) return stored
-        val value = discover() ?: return null
+        if (!refresh && stored != null) return stored
+        val value = discover()
+        if (value == null) {
+            if (refresh) snapshotsLock.withLock {
+                if (saved.remove(key) != null) changes.trySend(Unit)
+            }
+            return null
+        }
         val encoded = json.encodeToJsonElement(serializer, value)
         snapshotsLock.withLock {
             saved.remove(key)

@@ -1,32 +1,50 @@
 package io.github.kernelpilot.monitor
 
-import java.util.TreeSet
-
 /** Bounded actual-present history, in either the source clock or an aligned relative clock. */
 internal class PresentationHistory {
-    private val frames = TreeSet<Long>()
-    private var source: String? = null
+    private var frames = LongArray(512)
+    private var scratch = LongArray(frames.size)
+    private var size = 0
+    private var source: Any? = null
 
-    fun fps(source: String, presents: List<Long>, nowNs: Long): Float? {
+    fun fps(source: Any, presents: List<Long>, nowNs: Long): Float? =
+        fps(source, presents.toLongArray().also { it.sort() }, nowNs)
+
+    fun fps(source: Any, presents: LongArray, nowNs: Long, count: Int = presents.size): Float? {
         if (source != this.source) {
-            frames.clear()
+            size = 0
             this.source = source
         }
-        frames.addAll(presents)
-        frames.headSet(nowNs - 2 * IDLE_NS).clear()
-        while (frames.size > 512) frames.pollFirst()
-        val last = frames.lastOrNull() ?: return 0f
+        // Merge newest first, retaining overlap once and bounding memory on vendor histories.
+        if (count != 0) {
+            var a = size - 1
+            var b = count - 1
+            var output = scratch.size
+            val cutoff = nowNs - 2 * IDLE_NS
+            while (output > 0 && (a >= 0 || b >= 0)) {
+                val value = if (a >= 0 && (b < 0 || frames[a] >= presents[b])) frames[a--] else presents[b--]
+                if (value < cutoff) break
+                if (output == scratch.size || value != scratch[output]) scratch[--output] = value
+            }
+            size = scratch.size - output
+            scratch.copyInto(scratch, startIndex = output)
+            val previous = frames
+            frames = scratch
+            scratch = previous
+        }
+        if (size == 0) return 0f
+        val last = frames[size - 1]
         if (nowNs - last >= IDLE_NS) return 0f
         var first = last
-        var count = 0
-        for (present in frames.descendingSet()) {
+        var i = size - 1
+        while (i > 0) {
+            val present = frames[i - 1]
             if (last - present > WINDOW_NS || first - present >= IDLE_NS) break
             first = present
-            count++
+            i--
         }
-        // A single present doesn't establish cadence. Two actual presents establish one interval.
-        if (count < 2 || last == first) return null
-        return ((count - 1) * 1_000_000_000.0 / (last - first)).toFloat()
+        val intervals = size - 1 - i
+        return if (intervals == 0) null else (intervals * 1_000_000_000.0 / (last - first)).toFloat()
     }
 
     private companion object {
@@ -42,18 +60,29 @@ internal class DisplayFrameHistory {
     private var lastAdvance = 0L
     private var timeline = 0L
     private val history = PresentationHistory()
+    private var lastLines: List<String>? = null
+    private var content = LongArray(64)
+    var periodNs: Long? = null
+        private set
+    var retainedSpanNs = 0L
+        private set
 
     fun fps(lines: List<String>, nowNs: Long): Float? {
         val count = lines.firstOrNull { it.startsWith("Number of display frames") }
             ?.substringAfter(':')?.trim()?.toIntOrNull() ?: return null
-        val frames = parse(lines)
+        val frames = if (lines == lastLines) previous else parse(lines)
         if (frames.isEmpty()) {
             if (count != 0) return null
             previous = emptyList()
+            lastLines = lines
+            retainedSpanNs = 0L
+            periodNs = null
             timeline++
             return 0f
         }
-        if (frames != previous) {
+        lastLines = lines
+        retainedSpanNs = if (frames.size >= 24) frames.last().timeNs - frames.first().timeNs else 0L
+        if (frames !== previous && frames != previous) {
             val oldAnchors = anchors(previous)
             val matches = anchors(frames).mapNotNull { (key, time) ->
                 oldAnchors[key]?.let { it - time }
@@ -78,11 +107,17 @@ internal class DisplayFrameHistory {
         val newest = frames.last().timeNs + previousOffset
         val elapsed = (nowNs - lastAdvance).coerceAtLeast(0)
         val alreadySeen = if (lastTimeline == timeline) lastDisplay else Long.MIN_VALUE
-        val content = frames.filter { it.content && it.timeNs + previousOffset > alreadySeen }
-            .map { it.timeNs + previousOffset }
+        var appended = 0
+        if (newest > alreadySeen) {
+            if (content.size < frames.size) content = LongArray(frames.size)
+            for (frame in frames) {
+                val timestamp = frame.timeNs + previousOffset
+                if (frame.content && timestamp > alreadySeen) content[appended++] = timestamp
+            }
+        }
         lastTimeline = timeline
         lastDisplay = newest + 30_000L
-        return history.fps("display:$timeline", content, newest + elapsed)
+        return history.fps(timeline, content, newest + elapsed, appended)
     }
 
     private var lastTimeline = -1L
@@ -106,6 +141,8 @@ internal class DisplayFrameHistory {
         var content = false
         var token: Long? = null
         val surfaces = mutableSetOf<Surface>()
+        val visible = HashMap<String, Boolean>()
+        var fastest = Long.MAX_VALUE
 
         fun addFrame() {
             val time = timeNs ?: return
@@ -132,7 +169,11 @@ internal class DisplayFrameHistory {
                 field.startsWith("Present State") && field.substringAfter(':').trim() == "Presented" -> {
                     val currentLayer = layer ?: continue
                     token?.let { surfaces.add(Surface(currentLayer, it)) }
-                    if (isContent(currentLayer)) content = true
+                    if (visible.getOrPut(currentLayer) { isContent(currentLayer) }) content = true
+                }
+                field.startsWith("Vsync Period:") -> {
+                    val period = field.substringAfter(':').trim().toDoubleOrNull()
+                    if (period != null && period in 1.0..100.0) fastest = minOf(fastest, (period * 1_000_000).toLong())
                 }
                 line == field && field.startsWith("Actual") && '|' in field -> {
                     val value = field.substringAfterLast('|').trim().toDoubleOrNull()
@@ -142,6 +183,7 @@ internal class DisplayFrameHistory {
             }
         }
         addFrame()
+        periodNs = fastest.takeUnless { it == Long.MAX_VALUE }
         return frames.values.toList()
     }
 

@@ -62,6 +62,17 @@ class DisplayFrameHistoryTest {
         assertEquals(0f, surface.fps("new", listOf(next), next + 900_000_000L)!!, .01f)
     }
 
+    @Test fun overlappingAndOverwritten185HzHistoriesKeepTheActualRate() {
+        val period = 1000.0 / 185
+        fun dump(first: Int) = timeline(*Array(64) { index ->
+            val relative = "%.2f".format(java.util.Locale.US, index * period)
+            frame(relative, first + index, app)
+        })
+        assertEquals(185f, history.fps(dump(0), now)!!, 0.1f)
+        assertEquals(185f, history.fps(dump(46), now + 250_000_000L)!!, 0.1f)
+        assertEquals(185f, history.fps(dump(140), now + 760_000_000L)!!, 0.1f)
+    }
+
     private fun timeline(vararg frames: List<String>): List<String> =
         listOf("Number of display frames : " + frames.size) + frames.flatMap { it }
 

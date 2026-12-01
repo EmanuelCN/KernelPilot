@@ -148,11 +148,14 @@ object Gpu {
     private fun kgslClockKhz(path: String, raw: String?): Long? =
         if (raw?.trim()?.toLongOrNull() == 0L) 0L else freqToSample(path, raw)
 
-    internal suspend fun readKgslClock(io: KernelIo, nodes: GpuNodes, primaryRaw: String?): Long? {
+    internal suspend fun readKgslClock(
+        io: KernelIo, nodes: GpuNodes, primaryRaw: String?,
+        readFallbacks: suspend (Collection<String>) -> Map<String, String?> = { io.readMany(it) },
+    ): Long? {
         // A readable zero is a valid current-clock sample. Only unreadable or malformed
         // samples fall back to another getter, which may report a stale nonzero rate.
         nodes.curFreq?.let { kgslClockKhz(it, primaryRaw) }?.let { return it }
-        val fallback = io.readMany(nodes.frequencyFallbacks)
+        val fallback = readFallbacks(nodes.frequencyFallbacks)
         return nodes.frequencyFallbacks.firstNotNullOfOrNull { kgslClockKhz(it, fallback[it]) }
     }
 

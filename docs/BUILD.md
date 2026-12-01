@@ -1,7 +1,7 @@
 # Build and install
 
 Use JDK 17 or newer and install Android SDK platform `android-37.2`
-and SDK Build Tools `37.0.0`. Set `ANDROID_HOME` or set `sdk.dir` in
+with SDK Build Tools `37.0.0` and Android NDK `28.2.13676358`. Set `ANDROID_HOME` or set `sdk.dir` in
 a local `local.properties` file. The Gradle wrapper and version catalog
 pin the toolchain and dependencies. Windows builds use `gradlew.bat`.
 

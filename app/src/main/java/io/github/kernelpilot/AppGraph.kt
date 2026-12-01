@@ -75,7 +75,10 @@ class AppGraph(context: Context) {
     // emulator renders representative hardware through the real readers. Release builds and
     // debug builds without the tree read the real kernel; writes still need root either way.
     private val fixturePrefix = if (BuildConfig.DEBUG) File(app.filesDir, "fixture").takeIf { File(it, "sys").isDirectory }?.path.orEmpty() else ""
-    val io = KernelIo(priv, prefix = fixturePrefix, guard = nodeGuard)
+    private val monitorExecutable = if (Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" && android.os.Process.is64Bit()) {
+        File(app.applicationInfo.nativeLibraryDir, "libkernelpilot_monitor.so").takeIf(File::isFile)
+    } else null
+    val io = KernelIo(priv, prefix = fixturePrefix, guard = nodeGuard, monitorExecutable = monitorExecutable)
     val tunables = TunableRepository(io)
     internal val kernelModules = KernelModules.Repository(priv)
     val settings = Settings(app)
@@ -149,10 +152,10 @@ class AppGraph(context: Context) {
         discovered
     }
 
-    val monitor = Monitor(io, scope, discoverGpu = {
-        onLane(Lane.DISCOVERY) { sections.provider("gpu", priv.isRoot, GpuNodes.serializer()) { Gpu.discover(io) } }
-    }, discoverBus = {
-        onLane(Lane.DISCOVERY) { sections.provider("bus-v2", priv.isRoot, Bus.Nodes.serializer()) { Bus.discover(io) } }
+    val monitor = Monitor(io, scope, discoverGpu = { refresh ->
+        onLane(Lane.DISCOVERY) { sections.provider("gpu", priv.isRoot, GpuNodes.serializer(), refresh) { Gpu.discover(io) } }
+    }, discoverBus = { refresh ->
+        onLane(Lane.DISCOVERY) { sections.provider("bus-v2", priv.isRoot, Bus.Nodes.serializer(), refresh) { Bus.discover(io) } }
     }) { topology() }
     internal val activityVisible = MutableStateFlow(false)
     internal val recorder by lazy { PerformanceRecorder(this) }
@@ -172,6 +175,7 @@ class AppGraph(context: Context) {
             priv.state.map { it == RootState.GRANTED }.distinctUntilChanged().collect { next ->
                 if (next == granted) return@collect
                 granted = next
+                io.invalidateMonitoring()
                 monitor.invalidate()
                 sections.clear()
             }

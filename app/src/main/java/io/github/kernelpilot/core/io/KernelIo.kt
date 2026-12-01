@@ -50,9 +50,16 @@ class KernelIo(
     val guard: NodeGuard = NodeGuard.InMemory(),
     private val readTimeoutMs: Long = READ_TIMEOUT_MS,
     private val unverifiedTimeoutMs: Long = UNVERIFIED_TIMEOUT_MS,
+    monitorExecutable: File? = null,
 ) {
 
     private val shellTextPaths = TEXT_READ_PATHS.joinToString("|") { "*MIRBSD*:${q(prefix)}$it" }
+
+    private val nativeMonitor = monitorExecutable?.takeIf { prefix.isEmpty() }?.let {
+        NativeMonitor(it, { priv.isRoot })
+    }
+
+    internal fun invalidateMonitoring() { nativeMonitor?.invalidate() }
 
     fun file(path: String) = File(prefix + path)
 
@@ -132,6 +139,50 @@ class KernelIo(
     }
 
     suspend fun read(path: String): String? = readMany(listOf(path))[path]
+
+    /**
+     * Recurring values need neither writable flags nor discovery metadata. Only this entry point
+     * admits native reads. The ordinary reader still owns guarded nodes and fallback.
+     */
+    internal suspend fun readMonitoring(paths: Collection<String>): Map<String, String?> {
+        val worker = nativeMonitor
+        if (worker == null || !priv.isRoot || coroutineContext[Memo] != null) return readMany(paths)
+        return withContext(Dispatchers.IO) {
+            val result = LinkedHashMap<String, String?>(paths.size)
+            val native = ArrayList<String>(paths.size)
+            val shell = LinkedHashSet<String>()
+            for (path in paths) {
+                if (path in result) continue
+                result[path] = null
+                if (!monitorReadable(path)) continue
+                if (isGuarded(path) || (!path.startsWith("/sys/") && !path.startsWith("/proc/"))) {
+                    shell += path
+                    continue
+                }
+                val direct = directRead(path)
+                if (direct == null) native += path else result[path] = direct.trim()
+            }
+            for (batch in native.chunked(NativeMonitor.MAX_PATHS)) {
+                val read = worker.read(batch, readTimeoutMs, ::monitorReadable) { path, idleMs ->
+                    if (idleMs >= minOf(unverifiedTimeoutMs, readTimeoutMs * 3 / 4)) {
+                        guard.quarantine(listOf(path), "Kernel read timed out")
+                    } else {
+                        interrupted += path
+                    }
+                }
+                if (read == null) shell += batch else {
+                    result.putAll(read.values)
+                    shell += read.fallback
+                }
+            }
+            if (shell.isNotEmpty()) result.putAll(readMany(shell))
+            result
+        }
+    }
+
+    internal fun monitoringBatchable(path: String): Boolean = !isGuarded(path)
+
+    private fun monitorReadable(path: String): Boolean = !guard.quarantined(path) && path !in interrupted
 
     /** Reads many nodes; values are trimmed. Missing or unreadable nodes map to null. */
     suspend fun readMany(paths: Collection<String>, bounded: Boolean = false,

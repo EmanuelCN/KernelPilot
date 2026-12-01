@@ -257,7 +257,7 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
             if (now >= start && values.isNotEmpty()) samples.trySend(TelemetryPoint(now - start, values))
         }
         launch {
-            graph.monitor.cpu.collect { cpu ->
+            graph.monitor.recordingCpu.collect { cpu ->
                 emit(buildMap {
                     metric("load.cpu", cpu.totalLoad)
                     metric("freq.cpu", cpu.cores.filter { it.online }.mapNotNull { it.freqKhz }.average())
@@ -271,7 +271,7 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
             }
         }
         launch {
-            graph.monitor.gpu.collect { gpu ->
+            graph.monitor.gpuReadings.collect { gpu ->
                 if (gpu != null) emit(buildMap {
                     metric("load.gpu", gpu.load)
                     metric("freq.gpu", gpu.freqKhz)
@@ -285,7 +285,7 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
             }
         }
         launch {
-            graph.monitor.memory.collect { memory ->
+            graph.monitor.memoryReadings.collect { memory ->
                 emit(buildMap {
                     memory.totalKb?.let { total -> memory.availKb?.let { metric("memory.ram", (total - it) * 1024) } }
                     memory.swapTotalKb?.let { total -> memory.swapFreeKb?.let { metric("memory.swap", (total - it) * 1024) } }
@@ -293,13 +293,13 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
             }
         }
         launch {
-            graph.monitor.swaps.collect { snapshot ->
+            graph.monitor.recordingSwaps.collect { snapshot ->
                 val zram = snapshot.devices.filter { it.kind == io.github.kernelpilot.monitor.SwapKind.ZRAM }
                 if (zram.isNotEmpty()) emit(mapOf("memory.zram" to zram.sumOf { it.usedKb }.toDouble() * 1024))
             }
         }
         launch {
-            graph.monitor.bus.collect { bus ->
+            graph.monitor.recordingBus.collect { bus ->
                 if (bus != null) emit(buildMap {
                     metric(if (bus.bandwidth) "bandwidth.memory" else "freq.memory", bus.curKhz)
                     metric("rate.memory", bus.dataRate)

@@ -21,7 +21,6 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.os.SystemClock
 import android.os.Trace
 import android.provider.Settings as AndroidSettings
 import android.view.Gravity
@@ -61,6 +60,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -353,7 +353,6 @@ class PerfMonService : Service() {
         }.distinctUntilChanged()
         val cadence = st.flow(Settings.refreshMs).map { it.coerceAtLeast(250) }.distinctUntilChanged()
         val fps = MutableStateFlow<Float?>(null)
-        val extras = MutableStateFlow(ExtraMetrics())
         // FPS can require several privileged calls. CPU/GPU/RAM emissions cannot cancel the sample.
         scope.launch {
             combine(visibleConfig.map { it?.fps == true }.distinctUntilChanged(), cadence, graph.priv.state) { enabled, ms, root ->
@@ -362,57 +361,55 @@ class PerfMonService : Service() {
                 fps.value = null
                 if (ms == null) return@collectLatest
                 val source = FpsSource(graph.priv)
+                @Suppress("DEPRECATION")
+                val displayHz = wm.defaultDisplay.supportedModes.maxOfOrNull { it.refreshRate } ?: 0f
                 while (isActive) {
-                    val started = SystemClock.elapsedRealtime()
                     val measured = withContext(Dispatchers.Default) { source.sample() }
                     fps.value = measured
                     if (BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
                         Trace.setCounter("PerfMon presentation FPS x100", measured?.let { (it * 100).toLong() } ?: -1)
                     }
-                    val interval = if (source.hasDisplayTimeline && ms <= 1000) 400L else ms.coerceAtLeast(1000)
-                    delay((interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(100))
+                    delay(source.nextDelayMs(ms, displayHz))
                 }
             }
         }
-        scope.launch {
-            val enabled = visibleConfig.map { Triple(it?.temp == true, it?.power == true, it?.batteryTemp == true) }.distinctUntilChanged()
-            combine(enabled, cadence) { metrics, ms -> metrics to ms }
-                .collectLatest { (metrics, ms) ->
-                    val (temperature, power, batteryTemp) = metrics
-                    if (!temperature && !power && !batteryTemp) {
-                        extras.value = ExtraMetrics()
-                        return@collectLatest
-                    }
-                    while (isActive) {
-                        extras.value = withContext(Dispatchers.IO) {
-                            val battery = when {
-                                power -> BatteryReader.read(this@PerfMonService)
-                                batteryTemp -> BatteryReader.batteryIntent(this@PerfMonService)?.let(BatteryReader::state)
-                                else -> null
-                            }
-                            ExtraMetrics(
-                                if (temperature) graph.monitor.cpuTemperature() else null,
-                                battery?.watts,
-                                battery?.tempC,
-                            )
+        val temperature = visibleConfig.map { it?.temp == true }.distinctUntilChanged()
+            .flatMapLatest { if (it) graph.monitor.cpuTemperature else flowOf(null) }
+        val battery = combine(visibleConfig.map { Pair(it?.power == true, it?.batteryTemp == true) }
+            .distinctUntilChanged(), cadence) { metrics, ms -> metrics to ms }.flatMapLatest { (metrics, ms) ->
+                val (power, batteryTemp) = metrics
+                if (!power && !batteryTemp) flowOf(null) else flow<BatteryNow?> {
+                    while (true) {
+                        val sample = withContext(Dispatchers.IO) {
+                            BatteryReader.read(this@PerfMonService, includeCurrent = power)
                         }
+                        emit(sample)
                         delay(ms)
                     }
                 }
-        }
-        val cpu = visibleConfig.map { it?.cpus == true }.distinctUntilChanged()
-            .flatMapLatest { if (it) graph.monitor.cpu else flowOf(null) }
+            }
+        val extras = combine(temperature, battery) { temp, sample ->
+            ExtraMetrics(temp, sample?.watts, sample?.tempC)
+        }.distinctUntilChanged()
+        val cpu = visibleConfig.map { cfg -> cfg?.takeIf { it.cpus }?.let { it.freq to it.load } }
+            .distinctUntilChanged()
+            .flatMapLatest { options -> if (options == null) flowOf(null) else graph.monitor.overlayCpu(options.first, options.second) }
         val gpu = visibleConfig.map { it?.gpu == true }.distinctUntilChanged()
-            .flatMapLatest { if (it) graph.monitor.gpu else flowOf(null) }
+            .flatMapLatest { if (it) graph.monitor.overlayGpu else flowOf(null) }
         val memory = visibleConfig.map { it?.ram == true }.distinctUntilChanged()
-            .flatMapLatest { if (it) graph.monitor.memory else flowOf(null) }
+            .flatMapLatest { if (it) graph.monitor.memoryReadings else flowOf(null) }
         val bus = visibleConfig.map { it?.bus == true }.distinctUntilChanged()
-            .flatMapLatest { if (it) graph.monitor.bus else flowOf(null) }
+            .flatMapLatest { if (it) graph.monitor.overlayBus else flowOf(null) }
         val hardware = combine(cpu, gpu, memory, ::Triple)
+        val rows = combine(visibleConfig, hardware, extras, bus) { cfg, hw, extra, busSample ->
+            if (cfg == null) emptyList() else render(cfg, hw.first, hw.second, hw.third, extra, busSample)
+        }.distinctUntilChanged()
+        val fpsRow = combine(visibleConfig.map { it?.fps == true }.distinctUntilChanged(), fps) { enabled, rate ->
+            if (enabled) "FPS" to (rate?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "—") else null
+        }.distinctUntilChanged()
         scope.launch {
-            combine(config, hardware, fps, extras, bus, ::DisplaySample).collect { (cfg, hw, rate, extra, busSample) ->
-                val (cpu, gpu, memory) = hw
-                if (interactive.value) v.lines = render(cfg, cpu, gpu, memory, rate, extra, busSample)
+            combine(rows, fpsRow) { values, rate -> if (rate == null) values else values + rate }.collect {
+                if (interactive.value && !recordingOverlay.value) v.lines = it
             }
         }
         scope.launch {
@@ -453,13 +450,9 @@ class PerfMonService : Service() {
     )
 
     private data class ExtraMetrics(val temp: Float? = null, val watts: Double? = null, val batteryTemp: Float? = null)
-    private data class DisplaySample(
-        val config: Config, val hardware: Triple<CpuSample?, GpuSample?, MemSample?>,
-        val fps: Float?, val extras: ExtraMetrics, val bus: BusSample?,
-    )
 
     private suspend fun render(
-        cfg: Config, c: CpuSample?, g: GpuSample?, m: MemSample?, fps: Float?, extras: ExtraMetrics, bus: BusSample?,
+        cfg: Config, c: CpuSample?, g: GpuSample?, m: MemSample?, extras: ExtraMetrics, bus: BusSample?,
     ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
         if (cfg.cpus && c != null) {
@@ -498,7 +491,6 @@ class PerfMonService : Service() {
         if (cfg.temp && extras.temp != null) out += "TEMP" to Format.temperature(extras.temp, cfg.fahr)
         if (cfg.batteryTemp) out += "BAT" to Format.temperature(extras.batteryTemp, cfg.batteryFahr)
         if (cfg.power) out += "PWR" to (extras.watts?.let { String.format(java.util.Locale.US, "%+.2f W", it) } ?: "—")
-        if (cfg.fps) out += "FPS" to (fps?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "—")
         return out
     }
 

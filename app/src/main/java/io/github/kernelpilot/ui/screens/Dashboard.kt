@@ -199,14 +199,14 @@ private fun powerProfileCapacity(ctx: Context): Int? = runCatching {
 // The entry outlives Dashboard's composition. Keep its last samples for the first layout
 // on return while letting the shared monitor stop sampling when there are no subscribers.
 private class DashboardModel : ViewModel() {
-    private fun <T> SharedFlow<T>.retainLatest() =
-        stateIn(viewModelScope, SharingStarted.WhileSubscribed(), replayCache.lastOrNull())
+    private fun <T> kotlinx.coroutines.flow.Flow<T>.retainLatest(graphs: SharedFlow<T>) =
+        stateIn(viewModelScope, SharingStarted.WhileSubscribed(), graphs.replayCache.lastOrNull())
 
-    val cpu = graph.monitor.cpu.retainLatest()
-    val gpu = graph.monitor.gpu.retainLatest()
-    val memory = graph.monitor.memory.retainLatest()
-    val swaps = graph.monitor.swaps.retainLatest()
-    val bus = graph.monitor.bus.retainLatest()
+    val cpu = graph.monitor.cpuReadings.retainLatest(graph.monitor.cpu)
+    val gpu = graph.monitor.gpuReadings.retainLatest(graph.monitor.gpu)
+    val memory = graph.monitor.memoryReadings.retainLatest(graph.monitor.memory)
+    val swaps = graph.monitor.swapReadings.retainLatest(graph.monitor.swaps)
+    val bus = graph.monitor.busReadings.retainLatest(graph.monitor.bus)
 }
 
 @Composable

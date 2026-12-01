@@ -17,6 +17,9 @@ import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.kernel.Processes
 import io.github.kernelpilot.kernel.Thermal
 import io.github.kernelpilot.kernel.Wakelocks
+import io.github.kernelpilot.monitor.SamplingDemand.Companion.DETAILS
+import io.github.kernelpilot.monitor.SamplingDemand.Companion.HISTORY
+import io.github.kernelpilot.monitor.SamplingDemand.Companion.READ
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -87,6 +90,8 @@ class Ring(private val capacity: Int) {
     }
 }
 
+private fun Ring.published(graph: Boolean): Series = if (graph) snapshot() else Series.EMPTY
+
 data class CoreSample(
     val cpu: Int, val online: Boolean, val freqKhz: Long?, val load: Float?, val history: Series,
     val frequencyHistory: Series, val minKhz: Long?, val maxKhz: Long?,
@@ -155,13 +160,29 @@ data class ProcessSample(val rows: List<Processes.Row>, val available: Boolean)
 class Monitor(
     private val io: KernelIo,
     private val scope: CoroutineScope,
-    private val discoverGpu: suspend () -> GpuNodes?,
-    private val discoverBus: suspend () -> Bus.Nodes?,
+    private val discoverGpu: suspend (Boolean) -> GpuNodes?,
+    private val discoverBus: suspend (Boolean) -> Bus.Nodes?,
     private val topology: suspend () -> CpuTopology,
 ) {
 
+    private companion object {
+        val CPU_STAT = listOf("/proc/stat")
+        val MEMINFO = listOf("/proc/meminfo")
+        val DISKSTATS = listOf("/proc/diskstats")
+        val SWAPS_ONLY = listOf("/proc/swaps")
+        val SWAPS = listOf("/proc/swaps", "/sys/module/zswap/parameters/enabled")
+        const val CPU_CORES = 8
+        const val CPU_LOAD = 16
+        const val CPU_TOTAL = 32
+        const val CPU_CLOCK = 64
+        const val CPU_FULL = READ or CPU_CORES or CPU_LOAD or CPU_TOTAL or CPU_CLOCK or DETAILS
+        const val ALL_CLOCKS = 8
+        const val PROVIDER_RETRY_MS = 60_000L
+    }
+
     /** Global refresh interval in ms (Settings / PerfMon). */
     val intervalMs = MutableStateFlow(1000L)
+    private val reads = MonitoringReads(io, scope)
     private val rootAccess = io.priv.state.map { io.priv.isRoot }.distinctUntilChanged()
 
     private fun <T> ticker(
@@ -173,20 +194,36 @@ class Monitor(
         intervalMs.combine(rootAccess) { ms, _ -> ms }.flatMapLatest { ms ->
             flow {
                 val interval = ms.coerceAtLeast(minIntervalMs)
-                var cadence = firstIntervalMs?.coerceAtMost(interval) ?: interval
+                var priming = firstIntervalMs != null
                 while (true) {
                     val start = SystemClock.elapsedRealtime()
                     emit(block())
-                    delay((cadence - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(100L))
-                    cadence = interval
+                    val next = if (priming) start + checkNotNull(firstIntervalMs).coerceAtMost(interval)
+                        else nextSamplingDeadline(start, interval)
+                    delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(100L))
+                    priming = false
                 }
             }
         }.onStart { onResume() } // Clear chart history after a pause while the numeric snapshot still replays.
             .shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 1500, replayExpirationMillis = 0), replay = 1)
 
+    private fun <T> stream(
+        demand: Int = READ or DETAILS,
+        firstIntervalMs: Long? = null,
+        onResume: () -> Unit,
+        sample: suspend (Int) -> T,
+    ): SampleStream<T> = SampleStream(scope, demand,
+        { block -> ticker(firstIntervalMs = firstIntervalMs, onResume = onResume, block = block) }, sample)
+
     /** Forgets discovered nodes (root access changed what is visible); the next sample finds them again. */
     fun invalidate() {
-        gpuResolved = false; busResolved = false; zones = null; ioDevs = null
+        gpuResolved = false
+        busResolved = false
+        gpuMisses = 0
+        busMisses = 0
+        zones = null
+        ioDevs = null
+        cpuTemperatureReader.invalidate()
     }
 
     // ---- CPU ----
@@ -195,43 +232,91 @@ class Monitor(
     private var prevCpuAt: Long? = null
     private var prevStat: Map<String, Parse.CpuTimes> = emptyMap()
 
-    val cpu: SharedFlow<CpuSample> = ticker(firstIntervalMs = 250, onResume = {
+    private data class CoreNodes(val id: Int, val freq: String, val online: String, val stat: String)
+    private data class PolicyNodes(val name: String, val min: String, val max: String)
+    private class CpuPlan(val topology: CpuTopology) {
+        val cores = topology.possible.map { CoreNodes(it, Cpu.curFreqPath(it), Cpu.onlinePath(it), "cpu$it") }
+        val policies = topology.clusters.associate { it.dir to
+            PolicyNodes(it.name, "${it.dir}/scaling_min_freq", "${it.dir}/scaling_max_freq") }
+        val corePaths = cores.flatMap { listOf(it.freq, it.online) }
+        val full = corePaths + policies.values.flatMap { listOf(it.min, it.max) } + "/proc/stat"
+        val loads = corePaths + "/proc/stat"
+        val onlineLoads = cores.map { it.online } + "/proc/stat"
+    }
+    private var cpuPlan: CpuPlan? = null
+
+    private val cpuStream = stream(CPU_FULL, firstIntervalMs = 250, onResume = {
         coreRings.clear()
         coreFrequencies.clear()
         prevCpuAt = null
         prevStat = emptyMap()
-    }) {
-        val topo = topology()
-        val cpus = topo.possible
-        val limitPaths = topo.clusters.flatMap { listOf("${it.dir}/scaling_min_freq", "${it.dir}/scaling_max_freq") }
-        val paths = cpus.flatMap { listOf(Cpu.curFreqPath(it), Cpu.onlinePath(it)) } + limitPaths + "/proc/stat"
-        val v = io.readMany(paths)
+    }) { demand ->
+        val perCore = demand and CPU_CORES != 0
+        val perCoreLoad = demand and CPU_LOAD != 0
+        val bounds = demand and DETAILS != 0
+        val clockNeeded = demand and CPU_CLOCK != 0
+        val statNeeded = demand and CPU_TOTAL != 0 || perCoreLoad
+        val graph = demand and HISTORY != 0
+        val plan = if (perCore) {
+            val topo = topology()
+            cpuPlan?.takeIf { it.topology === topo } ?: CpuPlan(topo).also { cpuPlan = it }
+        } else null
+        val paths = when {
+            plan == null -> CPU_STAT
+            bounds -> plan.full
+            !clockNeeded -> plan.onlineLoads
+            statNeeded -> plan.loads
+            else -> plan.corePaths
+        }
+        val v = reads.read(paths)
+        // The online file is absent on some kernels. CPU 0 is always the existing
+        // fallback; other cores need their clock only when online status is unavailable.
+        val fallbackCores = if (!clockNeeded && plan != null) {
+            plan.cores.filter { it.id != 0 && v[it.online] == null }.map { it.freq }
+        } else emptyList()
+        val fallback = reads.read(fallbackCores)
         val now = SystemClock.elapsedRealtime()
         val interval = intervalMs.value
-        val stat = Parse.procStat(v["/proc/stat"])
+        val stat = if (statNeeded) Parse.procStat(v["/proc/stat"], aggregateOnly = !perCoreLoad) else emptyMap()
         val previous = if (prevCpuAt?.let { now - it <= interval * 5 / 2 } == true) prevStat else emptyMap()
-        val cores = cpus.map { c ->
-            val freq = v[Cpu.curFreqPath(c)]?.toLongOrNull()?.takeIf { it > 0 }
-            val online = v[Cpu.onlinePath(c)]?.trim()?.let { it == "1" } ?: (freq != null || c == 0)
-            val load = if (online) Parse.load(previous["cpu$c"], stat["cpu$c"]) else null
-            val ring = coreRings.getOrPut(c) { Ring(30) }
-            val clocks = coreFrequencies.getOrPut(c) { Ring(30) }
+        val cores = plan?.cores.orEmpty().map { core ->
+            val c = core.id
+            val freq = (v[core.freq] ?: fallback[core.freq])?.toLongOrNull()?.takeIf { it > 0 }
+            // Even load-only subscribers need frequency when the online node is absent.
+            val online = v[core.online]?.let { it == "1" } ?: (freq != null || c == 0)
+            val load = if (online && perCoreLoad) Parse.load(previous[core.stat], stat[core.stat]) else null
+            val ring = if (perCoreLoad) coreRings.getOrPut(c) { Ring(30) }.also {
+                it.add(now, load ?: Float.NaN, interval)
+            } else null
             val current = freq.takeIf { online }
-            ring.add(now, load ?: Float.NaN, interval)
-            clocks.add(now, current?.toFloat() ?: Float.NaN, interval)
-            val cluster = topo.clusterOf(c)
-            val min = cluster?.let { v["${it.dir}/scaling_min_freq"]?.toLongOrNull()?.takeIf { it > 0 } ?: it.minKhz ?: it.frequencies.firstOrNull() }
-            val max = cluster?.let { v["${it.dir}/scaling_max_freq"]?.toLongOrNull()?.takeIf { it > 0 } ?: it.maxKhz ?: it.frequencies.lastOrNull() }
-            CoreSample(c, online, current, load, ring.snapshot(), clocks.snapshot(), min, max)
+            val clocks = if (clockNeeded) coreFrequencies.getOrPut(c) { Ring(30) }.also {
+                it.add(now, current?.toFloat() ?: Float.NaN, interval)
+            } else null
+            val cluster = if (bounds) plan?.topology?.clusterOf(c) else null
+            val policy = cluster?.let { plan?.policies?.get(it.dir) }
+            val min = cluster?.let { v[policy?.min]?.toLongOrNull()?.takeIf { it > 0 } ?: it.minKhz ?: it.frequencies.firstOrNull() }
+            val max = cluster?.let { v[policy?.max]?.toLongOrNull()?.takeIf { it > 0 } ?: it.maxKhz ?: it.frequencies.lastOrNull() }
+            CoreSample(c, online, current, load, if (graph && ring != null) ring.snapshot() else Series.EMPTY,
+                clocks?.published(graph) ?: Series.EMPTY, min, max)
         }
         val total = Parse.load(previous["cpu"], stat["cpu"])
-        prevStat = stat
-        prevCpuAt = now
-        val clusterMax = topo.clusters.map { cluster ->
-            cluster.name to v["${cluster.dir}/scaling_max_freq"]?.toLongOrNull()?.takeIf { it > 0 }
+        if (statNeeded) {
+            prevStat = stat
+            prevCpuAt = now
         }
+        val clusterMax = if (bounds) plan?.policies?.values.orEmpty().map { policy ->
+            policy.name to v[policy.max]?.toLongOrNull()?.takeIf { it > 0 }
+        } else emptyList()
         CpuSample(cores, total, clusterMax)
     }
+
+    val cpu = cpuStream.graphs
+    internal val cpuReadings = cpuStream.readings()
+    internal val recordingCpu = cpuStream.readings(READ or CPU_CORES or CPU_LOAD or CPU_TOTAL or CPU_CLOCK)
+    internal fun overlayCpu(frequency: Boolean, load: Boolean): Flow<CpuSample> = cpuStream.readings(
+        if (!frequency && !load) READ or CPU_TOTAL else READ or CPU_CORES or
+            (if (load) CPU_LOAD else 0) or (if (frequency) CPU_CLOCK else 0),
+    )
 
     // ---- GPU ----
     @Volatile private var gpuNodes: GpuNodes? = null
@@ -240,12 +325,17 @@ class Monitor(
     fun cachedGpuNodes(): GpuNodes? = gpuNodes.takeIf { gpuWasRoot == io.priv.isRoot }
     @Volatile private var gpuResolved = false
     private var gpuResolvedAt = 0L
+    @Volatile private var gpuMisses = 0
+    private var gpuRevalidatedAt = -PROVIDER_RETRY_MS
     private val gpuMutex = Mutex()
     suspend fun gpuNodes(): GpuNodes? = gpuMutex.withLock {
         val root = io.priv.isRoot
         val now = SystemClock.elapsedRealtime()
-        if (!gpuResolved || gpuWasRoot != root || now - gpuResolvedAt >= 60_000L) {
-            gpuNodes = discoverGpu()
+        val refresh = gpuMisses >= 3 && now - gpuRevalidatedAt >= PROVIDER_RETRY_MS
+        if (!gpuResolved || gpuWasRoot != root || now - gpuResolvedAt >= PROVIDER_RETRY_MS || refresh) {
+            gpuNodes = discoverGpu(refresh)
+            if (refresh) gpuRevalidatedAt = now
+            gpuMisses = 0
             gpuWasRoot = root
             gpuResolvedAt = now
             gpuResolved = true
@@ -255,22 +345,32 @@ class Monitor(
 
     private val gpuRing = Ring(60)
     private val gpuFrequencies = Ring(60)
-    val gpu: SharedFlow<GpuSample?> = ticker(onResume = {
+    private class GpuPlan(val nodes: GpuNodes) {
+        val frequencyPaths = nodes.frequencyPaths
+        val utilizationPaths = nodes.utilizationPaths
+        val current = (if (nodes.adapter == GpuAdapter.KGSL) listOfNotNull(nodes.curFreq)
+            else frequencyPaths) + utilizationPaths
+        val detailed = current + listOfNotNull(nodes.maxLimit, nodes.minLimit, nodes.thermalLimit, nodes.gmuConstraints)
+    }
+    private var gpuPlan: GpuPlan? = null
+
+    private val gpuStream = stream<GpuSample?>(onResume = {
         gpuRing.clear()
         gpuFrequencies.clear()
-    }) {
-        val n = gpuNodes() ?: return@ticker null
-        val primaryPaths = if (n.adapter == GpuAdapter.KGSL) listOfNotNull(n.curFreq) else n.frequencyPaths
-        val v = io.readMany(primaryPaths + n.utilizationPaths +
-            listOfNotNull(n.maxLimit, n.minLimit, n.thermalLimit, n.gmuConstraints))
-        val load = n.utilizationPaths.firstNotNullOfOrNull { Gpu.parseBusy(n, it, v[it]) }
+    }) { demand ->
+        val n = gpuNodes() ?: return@stream null
+        val graph = demand and HISTORY != 0
+        val detailed = demand and DETAILS != 0
+        val plan = gpuPlan?.takeIf { it.nodes === n } ?: GpuPlan(n).also { gpuPlan = it }
+        val v = reads.read(if (detailed) plan.detailed else plan.current)
+        val load = plan.utilizationPaths.firstNotNullOfOrNull { Gpu.parseBusy(n, it, v[it]) }
         val stackClock = Gpu.stackClock(v[Gpu.STATUS])
         val split = Gpu.hasStackDomain(n, v[Gpu.STATUS])
-        val clocks = if (split) n.frequencyPaths.filter { it == Gpu.STATUS } else n.frequencyPaths
-        val frequency = if (n.adapter == GpuAdapter.KGSL) Gpu.readKgslClock(io, n, v[n.curFreq])
+        val clocks = if (split) listOf(Gpu.STATUS) else plan.frequencyPaths
+        val frequency = if (n.adapter == GpuAdapter.KGSL) Gpu.readKgslClock(io, n, v[n.curFreq], reads::read)
             else clocks.firstNotNullOfOrNull { Gpu.freqToSample(it, v[it]) }
         val stack = if (split) stackClock
-            ?: n.frequencyPaths.firstNotNullOfOrNull { if (Gpu.isGedClock(it)) Gpu.freqToSample(it, v[it]) else null } else null
+            ?: plan.frequencyPaths.firstNotNullOfOrNull { if (Gpu.isGedClock(it)) Gpu.freqToSample(it, v[it]) else null } else null
         fun issue(paths: List<String>, fallback: ReadIssue?): ReadIssue =
             when {
                 paths.any { !v[it].isNullOrBlank() && v[it] != "0" } -> ReadIssue.INVALID
@@ -278,43 +378,55 @@ class Monitor(
                 paths.isEmpty() -> ReadIssue.MISSING
                 else -> ReadIssue.IO
             }
-        val limits = Gpu.monitorLimits(n, v)
+        val missing = (frequency == null && plan.frequencyPaths.isNotEmpty()) ||
+            (load == null && plan.utilizationPaths.isNotEmpty())
+        gpuMisses = if (missing) (gpuMisses + 1).coerceAtMost(3) else 0
+        val limits = if (detailed) Gpu.monitorLimits(n, v) else null
         val now = SystemClock.elapsedRealtime()
         gpuRing.add(now, load ?: Float.NaN, intervalMs.value)
         gpuFrequencies.add(now, frequency?.toFloat() ?: Float.NaN, intervalMs.value)
-        GpuSample(load, frequency, limits.maxKhz, limits.minKhz, gpuRing.snapshot(),
+        GpuSample(load, frequency, limits?.maxKhz, limits?.minKhz, gpuRing.published(graph),
             if (frequency == null) issue(clocks, n.frequencyIssue) else null,
-            if (load == null) issue(n.utilizationPaths, n.utilizationIssue) else null, gpuFrequencies.snapshot(),
-            stackKhz = stack, stackMaxKhz = limits.stackMaxKhz, stackMinKhz = limits.stackMinKhz,
+            if (load == null) issue(plan.utilizationPaths, n.utilizationIssue) else null, gpuFrequencies.published(graph),
+            stackKhz = stack, stackMaxKhz = limits?.stackMaxKhz, stackMinKhz = limits?.stackMinKhz,
             supportedMinKhz = n.hardwareFrequencies.firstOrNull(), supportedMaxKhz = n.hardwareFrequencies.lastOrNull(),
-            hasRequestedFloor = n.hasRequestedFloor, thermalMaxKhz = limits.thermalMaxKhz)
+            hasRequestedFloor = n.hasRequestedFloor, thermalMaxKhz = limits?.thermalMaxKhz)
 
     }
+
+    val gpu = gpuStream.graphs
+    internal val gpuReadings = gpuStream.readings()
+    internal val overlayGpu = gpuStream.readings(READ)
 
     // ---- Memory ----
     private val memRing = Ring(60)
     private val zswapRing = Ring(60)
-    val memory: SharedFlow<MemSample> = ticker(onResume = { memRing.clear(); zswapRing.clear() }) {
-        val m = Parse.meminfo(io.read("/proc/meminfo"))
+    private val memoryStream = stream(READ, onResume = { memRing.clear(); zswapRing.clear() }) { demand ->
+        val graph = demand and HISTORY != 0
+        val m = Parse.meminfo(reads.read(MEMINFO)["/proc/meminfo"])
         val total = m["MemTotal"]; val avail = m["MemAvailable"] ?: m["MemFree"]?.let { it + (m["Cached"] ?: 0) }
         memRing.add(SystemClock.elapsedRealtime(), if (total != null && avail != null && total > 0) (total - avail).toFloat() / total * 100f else Float.NaN, intervalMs.value)
         val pool = m["Zswap"]?.times(1024)
         val stored = m["Zswapped"]?.times(1024)
         val zswap = if (pool != null || stored != null) {
             zswapRing.add(SystemClock.elapsedRealtime(), pool?.toFloat() ?: Float.NaN, intervalMs.value)
-            ZswapSample(pool, stored, zswapRing.snapshot())
+            ZswapSample(pool, stored, zswapRing.published(graph))
         } else null
-        MemSample(total, avail, m["SwapTotal"], m["SwapFree"], memRing.snapshot(), zswap)
+        MemSample(total, avail, m["SwapTotal"], m["SwapFree"], memRing.published(graph), zswap)
     }
 
+    val memory = memoryStream.graphs
+    internal val memoryReadings = memoryStream.readings()
+
     private val swapRings = SwapKind.entries.associateWith { Ring(60) }
-    val swaps: SharedFlow<SwapSnapshot> = ticker(onResume = { swapRings.values.forEach(Ring::clear) }) {
-        val zswapEnabled = "/sys/module/zswap/parameters/enabled"
-        val values = io.readMany(listOf("/proc/swaps", zswapEnabled))
+    private val swapStream = stream(onResume = { swapRings.values.forEach(Ring::clear) }) { demand ->
+        val graph = demand and HISTORY != 0
+        val details = demand and DETAILS != 0
+        val values = reads.read(if (details) SWAPS else SWAPS_ONLY)
         val entries = Parse.swapDevices(values["/proc/swaps"])
-        val zramStats = entries.filter { it.kind == Parse.SwapDevice.Kind.ZRAM }
-            .associate { it.path to "/sys/block/" + it.path.substringAfterLast('/') + "/mm_stat" }
-        val compressed = io.readMany(zramStats.values)
+        val zramStats = if (details) entries.filter { it.kind == Parse.SwapDevice.Kind.ZRAM }
+            .associate { it.path to "/sys/block/" + it.path.substringAfterLast('/') + "/mm_stat" } else emptyMap()
+        val compressed = reads.read(zramStats.values)
         val now = SystemClock.elapsedRealtime()
         val devices = SwapKind.entries.mapNotNull { kind ->
             val group = entries.filter { it.kind.name == kind.name }
@@ -328,24 +440,33 @@ class Monitor(
             val resident = group.mapNotNull { Parse.longs(compressed[zramStats[it.path]]).getOrNull(2) }
                 .takeIf { it.size == group.size }?.sum()
             ring.add(now, used * 100f / size, intervalMs.value)
-            SwapSample(kind, size, used, resident, ring.snapshot())
+            SwapSample(kind, size, used, resident, ring.published(graph))
         }
-        SwapSnapshot(devices, values[zswapEnabled].equals("Y", true))
+        SwapSnapshot(devices, values["/sys/module/zswap/parameters/enabled"].equals("Y", true))
     }
+
+    val swaps = swapStream.graphs
+    internal val swapReadings = swapStream.readings()
+    internal val recordingSwaps = swapStream.readings(READ)
 
     // ---- DDR bus ----
     @Volatile private var busNodes: Bus.Nodes? = null
 
-    fun cachedBusNodes(): Bus.Nodes? = busNodes
+    fun cachedBusNodes(): Bus.Nodes? = busNodes.takeIf { busWasRoot == io.priv.isRoot }
     @Volatile private var busResolved = false
-    private var busWasRoot = false
+    @Volatile private var busWasRoot = false
     private var busResolvedAt = 0L
+    @Volatile private var busMisses = 0
+    private var busRevalidatedAt = -PROVIDER_RETRY_MS
     private val busMutex = Mutex()
     suspend fun busNodes(): Bus.Nodes? = busMutex.withLock {
         val root = io.priv.isRoot
         val now = SystemClock.elapsedRealtime()
-        if (!busResolved || busWasRoot != root || now - busResolvedAt >= 60_000L) {
-            busNodes = discoverBus()
+        val refresh = busMisses >= 3 && now - busRevalidatedAt >= PROVIDER_RETRY_MS
+        if (!busResolved || busWasRoot != root || now - busResolvedAt >= PROVIDER_RETRY_MS || refresh) {
+            busNodes = discoverBus(refresh)
+            if (refresh) busRevalidatedAt = now
+            busMisses = 0
             busResolved = true
             busWasRoot = root
             busResolvedAt = now
@@ -356,33 +477,70 @@ class Monitor(
     private val busRing = Ring(60)
     private val busClockRings = Bus.ClockDomain.entries.associateWith { Ring(60) }
     private var busSeriesSource: String? = null
-    val bus: SharedFlow<BusSample?> = ticker(onResume = {
+    private class BusPlan(val nodes: Bus.Nodes) {
+        val overlayClocks = nodes.clocks.filter {
+            !it.bandwidth && it.domain != Bus.ClockDomain.INT && it.domain != Bus.ClockDomain.CCI
+        }
+        // These MIF getters form an ordered fallback. Legacy Qualcomm voters
+        // are independent inputs to the peak vote and must all be sampled.
+        val mifFallback = listOfNotNull(nodes.cur?.takeIf { nodes.isMif && nodes.liveMif != null && it != nodes.liveMif })
+        val current = nodes.currentPaths - mifFallback.toSet()
+        val overlay = current.takeUnless { nodes.isBandwidth }.orEmpty() + overlayClocks.flatMap { it.paths }
+        val all = current + listOfNotNull(nodes.dataRatePath) + nodes.clocks.flatMap { it.paths }
+        val detailed = all + listOfNotNull(nodes.max, nodes.min)
+        val bandwidth = nodes.clocks.filter { it.bandwidth }.mapTo(mutableSetOf()) { it.domain }
+    }
+    private var busPlan: BusPlan? = null
+
+    private val busStream = stream<BusSample?>(READ or DETAILS or ALL_CLOCKS, onResume = {
         busRing.clear()
         busClockRings.values.forEach(Ring::clear)
-    }) {
-        val n = busNodes() ?: return@ticker null
-        val v = io.readMany(n.currentPaths + listOfNotNull(n.max, n.min, n.dataRatePath) + n.clocks.flatMap { it.paths })
-        val cur = n.current(v)
+    }) { demand ->
+        val n = busNodes() ?: return@stream null
+        val graph = demand and HISTORY != 0
+        val plan = busPlan?.takeIf { it.nodes === n } ?: BusPlan(n).also { busPlan = it }
+        val allClocks = demand and ALL_CLOCKS != 0
+        val v = reads.read(when {
+            demand and DETAILS != 0 -> plan.detailed
+            allClocks -> plan.all
+            else -> plan.overlay
+        })
+        val sampleDdr = allClocks || !n.isBandwidth
+        val cur = if (sampleDdr) n.current(v) ?: n.current(reads.read(plan.mifFallback)) else null
         val dataRate = Bus.parseDataRate(v[n.dataRatePath])
         val (reportedMin, reportedMax) = n.devfreqBounds(v)
         val min = if (n.isMif) n.hardwareMin else reportedMin ?: n.hardwareMin.takeUnless { n.isDvfsrc }
         val max = if (n.isMif) n.hardwareMax else reportedMax ?: n.hardwareMax.takeUnless { n.isDvfsrc }
         val now = SystemClock.elapsedRealtime()
         val seriesSource = if (dataRate != null || n.isDvfsrc || n.cur == n.dataRatePath) n.dataRatePath else n.cur
-        if (seriesSource != busSeriesSource) {
-            busSeriesSource = seriesSource
-            busRing.clear()
+        if (allClocks || sampleDdr && n.dataRatePath == null) {
+            if (seriesSource != busSeriesSource) {
+                busSeriesSource = seriesSource
+                busRing.clear()
+            }
+            busRing.add(now, (dataRate ?: cur)?.toFloat() ?: Float.NaN, intervalMs.value)
         }
-        busRing.add(now, (dataRate ?: cur)?.toFloat() ?: Float.NaN, intervalMs.value)
-        val clocks = n.clocks.mapNotNull { clock -> clock.current(v)?.let { clock.domain to it } }.toMap()
-        val histories = n.clocks.associate { clock ->
+        val selected = if (allClocks) n.clocks else plan.overlayClocks
+        val clocks = buildMap {
+            for (clock in selected) clock.current(v)?.let { put(clock.domain, it) }
+        }
+        val missing = sampleDdr && plan.current.isNotEmpty() && cur == null && dataRate == null ||
+            selected.any { it.domain !in clocks }
+        busMisses = if (missing) (busMisses + 1).coerceAtMost(3) else 0
+        val histories = if (graph) LinkedHashMap<Bus.ClockDomain, Series>(selected.size) else null
+        for (clock in selected) {
             val ring = busClockRings.getValue(clock.domain)
             ring.add(now, clocks[clock.domain]?.toFloat() ?: Float.NaN, intervalMs.value)
-            clock.domain to ring.snapshot()
+            if (histories != null) histories[clock.domain] = ring.snapshot()
         }
-        BusSample(n.name, cur, max, min, n.isBandwidth, busRing.snapshot(), dataRate, clocks, reportedMin, reportedMax, histories,
-            n.clocks.filter { it.bandwidth }.mapTo(mutableSetOf()) { it.domain }, reportedVote = n.isVote)
+        BusSample(n.name, cur, max, min, n.isBandwidth, busRing.published(graph), dataRate, clocks, reportedMin, reportedMax,
+            histories.orEmpty(), plan.bandwidth, reportedVote = n.isVote)
     }
+
+    val bus = busStream.graphs
+    internal val busReadings = busStream.readings()
+    internal val overlayBus = busStream.readings(READ)
+    internal val recordingBus = busStream.readings(READ or ALL_CLOCKS)
 
     // ---- I/O ----
     private var prevIo: Pair<Long, Map<String, Parse.BlockStat>>? = null
@@ -426,9 +584,9 @@ class Monitor(
     }
 
     private suspend fun diskStats(): Map<String, Parse.BlockStat> {
-        Parse.diskStats(io.read("/proc/diskstats")).takeIf { it.isNotEmpty() }?.let { return it }
+        Parse.diskStats(reads.read(DISKSTATS)["/proc/diskstats"]).takeIf { it.isNotEmpty() }?.let { return it }
         val devices = ioDevs ?: io.list("/sys/block").filter(Parse::isMonitoredDisk).also { ioDevs = it }
-        val values = io.readMany(devices.map { "/sys/block/$it/stat" })
+        val values = reads.read(devices.map { "/sys/block/$it/stat" })
         return devices.mapNotNull { name ->
             Parse.blockStat(values["/sys/block/$name/stat"])?.let { name to it }
         }.toMap()
@@ -439,7 +597,7 @@ class Monitor(
     suspend fun thermalZones(): List<Thermal.Zone> = zones ?: Thermal.zones(io).also { zones = it }
     val thermal: SharedFlow<ThermalSample> = ticker(minIntervalMs = 1000) {
         val z = thermalZones()
-        val v = io.readMany(z.map { it.tempPath })
+        val v = reads.read(z.map { it.tempPath })
         ThermalSample(z.map { zone ->
             val raw = v[zone.tempPath]
             if (zone.unit == Thermal.Unit.CELSIUS) ThermalReading(zone, Parse.temperatureC(raw))
@@ -447,10 +605,10 @@ class Monitor(
         })
     }
 
-    private val cpuTemperatureReader = CpuTemperatureReader(io, ::thermalZones)
+    private val cpuTemperatureReader = CpuTemperatureReader(io, ::thermalZones, reads::read)
 
-    /** Hottest CPU zone, for the temperature notification and PerfMon. */
-    suspend fun cpuTemperature(): Float? = cpuTemperatureReader.read()
+    /** Hottest CPU zone at the overlay's cadence. Full thermal samples retain their 1 s floor. */
+    internal val cpuTemperature = ticker { cpuTemperatureReader.read() }
 
     // ---- Wakelocks (slow changing) ----
     val wakelocks: SharedFlow<Wakelocks.Snapshot> = rootAccess.flatMapLatest {
@@ -542,15 +700,16 @@ class Monitor(
 internal class CpuTemperatureReader(
     private val io: KernelIo,
     private val zones: suspend () -> List<Thermal.Zone> = { Thermal.zones(io) },
+    private val readNodes: suspend (Collection<String>) -> Map<String, String?> = io::readMonitoring,
 ) {
-    @Volatile private var cpuZones: List<Thermal.Zone>? = null
+    @Volatile private var cpuZones: List<String>? = null
 
     fun invalidate() { cpuZones = null }
 
     suspend fun read(): Float? {
-        val cpu = cpuZones ?: Thermal.cpuZones(zones()).also { cpuZones = it }
+        val cpu = cpuZones ?: Thermal.cpuZones(zones()).map { it.tempPath }.also { cpuZones = it }
         if (cpu.isEmpty()) return null
-        val values = io.readMany(cpu.map { it.tempPath })
-        return cpu.mapNotNull { Parse.temperatureC(values[it.tempPath]) }.maxOrNull()
+        val values = readNodes(cpu)
+        return cpu.asSequence().mapNotNull { Parse.temperatureC(values[it]) }.maxOrNull()
     }
 }
