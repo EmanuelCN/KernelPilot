@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -54,6 +55,7 @@ import io.github.kernelpilot.ui.nav.CoreControl
 import io.github.kernelpilot.ui.nav.GovernorParams
 import io.github.kernelpilot.ui.nav.GovernorProfilesRoute
 import io.github.kernelpilot.ui.nav.LocalNavigate
+import io.github.kernelpilot.ui.nav.PrefetchChildren
 import kotlinx.coroutines.launch
 
 private val arrow: @Composable () -> Unit = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) }
@@ -65,11 +67,15 @@ fun CpuSettingsTab(pad: PaddingValues) {
         TunablesViewModel("cpu") { graph.topology().clusters.flatMap(Cpu::freqSpecs) + Cgroups.specs(graph.io, Cgroups.Category.CPUSETS) }
     }
     val state by vm.state.collectAsStateWithLifecycle()
-    val topology by produceState<io.github.kernelpilot.kernel.CpuTopology?>(null) { value = graph.topology() }
-    val clusters = topology?.clusters.orEmpty().associateBy(Cpu::clusterGroup)
+    val topology by produceState(graph.cachedTopology()) { value = graph.topology() }
+    val clusters = remember(topology) { topology?.clusters.orEmpty().associateBy(Cpu::clusterGroup) }
     val label = stringResource(R.string.governor_parameters)
-    val cpusets = state.items.any { it.raw != null && Cgroups.Category.CPUSETS.owns(it.spec) }
-    val cpuItems = state.items.filterNot { Cgroups.Category.CPUSETS.owns(it.spec) }
+    val cpusets = remember(state.items) { state.items.any { it.raw != null && Cgroups.Category.CPUSETS.owns(it.spec) } }
+    val cpuItems = remember(state.items) { state.items.filterNot { Cgroups.Category.CPUSETS.owns(it.spec) } }
+    val candidates = remember(topology) {
+        topology?.clusters.orEmpty().take(2).map { GovernorParams(it.key) }
+    }
+    PrefetchChildren(candidates, !state.loading)
     TunableList(vm, pad, emptyText = stringResource(R.string.no_cpufreq), visible = cpuItems, groupAction = { group ->
         clusters[group]?.let { cluster ->
             TunableGroupAction(label, after = { it.spec.id == "cpu.${cluster.key}.gov" }) { navigate(GovernorParams(cluster.key)) }

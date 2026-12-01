@@ -16,6 +16,7 @@ import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.displayValue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Turns a write outcome into the message the user sees. */
 fun outcomeMessage(ctx: Context, spec: TunableSpec, out: WriteOutcome): String = when (out) {
@@ -51,7 +53,10 @@ open class TunablesViewModel(
     private val source: suspend () -> List<TunableSpec>,
 ) : ViewModel() {
     private val initial = graph.sections[key]?.takeIf { it.rooted == graph.priv.isRoot }
-    private val _state = MutableStateFlow(initial?.let { TunablesState(false, it.items) } ?: TunablesState())
+    private val _state = MutableStateFlow(
+        (initial?.items ?: graph.sections.prefetched(key, graph.priv.isRoot))
+            ?.let { TunablesState(false, it) } ?: TunablesState(),
+    )
     val state: StateFlow<TunablesState> = _state.asStateFlow()
     private val _zramTransition = MutableStateFlow<Boolean?>(null)
     val zramTransition = _zramTransition.asStateFlow()
@@ -90,20 +95,28 @@ open class TunablesViewModel(
         val seq = writes
         loadJob = viewModelScope.launch {
             val root = graph.priv.isRoot
-            if (_state.value.loading) {
-                val preview = graph.sections.preview(key, root)
-                if (preview.isNotEmpty() && graph.priv.isRoot == root && seq == writes)
-                    _state.value = TunablesState(false, preview)
-            }
             val generation = graph.sections.generation
+            val previewJob = if (_state.value.loading) launch {
+                val preview = withContext(Dispatchers.Default) { graph.sections.preview(key, root) }
+                if (preview.isNotEmpty() && graph.priv.isRoot == root && seq == writes &&
+                    graph.sections.generation == generation && _state.value.loading) {
+                    _state.value = TunablesState(false, preview)
+                }
+            } else null
             val items = try {
-                onLane(Lane.DISCOVERY) { graph.sections.load(key) { load(rediscover, root, generation) } }
+                graph.prefetch.foreground(key) {
+                    withContext(Dispatchers.IO) {
+                        onLane(Lane.DISCOVERY) { graph.sections.load(key) { load(rediscover, root, generation) } }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("KernelPilot", "Could not load $key", e)
                 _state.value = _state.value.copy(loading = false, failed = true)
                 return@launch
+            } finally {
+                previewJob?.cancel()
             }
             if (seq != writes || root != graph.priv.isRoot) return@launch
             if (generation != graph.sections.generation) {
@@ -145,8 +158,8 @@ open class TunablesViewModel(
             }
         }
         graph.io.fresh {
-            val stored = if (cached == null && !rediscover && depPaths.isEmpty())
-                graph.sections.restore(key, access, identity, restoreAdapters != null) else null
+            val stored = if (cached == null && !rediscover)
+                graph.sections.restore(key, access, identity, restoreAdapters != null, graph.io.readMany(depPaths)) else null
             var specs = stored?.let { restoreAdapters?.invoke(it) ?: it }.orEmpty()
             var items = if (stored == null) emptyList() else graph.tunables.load(specs)
             val discovered = stored == null || items.any { !it.spec.deferred && !it.spec.writeOnly && it.raw == null }

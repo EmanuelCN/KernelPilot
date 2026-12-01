@@ -1,11 +1,8 @@
 package io.github.kernelpilot.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.text.TextStyle
 
 import androidx.compose.animation.animateContentSize
@@ -68,13 +65,19 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -168,18 +171,32 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, topPadding: Dp =
     )
 }
 
-/** Only the readiness change animates. Live text updates within the resolved state are immediate. */
+/** Keep the measured content in place and reveal it only on its initial resolution. */
+@Composable
+internal fun Modifier.revealInitialValue(waiting: Boolean): Modifier {
+    val initiallyWaiting = remember { waiting }
+    val reducedMotion = LocalReducedMotion.current
+    if (!initiallyWaiting) return this
+    var revealed by remember { mutableStateOf(false) }
+    if (revealed) return this
+    val opacity = remember { Animatable(0f) }
+    val scheme = MaterialTheme.motionScheme
+    LaunchedEffect(waiting, reducedMotion, scheme) {
+        if (!waiting) {
+            if (!reducedMotion) opacity.animateTo(1f, scheme.fastEffectsSpec())
+            revealed = true
+        }
+    }
+    return if (reducedMotion) this else graphicsLayer { alpha = opacity.value.coerceIn(0f, 1f) }
+}
+
 @Composable
 fun ResolvedText(text: String, waiting: Boolean, modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyMedium, color: Color = Color.Unspecified,
-    placeholder: String = text,
+    placeholder: String = "",
 ) {
-    val scheme = MaterialTheme.motionScheme
-    AnimatedContent(waiting, modifier = modifier, transitionSpec = {
-        fadeIn(scheme.fastEffectsSpec()) togetherWith fadeOut(scheme.fastEffectsSpec())
-    }, label = "Value readiness") { pending ->
-        Text(if (pending) placeholder else text, style = style, color = color)
-    }
+    val reveal = modifier.revealInitialValue(waiting)
+    Text(if (waiting) placeholder else text, if (waiting) modifier else reveal, style = style, color = color)
 }
 
 /** One row of a segmented group: shape and spacing come from its position in the group. */
@@ -272,7 +289,7 @@ fun TunableSegment(
         Availability.READ_ONLY -> stringResource(R.string.read_only)
         Availability.WRITABLE -> null
         Availability.DEFERRED -> stringResource(R.string.not_read_automatically)
-        Availability.REFRESHING -> stringResource(R.string.refreshing_value)
+        Availability.REFRESHING -> null
     }
     val onChoice = t.spec.switchOnChoice
     val offChoice = if (onApply != null && onChoice != null && t.choices.size == 2 && onChoice in t.choices &&
@@ -280,13 +297,13 @@ fun TunableSegment(
         t.choices.single { it != onChoice }
     } else null
     val supporting = progress ?: listOfNotNull(t.display.takeIf {
-        offChoice == null && !t.spec.writeOnly && t.availability != Availability.DEFERRED && t.availability != Availability.REFRESHING
+        offChoice == null && !t.spec.writeOnly && t.availability != Availability.DEFERRED
     }, status, t.spec.note).joinToString(" · ")
+    val pending = t.availability == Availability.REFRESHING
     Segment(
         index, count, title,
         supportingContent = {
-            ResolvedText(supporting, t.availability == Availability.REFRESHING || progress != null,
-                placeholder = progress ?: stringResource(R.string.refreshing_value))
+            ResolvedText(supporting, pending && t.raw == null)
         },
         enabled = enabled,
         onClick = onClick,
@@ -300,6 +317,9 @@ fun TunableSegment(
                     modifier = Modifier.semantics { contentDescription = title },
                 )
                 t.showsBootControl(boot) -> BootToggle(boot, enabled, onBoot)
+                pending && (!t.spec.readOnly && t.spec.allowBoot || t.spec.switchOnChoice != null) ->
+                    Spacer(Modifier.size(48.dp))
+                pending && t.spec.readOnly -> Spacer(Modifier.size(20.dp))
                 t.availability == Availability.READ_ONLY || t.availability == Availability.NEEDS_ROOT ->
                     Icon(Icons.Rounded.Lock, contentDescription = status,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
@@ -371,8 +391,7 @@ internal fun Panel(title: String, icon: ImageVector, modifier: Modifier = Modifi
 fun RowScope.Stat(label: String, value: String, waiting: Boolean = false) {
     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-        ResolvedText(value, waiting, style = MaterialTheme.typography.titleMedium,
-            placeholder = stringResource(R.string.metric_waiting))
+        ResolvedText(value, waiting, style = MaterialTheme.typography.titleMedium)
     }
 }
 

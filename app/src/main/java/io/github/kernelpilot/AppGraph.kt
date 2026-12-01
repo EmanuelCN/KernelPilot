@@ -43,6 +43,7 @@ import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.kernel.GpuNodes
+import io.github.kernelpilot.ui.DestinationPrefetch
 import io.github.kernelpilot.ui.SectionCache
 import io.github.kernelpilot.ui.screens.dashboardFacts
 import kotlinx.coroutines.CoroutineScope
@@ -80,6 +81,7 @@ class AppGraph(context: Context) {
     } else null
     val io = KernelIo(priv, prefix = fixturePrefix, guard = nodeGuard, monitorExecutable = monitorExecutable)
     val tunables = TunableRepository(io)
+    internal val prefetch = DestinationPrefetch()
     internal val kernelModules = KernelModules.Repository(priv)
     val settings = Settings(app)
     val sections = SectionCache(File(app.cacheDir, "kernel-sections-v4.json"), scope) {

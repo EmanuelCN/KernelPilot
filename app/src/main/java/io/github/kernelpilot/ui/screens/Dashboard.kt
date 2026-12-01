@@ -119,6 +119,7 @@ import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.ScreenScaffold
+import io.github.kernelpilot.ui.components.revealInitialValue
 import io.github.kernelpilot.ui.nav.BatteryMonitor
 import io.github.kernelpilot.ui.nav.KernelSection
 import io.github.kernelpilot.ui.nav.LocalNavigate
@@ -322,7 +323,8 @@ fun DashboardScreen() {
                     DashboardCard(R.string.memory, Icons.Rounded.Memory, Modifier.sharedContainer(memorySettings, dashboardCard = true),
                         onClick = { navigate(memorySettings) }) {
                         val ram = MemoryUse(R.string.tab_ram, mem?.totalKb, mem?.let { m -> m.availKb?.let { m.totalKb?.minus(it) } })
-                        MemoryReadings(listOfNotNull(ram, zram?.let { MemoryUse(R.string.tab_zram, it.totalKb, it.usedKb) }))
+                        MemoryReadings(ram, mem == null,
+                            zram?.let { MemoryUse(R.string.tab_zram, it.totalKb, it.usedKb) }, swaps == null)
                     }
                 }
                 if (interconnect != null) item("ddr", contentType = "dashboard_card") {
@@ -452,7 +454,8 @@ private fun CpuReadings(cpu: CpuSample?) {
         ) {
             DashboardText(stringResource(R.string.dashboard_core, id), style = DashboardLayout.label,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            DashboardText(nbsp(value), style = DashboardLayout.value, textAlign = TextAlign.Center)
+            DashboardText(if (cpu == null) "" else nbsp(value), Modifier.revealInitialValue(cpu == null),
+                style = DashboardLayout.value, textAlign = TextAlign.Center)
         }
     }
     val limits = cpu?.clusterMax ?: topology?.clusters.orEmpty().map { it.name to null }
@@ -547,17 +550,23 @@ private data class MemoryUse(val title: Int, val totalKb: Long?, val usedKb: Lon
 }
 
 @Composable
-private fun MemoryReadings(columns: List<MemoryUse>) {
+private fun MemoryReadings(ram: MemoryUse, ramPending: Boolean, zram: MemoryUse?, zramPending: Boolean) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap * 2)) {
-        columns.forEach { use ->
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap)) {
-                Metric(stringResource(use.title), use.summary)
-                Spacer(Modifier.height(DashboardLayout.labelGap))
-                UsageIndicator(use.fraction)
-            }
+        MemoryReading(ram, ramPending, Modifier.weight(1f))
+        // Keep both column anchors even before swap discovery and on devices without ZRAM.
+        Box(Modifier.weight(1f)) {
+            val reveal = Modifier.revealInitialValue(zramPending)
+            if (zram != null) MemoryReading(zram, false, reveal.fillMaxWidth())
         }
-        // A single column keeps the same width it has beside ZRAM.
-        if (columns.size == 1) Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun MemoryReading(use: MemoryUse, pending: Boolean, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap)) {
+        Metric(stringResource(use.title), use.summary, waiting = pending)
+        Spacer(Modifier.height(DashboardLayout.labelGap))
+        UsageIndicator(use.fraction)
     }
 }
 
@@ -696,7 +705,8 @@ private fun BatteryReadings(battery: BatteryFacts?, fahrenheit: Boolean) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap),
         verticalAlignment = Alignment.CenterVertically) {
         val level = now?.level?.roundToInt()
-        DashboardText(level?.let { "$it%" } ?: "—",
+        DashboardText(if (battery == null) "" else level?.let { "$it%" } ?: "—",
+            Modifier.revealInitialValue(battery == null),
             style = MaterialTheme.typography.titleLargeEmphasized
                 .copy(fontFeatureSettings = "tnum"),
             color = colors.primary)
@@ -717,7 +727,7 @@ private fun BatteryReadings(battery: BatteryFacts?, fahrenheit: Boolean) {
     )
     MetricGrid(stats.size, maxColumns = 3, cellWidth = 88.dp) { index ->
         val (label, value, description) = stats[index]
-        Metric(label, value, description = description?.let { "$label, $it" })
+        Metric(label, value, description = description?.let { "$label, $it" }, waiting = battery == null)
     }
 }
 
@@ -934,12 +944,12 @@ private fun nbsp(value: String) = value.replace(" MHz", " MHz").replace(" kHz",
     .replace(" mA", " mA").replace(" GiB", " GiB").replace(" MiB", " MiB")
 
 @Composable
-private fun Metric(label: String, value: String, description: String? = null) {
+private fun Metric(label: String, value: String, description: String? = null, waiting: Boolean = false) {
     val semantics = if (description != null) Modifier.clearAndSetSemantics { contentDescription = description }
         else Modifier.semantics(mergeDescendants = true) {}
     Column(semantics, verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap)) {
         MetricLabel(label)
-        DashboardText(nbsp(value), style = DashboardLayout.value)
+        DashboardText(if (waiting) "" else nbsp(value), Modifier.revealInitialValue(waiting), style = DashboardLayout.value)
     }
 }
 

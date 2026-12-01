@@ -194,6 +194,17 @@ class TunableRepository(val io: KernelIo) {
         }
     }
 
+    /** Builds rows for a cold entry from KernelIo's restricted prefetch context. */
+    internal suspend fun preview(specs: List<TunableSpec>): List<Tunable> {
+        val readable = specs.filter { !it.deferred && !it.writeOnly && it.reader == null }
+        val paths = readable.flatMap { listOfNotNull(it.path, it.choicesPath) }.distinct()
+        val values = io.readMany(paths, bounded = true, classified = true)
+        return specs.map { spec ->
+            val raw = values[spec.path].takeUnless { spec.deferred || spec.writeOnly || spec.reader != null }
+            build(spec, raw, values[spec.choicesPath], false).copy(availability = Availability.REFRESHING)
+        }
+    }
+
     private fun build(s: TunableSpec, raw: String?, choicesRaw: String?, writable: Boolean): Tunable {
         val (value, choices) = when (s.kind) {
             ValueKind.BRACKET -> Parse.bracketChoice(raw)
