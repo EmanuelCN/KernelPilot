@@ -2,10 +2,13 @@ package io.github.kernelpilot.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -27,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
@@ -59,6 +63,7 @@ import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.TunableList
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.motionFrameRate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -226,17 +231,17 @@ private fun CoreRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val container by animateColorAsState(
-        if (online == true) lerp(colors.surfaceContainer, colors.primary, 0.09f) else colors.surfaceContainer,
-        motion.defaultEffectsSpec(), label = "Core tonal background",
-    )
-    val headline by animateColorAsState(
-        if (online == true && !locked) colors.onSurface else colors.onSurfaceVariant,
-        motion.fastEffectsSpec(), label = "Core label tone",
-    )
+    val transition = updateTransition(online to locked, label = "Core row")
+    val container by transition.animateColor({ motion.defaultEffectsSpec() }, label = "Core tonal background") { (active, _) ->
+        if (active == true) lerp(colors.surfaceContainer, colors.primary, 0.09f) else colors.surfaceContainer
+    }
+    val headline by transition.animateColor({ motion.fastEffectsSpec() }, label = "Core label tone") { (active, unavailable) ->
+        if (active == true && !unavailable) colors.onSurface else colors.onSurfaceVariant
+    }
     Segment(
         index, count, "CPU ${cpu}",
         modifier = Modifier.padding(top = if (index == 0) Space.m else 0.dp)
+            .motionFrameRate(transition.isRunning || transition.currentState != transition.targetState)
             .semantics { stateDescription = statuses.description(online) },
         onClick = onToggle,
         containerColor = container,
@@ -249,7 +254,7 @@ private fun CoreRow(
                 horizontalArrangement = Arrangement.spacedBy(Space.m),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoreStatus(online, locked, statuses, statusWidth)
+                CoreStatus(online, locked, statuses, statusWidth, transition)
                 BootToggle(armed, bootEnabled, onBoot)
             }
         },
@@ -257,21 +262,21 @@ private fun CoreRow(
 }
 
 @Composable
-private fun CoreStatus(online: Boolean?, locked: Boolean, statuses: CoreStatusLabels, textWidth: Dp) {
+private fun CoreStatus(
+    online: Boolean?, locked: Boolean, statuses: CoreStatusLabels, textWidth: Dp,
+    transition: Transition<Pair<Boolean?, Boolean>>,
+) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val tone by animateColorAsState(
-        if (online == true && !locked) colors.primary else colors.onSurfaceVariant,
-        motion.fastEffectsSpec(), label = "Core status tone",
-    )
-    val indicator by animateColorAsState(
-        if (online == true) colors.primary else colors.outline,
-        motion.fastEffectsSpec(), label = "Core indicator tone",
-    )
-    val dotScale by animateFloatAsState(
-        if (online == true) 1f else 0.8f,
-        motion.fastSpatialSpec(), label = "Core indicator scale",
-    )
+    val tone by transition.animateColor({ motion.fastEffectsSpec() }, label = "Core status tone") { (active, unavailable) ->
+        if (active == true && !unavailable) colors.primary else colors.onSurfaceVariant
+    }
+    val indicator by transition.animateColor({ motion.fastEffectsSpec() }, label = "Core indicator tone") { (active, _) ->
+        if (active == true) colors.primary else colors.outline
+    }
+    val dotScale by transition.animateFloat({ motion.fastSpatialSpec() }, label = "Core indicator scale") { (active, _) ->
+        if (active == true) 1f else 0.8f
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
             if (locked) {
@@ -296,9 +301,9 @@ private fun CoreStatus(online: Boolean?, locked: Boolean, statuses: CoreStatusLa
             contentAlignment = Alignment.CenterStart,
             label = "Core status text",
         ) { state ->
-            Text(
+            BasicText(
                 if (state == null) "—" else statuses.description(state),
-                color = tone,
+                color = ColorProducer { tone },
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 softWrap = false,

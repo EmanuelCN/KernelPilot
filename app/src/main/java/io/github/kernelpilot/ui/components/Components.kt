@@ -9,6 +9,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.ui.text.TextStyle
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -225,10 +226,12 @@ fun AppSwitch(
 ) {
     val colors = MaterialTheme.colorScheme
     val iconMotion = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val thumb = updateTransition(checked, label = "Switch thumb")
     Switch(
-        checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
+        checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
+        modifier = modifier.motionFrameRate(thumb.isRunning || thumb.currentState != thumb.targetState),
         thumbContent = {
-            Crossfade(checked, animationSpec = iconMotion, label = "Switch thumb") { on ->
+            thumb.Crossfade(animationSpec = iconMotion) { on ->
                 Icon(if (on) Icons.Rounded.Check else Icons.Rounded.Close, contentDescription = null,
                     modifier = Modifier.size(SwitchDefaults.IconSize))
             }
@@ -329,13 +332,14 @@ internal enum class PanelDensity(val padding: Dp, val iconPadding: Dp, val heade
     COMPACT(Space.s, Space.xs, Space.xs),
 }
 
-/** Grouped surface for the dashboard and other panels. */
+/** Grouped surface. Opt in to resizing when the panel has an intentional size transition. */
 @Composable
 internal fun Panel(title: String, icon: ImageVector, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null,
-    onClick: (() -> Unit)? = null, density: PanelDensity = PanelDensity.DEFAULT, content: @Composable () -> Unit,
+    onClick: (() -> Unit)? = null, density: PanelDensity = PanelDensity.DEFAULT, animateSize: Boolean = false,
+    content: @Composable () -> Unit,
 ) {
     val shape = MaterialTheme.shapes.large
-    val resize = if (LocalReducedMotion.current) Modifier
+    val resize = if (!animateSize || LocalReducedMotion.current) Modifier
         else Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
     val click = if (onClick == null) Modifier else Modifier.clip(shape).clickable(role = Role.Button, onClick = onClick)
     Surface(

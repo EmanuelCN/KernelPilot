@@ -120,7 +120,8 @@ fun FlasherScreen() {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 112.dp)) {
             src.kernel?.let { k ->
                 item("kernel") {
-                    Panel(k.name, Icons.Rounded.CloudDownload, Modifier.padding(horizontal = Space.gutter, vertical = Space.s)) {
+                    Panel(k.name, Icons.Rounded.CloudDownload, Modifier.padding(horizontal = Space.gutter, vertical = Space.s),
+                        animateSize = true) {
                         KeyValue(stringResource(R.string.latest_version), k.version)
                         KeyValue(stringResource(R.string.installed_kernel), System.getProperty("os.version") ?: "—")
                         KeyValue(stringResource(R.string.status), stringResource(if (KernelUpdates.isInstalled(k)) R.string.up_to_date else R.string.update_available))

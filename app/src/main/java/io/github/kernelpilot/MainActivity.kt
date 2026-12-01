@@ -14,8 +14,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.boot.Channels
@@ -64,10 +67,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            val preferences by graph.settingsSnapshot.collectAsStateWithLifecycle()
-            val theme = preferences?.get(Settings.theme.key) ?: Settings.theme.default
-            val dynamic = preferences?.get(Settings.dynamicColor.key) ?: Settings.dynamicColor.default
-            val reduceAppMotion = preferences?.get(Settings.reduceAppMotion.key) ?: Settings.reduceAppMotion.default
+            val preferences = graph.settingsSnapshot.collectAsStateWithLifecycle()
+            val appearance by remember(preferences) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    val saved = preferences.value
+                    Appearance(
+                        theme = saved?.get(Settings.theme.key) ?: Settings.theme.default,
+                        dynamic = saved?.get(Settings.dynamicColor.key) ?: Settings.dynamicColor.default,
+                        reduceMotion = saved?.get(Settings.reduceAppMotion.key) ?: Settings.reduceAppMotion.default,
+                    )
+                }
+            }
+            val (theme, dynamic, reduceAppMotion) = appearance
             // The start page is read once; null until DataStore answers, which takes a frame.
             val start by produceState<String?>(null) { value = graph.settings.get(Settings.startPage) }
             // Notifications carry boot results, battery stats and flashing alerts (Android 13+ asks once).
@@ -92,3 +103,5 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+private data class Appearance(val theme: String, val dynamic: Boolean, val reduceMotion: Boolean)

@@ -26,7 +26,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.graph
@@ -49,7 +48,7 @@ private data class SensorView(val compact: Boolean, val category: Thermal.Catego
 @Composable
 internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: () -> Unit) {
     val source = graph.monitor.thermal
-    val data by source.collectAsStateWithLifecycle(source.replayCache.lastOrNull())
+    val data by source.collectMonitorSample()
     val readings = data?.zones
     if (readings == null) {
         Loading(Modifier.fillMaxSize())
