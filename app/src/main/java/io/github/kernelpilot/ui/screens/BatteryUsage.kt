@@ -152,6 +152,7 @@ import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.revealInitialValue
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -493,6 +494,7 @@ internal fun BatteryAppsScreen() {
     val names = remember(ctx, configuration) { AppNames(ctx) }
     val pager = rememberPagerState { AppSort.entries.size }
     val scope = rememberCoroutineScope()
+    val reduced = LocalReducedMotion.current
     val requesters = remember { List(AppSort.entries.size) { BringIntoViewRequester() } }
     val rankings = remember {
         List(AppSort.entries.size) { mutableStateOf<AppRanking?>(null) }
@@ -532,7 +534,11 @@ internal fun BatteryAppsScreen() {
         ) {
             AppSort.entries.forEachIndexed { page, sort ->
                 BatteryFilter(stringResource(sort.label), selected = pager.currentPage == page,
-                    onClick = { scope.launch { pager.animateScrollToPage(page) } },
+                    onClick = {
+                        scope.launch {
+                            if (reduced) pager.scrollToPage(page) else pager.animateScrollToPage(page)
+                        }
+                    },
                     modifier = Modifier.bringIntoViewRequester(requesters[page]))
             }
         }

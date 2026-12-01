@@ -16,7 +16,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.motionFrameRate
 
-/** Swap results at the midpoint of a fade-through while keeping one lazy layout and scroll state. */
+/** Keep one lazy layout and scroll state when new results replace the current ones. */
 @Composable
 internal fun <T> ResultTransition(
     selection: T,
@@ -28,13 +28,9 @@ internal fun <T> ResultTransition(
     val opacity = remember { Animatable(1f) }
     var shown by remember { mutableStateOf(selection) }
     LaunchedEffect(selection, scheme, reduceMotion) {
-        if (reduceMotion) {
-            shown = selection
-            opacity.snapTo(1f)
-            return@LaunchedEffect
-        }
         if (shown != selection) {
-            opacity.animateTo(0f, scheme.fastEffectsSpec())
+            if (reduceMotion) opacity.snapTo(0.75f)
+            else opacity.animateTo(0f, scheme.fastEffectsSpec())
             shown = selection
         }
         if (opacity.value < 1f) opacity.animateTo(1f, scheme.defaultEffectsSpec())
@@ -44,7 +40,7 @@ internal fun <T> ResultTransition(
     Box(modifier.then(accessibility).motionFrameRate(opacity.isRunning).graphicsLayer {
         val progress = opacity.value.coerceIn(0f, 1f)
         alpha = progress
-        val scale = 0.975f + 0.025f * progress
+        val scale = if (reduceMotion) 1f else 0.975f + 0.025f * progress
         scaleX = scale
         scaleY = scale
         transformOrigin = TransformOrigin(0.5f, 0f)

@@ -1,6 +1,11 @@
 package io.github.kernelpilot
 
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -17,8 +22,12 @@ import io.github.kernelpilot.ui.nav.opensFromToolbar
 import io.github.kernelpilot.ui.nav.returnsThroughToolbar
 import io.github.kernelpilot.ui.nav.toolbarRevealOutline
 import io.github.kernelpilot.ui.nav.toolbarRole
+import io.github.kernelpilot.ui.theme.Motion
+import io.github.kernelpilot.ui.theme.ReducedAppMotionScheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,6 +37,32 @@ class NavigationTransitionTest {
     private val center = Rect(190f, 2185f, 890f, 2311f)
     private fun handoff(key: ToolbarRoute) =
         ToolbarHandoff(key, dock, source = Dashboard, center = center)
+
+    @Test fun reducedNavigationKeepsBriefFadesAndBackLayerOrdering() {
+        val scheme = ReducedAppMotionScheme()
+        val motion = Motion(scheme, rtl = false, reduced = true)
+        assertEquals(100, scheme.defaultEffectsSpec<Float>().durationMillis)
+        for (transform in listOf(motion.forward(), motion.back(), motion.predictiveBack(edge = 0), motion.fadeThrough())) {
+            assertNotEquals(EnterTransition.None, transform.targetContentEnter)
+            assertNotEquals(ExitTransition.None, transform.initialContentExit)
+            assertNull(transform.sizeTransform)
+        }
+        assertEquals(0f, motion.forward().targetContentZIndex, 0f)
+        assertEquals(-1f, motion.back().targetContentZIndex, 0f)
+        assertEquals(-1f, motion.predictiveBack(edge = 0).targetContentZIndex, 0f)
+    }
+
+    @Test fun reducedNavigationPanelRevealsBeforeReachingTheOpenAnchor() {
+        val motion = Motion(ReducedAppMotionScheme(), rtl = false, reduced = true)
+        val spec = motion.navigationPanelSpec(animationsDisabled = false).vectorize(Float.VectorConverter)
+        val closed = AnimationVector1D(0f)
+        val open = AnimationVector1D(1f)
+        val duration = spec.getDurationNanos(closed, open, closed)
+        assertEquals(160_000_000L, duration)
+        val halfway = spec.getValueFromNanos(duration / 2, closed, open, closed).value
+        assertTrue(halfway > 0f && halfway < 1f)
+        assertTrue(motion.navigationPanelSpec(animationsDisabled = true) is SnapSpec)
+    }
 
     @Test fun toolbarTransformBelongsOnlyToTheNavigationThatOpenedTheEntry() {
         assertTrue(opensFromToolbar(battery, handoff(battery)))

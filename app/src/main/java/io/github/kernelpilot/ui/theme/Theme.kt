@@ -138,7 +138,11 @@ fun KernelTheme(dark: Boolean, dynamic: Boolean, reduceAppMotion: Boolean, conte
             extraLarge = RoundedCornerShape(18.dp),
         ),
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalExtended provides ext, LocalReducedMotion provides reduceMotion) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalExtended provides ext,
+            LocalReducedMotion provides reduceMotion,
+            LocalSystemRemovesAnimations provides systemRemovesAnimations,
+        ) {
             content()
         }
     }

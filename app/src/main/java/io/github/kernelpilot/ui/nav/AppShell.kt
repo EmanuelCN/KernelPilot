@@ -119,6 +119,7 @@ import io.github.kernelpilot.ui.screens.SettingsScreen
 import io.github.kernelpilot.ui.screens.TweakSearchScreen
 import io.github.kernelpilot.ui.screens.TweakTargetScreen
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
+import io.github.kernelpilot.ui.theme.LocalSystemRemovesAnimations
 import io.github.kernelpilot.ui.theme.Motion
 import io.github.kernelpilot.ui.theme.motion
 import io.github.kernelpilot.ui.theme.motionFrameRate
@@ -150,8 +151,9 @@ fun AppShell(start: Route) {
     val panel = remember { AnchoredDraggableState(NavigationExpansion.Collapsed) }
     val panelVisible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
     val reduced = LocalReducedMotion.current
-    val closeSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-    val closePanel: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, closeSpec) } }
+    val m = motion
+    val panelSpec = m.navigationPanelSpec(LocalSystemRemovesAnimations.current)
+    val closePanel: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, panelSpec) } }
     // Runs in the frame where the destination's surface first draws in the menu's place, so the
     // menu, its scrim and the surface swap with no frame showing neither or both.
     val collapseForHandoff: () -> Unit = remember(panel, scope) {
@@ -242,7 +244,6 @@ fun AppShell(start: Route) {
         }
     } ?: Dashboard
     val nav = NavActions(goBack)
-    val m = motion
     val entries = entryProvider<NavKey> {
         entry<Dashboard>(metadata = mapOf(Motion.KIND to Motion.DASHBOARD)) { DashboardScreen() }
         entry<TweakSearch> { TweakSearchScreen() }
@@ -329,17 +330,17 @@ fun AppShell(start: Route) {
                     },
                     popTransitionSpec = {
                         when (initialState.metadata[Motion.KIND]) {
-                            Motion.TOOLBAR -> if (reduced) m.containerFade() else
+                            Motion.TOOLBAR -> if (reduced) m.containerFade(returning = true) else
                                 ContentTransform(EnterTransition.None, ExitTransition.KeepUntilTransitionsFinished, targetContentZIndex = -1f)
-                            Motion.CONTAINER -> m.containerFade()
+                            Motion.CONTAINER -> m.containerFade(returning = true)
                             else -> m.back(keepIncomingStationary = targetState.metadata[Motion.KIND] == Motion.DASHBOARD)
                         }
                     },
                     predictivePopTransitionSpec = { edge ->
                         when (initialState.metadata[Motion.KIND]) {
-                            Motion.TOOLBAR -> if (reduced) m.containerFade() else
+                            Motion.TOOLBAR -> if (reduced) m.containerFade(returning = true) else
                                 ContentTransform(EnterTransition.None, ExitTransition.KeepUntilTransitionsFinished, targetContentZIndex = -1f)
-                            Motion.CONTAINER -> m.containerFade()
+                            Motion.CONTAINER -> m.containerFade(returning = true)
                             else -> m.predictiveBack(edge, keepIncomingStationary = targetState.metadata[Motion.KIND] == Motion.DASHBOARD)
                         }
                     },
@@ -360,6 +361,7 @@ fun AppShell(start: Route) {
         if (!keyboard) {
             FloatingNavigation(
                 panel = panel,
+                panelSpec = panelSpec,
                 currentRoute = currentRoute,
                 modifier = Modifier.fillMaxSize(),
                 maxMenuHeight = (maxHeight * 0.74f - clearance).coerceAtLeast(64.dp),

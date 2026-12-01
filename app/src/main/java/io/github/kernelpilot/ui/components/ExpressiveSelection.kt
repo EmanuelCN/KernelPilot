@@ -1,5 +1,10 @@
 package io.github.kernelpilot.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -10,6 +15,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import io.github.kernelpilot.ui.theme.Space
+
+@Composable
+internal fun Modifier.fadeTabSelection(selected: Boolean, horizontalInset: Dp = Space.xxs): Modifier {
+    val color = MaterialTheme.colorScheme.secondaryContainer
+    val opacity = animateFloatAsState(
+        if (selected) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec(), label = "Tab selection",
+    )
+    return drawBehind {
+        val alpha = opacity.value.coerceIn(0f, 1f)
+        if (alpha > 0f) {
+            val bounds = Rect(Offset.Zero, size)
+            drawExpressiveSelection(color.copy(alpha = alpha), bounds, bounds, 0f, horizontalInset)
+        }
+    }
+}
 
 /** The tab fill stretches in transit and returns to the same corners and insets at rest. */
 internal fun DrawScope.drawExpressiveSelection(

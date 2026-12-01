@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import io.github.kernelpilot.R
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
+import io.github.kernelpilot.ui.theme.LocalSystemRemovesAnimations
 
 @Composable
 fun AppDialog(
@@ -17,7 +18,11 @@ fun AppDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
 ) {
-    val windowAnimation = if (LocalReducedMotion.current) 0 else R.style.KernelPilotDialogMotion
+    val windowAnimation = when {
+        LocalSystemRemovesAnimations.current -> 0
+        LocalReducedMotion.current -> R.style.KernelPilotDialogFade
+        else -> R.style.KernelPilotDialogMotion
+    }
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {

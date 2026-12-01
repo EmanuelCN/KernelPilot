@@ -63,7 +63,6 @@ internal class ExpressivePagerSelection(
 
     val position: Float
         get() = when {
-            reduced -> pager.currentPage.toFloat()
             requestedPage != null -> indicator.value
             else -> pagerPosition
         }
@@ -161,7 +160,7 @@ fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
             .motionFrameRate(selection.inMotion || scroll.isScrollInProgress),
     ) {
         // Keep per-frame fill updates in their own layer so the labels can reuse their draw commands.
-        Canvas(Modifier.matchParentSize().graphicsLayer()) {
+        if (!reduced) Canvas(Modifier.matchParentSize().graphicsLayer()) {
             if (bounds.isEmpty()) return@Canvas
             val page = selection.position.coerceIn(0f, bounds.lastIndex.toFloat())
             val index = page.toInt()
@@ -179,11 +178,13 @@ fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
         CompositionLocalProvider(LocalRippleConfiguration provides null) {
             Row(Modifier.padding(horizontal = Space.m), verticalAlignment = Alignment.CenterVertically) {
                 labels.forEachIndexed { index, label ->
+                    val selected = pager.currentPage == index
                     Tab(
-                        selected = pager.currentPage == index,
+                        selected = selected,
                         onClick = { selection.select(index) },
                         modifier = Modifier.widthIn(min = 88.dp).heightIn(min = 48.dp)
-                            .onSizeChanged { widths[index] = it.width },
+                            .onSizeChanged { widths[index] = it.width }
+                            .then(if (reduced) Modifier.fadeTabSelection(selected) else Modifier),
                         selectedContentColor = colors.onSecondaryContainer,
                         unselectedContentColor = colors.onSurfaceVariant,
                     ) {

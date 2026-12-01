@@ -388,7 +388,7 @@ private fun RecordingPlot(
             Crossfade(
                 targetState = Triple(range, visibleSeries, activeCeiling),
                 modifier = Modifier.fillMaxWidth().height(190.dp),
-                animationSpec = tween(if (reduced) 0 else 180),
+                animationSpec = if (reduced) MaterialTheme.motionScheme.fastEffectsSpec() else tween(180),
                 label = "Recording chart interval",
             ) { (chartRange, series, frameTimeCeiling) ->
                 val lines = series.mapIndexed { i, (_, label, points) -> ChartLine(label, palette[i % palette.size]) { points } }
