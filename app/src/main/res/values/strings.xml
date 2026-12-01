@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">Kernel Pilot</string>
     <string name="about_summary">Kernel manager and system monitor. Works without root for monitoring; root unlocks tuning, flashing and backups.</string>
+    <string name="about_telegram">Telegram support group</string>
+    <string name="about_link_unavailable">No app is available to open the support link.</string>
 
     <!-- Navigation -->
     <string name="nav_dashboard">Dashboard</string>

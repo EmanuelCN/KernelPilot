@@ -1,5 +1,6 @@
 package io.github.kernelpilot.ui.screens
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.core.net.toUri
 import android.os.Build
@@ -20,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -492,6 +494,9 @@ private suspend fun importSettings(text: String) {
 
 @Composable
 fun AboutScreen() {
+    val context = LocalContext.current
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
     val licenses = listOf(
         "libsu" to "Apache License 2.0 — topjohnwu",
         "AndroidX, Jetpack Compose, Material 3" to "Apache License 2.0 — The Android Open Source Project",
@@ -507,6 +512,20 @@ fun AboutScreen() {
                     Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyLarge)
                     Text(stringResource(R.string.about_summary), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Space.m))
                 }
+            }
+            item {
+                Segment(0, 1, stringResource(R.string.about_telegram), supporting = "t.me/KernelPilot",
+                    trailing = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) }, onClick = {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, "tg://resolve?domain=KernelPilot".toUri()))
+                        } catch (_: ActivityNotFoundException) {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, "https://t.me/KernelPilot".toUri()))
+                            } catch (_: ActivityNotFoundException) {
+                                scope.launch { snackbar.showSnackbar(context.getString(R.string.about_link_unavailable)) }
+                            }
+                        }
+                    })
             }
             section(R.string.device)
             item { Segment(0, 3, stringResource(R.string.model), supporting = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})") }
