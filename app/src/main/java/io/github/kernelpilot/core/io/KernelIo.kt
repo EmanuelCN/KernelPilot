@@ -468,6 +468,23 @@ class KernelIo(
         }
     }
 
+    internal suspend fun deviceTreeCompatible(path: String): Set<String> = withContext(Dispatchers.IO) {
+        val raw = runCatching { file(path).readText() }.getOrNull()
+        if (raw != null) return@withContext raw.split('\u0000').filter { it.isNotBlank() }.toSet()
+        if (!priv.isRoot) return@withContext emptySet()
+        priv.run("tr '\\000' '\\n' < ${q(file(path).path)}").takeIf { it.ok }?.out.orEmpty().toSet()
+    }
+
+    /** A single big-endian cell in an Open Firmware device-tree property. */
+    internal suspend fun deviceTreeU32(path: String): Long? = withContext(Dispatchers.IO) {
+        runCatching {
+            java.io.DataInputStream(file(path).inputStream()).use { it.readInt().toLong() and 0xffff_ffffL }
+        }.getOrNull() ?: if (priv.isRoot) {
+            priv.run("od -An -v -N4 -tx1 ${q(file(path).path)}").takeIf { it.ok }?.text
+                ?.filterNot(Char::isWhitespace)?.takeIf { it.length == 8 }?.toLongOrNull(16)
+        } else null
+    }
+
     /** Writes [value] as root, then reads it back. [normalize] maps raw readback to the comparable form. */
     suspend fun write(path: String, value: String, manualReadback: Boolean = false,
         normalize: (String) -> String = { it.trim() }): WriteOutcome {
@@ -516,6 +533,14 @@ class KernelIo(
             path.startsWith("/sys/block/") || path.startsWith("/dev/cpuset/") || path.startsWith("/dev/stune/") ||
             path.startsWith("/dev/cpuctl/") || path.startsWith("/sys/fs/cgroup/") ||
             path == "/proc/stat" || path == "/proc/meminfo" || path == "/proc/swaps" || path == "/proc/diskstats" || path == "/proc/version"
+        private const val DCVS = "/sys/devices/system/cpu/bus_dcvs"
+        private val DCVS_TEXT_PATHS = listOf("DDR", "LLCC", "L3", "L3_1").flatMap { domain ->
+            listOf("cur_freq", "boost_freq", "hw_min_freq", "hw_max_freq",
+                "available_frequencies", "min_freq", "max_freq").map { "$DCVS/$domain/$it" } +
+                listOf("min_freq", "max_freq", "hyst_trigger_count", "hist_memory", "hyst_length").flatMap {
+                    listOf("$DCVS/$domain/*memlat*/$it", "$DCVS/$domain/*bwmon*/$it")
+                }
+        }
         private val TEXT_READ_PATHS = listOf(
             "/proc/stat", "/proc/meminfo", "/proc/swaps", "/proc/diskstats", "/proc/version",
             "/proc/sys/vm/*", "/proc/sys/kernel/sched_*", "/proc/sys/walt/*",
@@ -529,7 +554,7 @@ class KernelIo(
             "/sys/block/zram0/disksize", "/sys/block/zram0/comp_algorithm", "/sys/block/zram0/mm_stat",
             "/sys/class/thermal/thermal_zone[0-9]*/type", "/sys/class/thermal/thermal_zone[0-9]*/temp",
             "/sys/class/power_supply/battery/charge_full", "/sys/class/power_supply/battery/charge_full_design",
-        ) + Block.queueTextPaths + NodePolicy.ioSchedTextPaths
+        ) + DCVS_TEXT_PATHS + Block.queueTextPaths + NodePolicy.ioSchedTextPaths
         // mksh returns 1 at a short EOF in bounded mode and 2 on read errors. For a zero-byte
         // result, the external reader distinguishes an empty file from a failed redirection.
         private val SHELL_TEXT = """

@@ -503,3 +503,319 @@ object Thermal {
         return direct.ifEmpty { zones.filter { genericCpu.matches(it.type) } }
     }
 }
+
+/**
+ * Memory bus (DDR/MIF) frequency. Candidates in priority order:
+ * Qualcomm bus_dcvs and legacy voters, devfreq MIF (Exynos/Tensor), and MediaTek dvfsrc.
+ */
+object Bus {
+    fun usage(current: Long?, min: Long?, max: Long?): Float? {
+        if (current == null || min == null || max == null || max <= min) return null
+        return ((current.toDouble() - min) / (max.toDouble() - min) * 100).toFloat().coerceIn(0f, 100f)
+    }
+
+    @Serializable
+    data class Nodes(
+        val name: String, val cur: String?, val available: String?, val max: String?, val min: String?, val isBandwidth: Boolean,
+        val availableFrequencies: List<Long> = emptyList(), val dataRatePath: String? = null,
+        val mifFloor: String? = null, val mifCeiling: String? = null, val liveMif: String? = null,
+        val clocks: List<Clock> = emptyList(),
+        val qualcomm: List<QualcommBus.Domain> = emptyList(),
+    ) {
+        val isMif: Boolean get() = name == "MIF"
+        val isDramController: Boolean get() = name == "DRAM controller"
+        val isDvfsrc: Boolean get() = name.contains("dvfsrc", ignoreCase = true)
+        private val ddr get() = qualcomm.firstOrNull { it.name == "DDR" && it.paths.isNotEmpty() }
+        val isVote: Boolean get() = ddr != null
+        val currentPaths get() = ddr?.paths ?: listOfNotNull(cur.takeUnless { isDvfsrc || it == dataRatePath }, liveMif)
+
+        // The devfreq profile exports its driver's OPP unit. Generic sysfs writes and
+        // the Exynos driver's independent PM QoS votes have separate ABIs.
+        val frequencyUnit: FreqUnit get() = if (isMif || isVote) FreqUnit.KHZ else FreqUnit.HZ
+
+        fun normalise(raw: Long): Long = if (isBandwidth || frequencyUnit == FreqUnit.KHZ) raw else raw / 1000
+
+        val hardwareMin: Long? get() = ddr?.minKhz ?: availableFrequencies.firstOrNull()?.let(::normalise)
+        val hardwareMax: Long? get() = ddr?.maxKhz ?: availableFrequencies.lastOrNull()?.let(::normalise)
+
+        fun devfreqBounds(values: Map<String, String?>): Pair<Long?, Long?> =
+            values[min]?.toLongOrNull()?.takeIf { it > 0 }?.let(::normalise) to
+                values[max]?.toLongOrNull()?.takeIf { it > 0 }?.let(::normalise)
+
+        fun current(values: Map<String, String?>): Long? {
+            if (ddr?.modern == false) return peakVote(ddr?.sources.orEmpty(), isBandwidth, values)
+            val live = annotatedClockKhz(values[liveMif])
+            if (live != null) return live
+            return values[cur]?.toLongOrNull()?.takeIf { it > 0 && !isDvfsrc && cur != dataRatePath }?.let(::normalise)
+        }
+    }
+
+    @Serializable
+    enum class ClockDomain { LLCC, L3, L3_1, INT, CCI }
+
+    @Serializable
+    data class Clock(
+        val domain: ClockDomain, val path: String, val maxKhz: Long? = null,
+        val supportedKhz: List<Long> = emptyList(),
+        val minKhz: Long? = null,
+        val bandwidth: Boolean = false,
+        val voters: List<QualcommBus.Voter> = emptyList(),
+    ) {
+        val paths get() = if (voters.isEmpty()) listOf(path) else voters.map { it.currentPath }
+        fun current(values: Map<String, String?>) =
+            if (voters.isEmpty()) khz(values[path]) else peakVote(voters, bandwidth, values)
+
+        fun khz(raw: String?): Long? = when (domain) {
+            ClockDomain.INT, ClockDomain.CCI -> annotatedClockKhz(raw)
+            else -> raw?.toLongOrNull()?.takeIf { it > 0 }
+        }
+    }
+
+    private fun peakVote(voters: List<QualcommBus.Voter>, bandwidth: Boolean, values: Map<String, String?>) =
+        voters.mapNotNull { it.sample(values[it.currentPath], bandwidth) }.maxOrNull()
+
+    suspend fun specs(io: KernelIo): List<TunableSpec> = specs(io, discover(io))
+
+    private val intDevice = Regex("""(?:[0-9a-f]+\.)?devfreq_int""", RegexOption.IGNORE_CASE)
+    private val clockInKhz = Regex("""(\d+)\s+kHz""", RegexOption.IGNORE_CASE)
+
+    private fun annotatedClockKhz(raw: String?): Long? =
+        raw?.trim()?.let(clockInKhz::matchEntire)?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }
+    private val memoryDevfreq = Regex("""(^|[.,:_-])ddr($|[.,:_-])""", RegexOption.IGNORE_CASE)
+    private val mifDevice = Regex("""(?:[0-9a-f]+\.)?devfreq_mif""", RegexOption.IGNORE_CASE)
+    private val bandwidthDevfreq = Regex("""(?:qcom[,.:])?(?:cpubw|cpu(?:-llcc)?-ddr-bw)$""", RegexOption.IGNORE_CASE)
+
+    suspend fun specs(io: KernelIo, nodes: Nodes?): List<TunableSpec> = io.batch {
+        val n = nodes ?: return@batch listOfNotNull(oppFloor(io))
+        val qualcomm = if (n.qualcomm.isEmpty()) emptyList() else QualcommBus.specs(io, n.qualcomm)
+        if (n.isVote) return@batch qualcomm
+        val cur = n.cur ?: return@batch if (qualcomm.isNotEmpty()) qualcomm else listOfNotNull(oppFloor(io))
+        val mtk = n.isDvfsrc
+        val settings = listOfNotNull(n.min, n.max, n.dataRatePath, n.liveMif, n.mifFloor, n.mifCeiling,
+            n.cur.takeUnless { mtk || it == n.dataRatePath })
+        val values = io.readMany(settings)
+        val choices = n.availableFrequencies.map(Long::toString)
+
+        fun control(id: String, path: String?, title: String, group: String,
+            options: List<String> = emptyList(), pair: String? = null, max: Boolean = false,
+            readOnly: Boolean = false, boot: Boolean = true,
+        ): TunableSpec? {
+            val current = values[path]?.toLongOrNull() ?: return null
+            val kind = if (n.isBandwidth) if (options.isEmpty()) ValueKind.INT else ValueKind.CHOICE else ValueKind.FREQ
+            val labels = if (n.isBandwidth) (options + current.toString()).associateWith { "$it MB/s" } else emptyMap()
+            return TunableSpec(id, requireNotNull(path), title, kind, group, staticChoices = options, valueLabels = labels,
+                pairId = pair, isMax = max, readOnly = readOnly || options.isEmpty(),
+                allowBoot = boot && !n.isBandwidth,
+                freqUnit = n.frequencyUnit)
+        }
+
+        buildList {
+            n.dataRatePath?.takeIf { parseDataRate(values[it]) != null }?.let { path ->
+                add(TunableSpec("ddr.rate", path, "DRAM transfer rate (MT/s)", ValueKind.INT, "DDR",
+                    readOnly = true, allowBoot = false, reader = Reader { parseDataRate(it.read(path))?.toString() }))
+            }
+            val group = when {
+                n.isBandwidth -> "Memory bandwidth"
+                n.isMif || n.isDramController -> n.name
+                else -> "DDR"
+            }
+            if (n.isMif) {
+                if (n.current(values) != null) add(TunableSpec("mif.current", cur, "Current MIF clock", ValueKind.FREQ, group,
+                    readOnly = true, allowBoot = false, freqUnit = FreqUnit.KHZ, reader = Reader { access ->
+                        n.current(access.readMany(listOfNotNull(n.liveMif, n.cur)))?.toString()
+                    }))
+                control("mif.min", n.min, "Devfreq minimum", group, readOnly = true)?.let(::add)
+                control("mif.max", n.max, "Devfreq maximum", group, readOnly = true)?.let(::add)
+                val votes = listOfNotNull(n.mifFloor, n.mifCeiling)
+                val writable = if (choices.isEmpty()) emptySet() else io.writable(votes)
+                for ((path, ceiling) in listOf(n.mifFloor to false, n.mifCeiling to true)) {
+                    if (path == null || values[path]?.toLongOrNull() == null) continue
+                    val options = if (ceiling) choices else listOf("0") + choices
+                    val opposite = if (ceiling) n.mifFloor else n.mifCeiling
+                    val release = if (ceiling) choices.lastOrNull() else "0"
+                    add(TunableSpec(if (ceiling) "mif.ceiling" else "mif.floor", path,
+                        if (ceiling) "MIF ceiling request" else "MIF floor request", ValueKind.FREQ, group,
+                        staticChoices = options, freqUnit = FreqUnit.KHZ, readOnly = path !in writable,
+                        allowBoot = false, valueLabels = if (ceiling) emptyMap() else mapOf("0" to "Release floor"),
+                        note = if (ceiling) "Select the highest operating point to release this ceiling. Other kernel votes can still limit the clock."
+                            else "Other PM QoS requests and thermal limits can still affect the clock.",
+                        writer = Writer { access, _, value ->
+                            val target = value.toLongOrNull()
+                            val other = opposite?.let { access.read(it)?.toLongOrNull() }
+                            when {
+                                target == null || value !in options -> WriteOutcome.Failed("MIF operating point is unavailable")
+                                value != release && other != null &&
+                                    (ceiling && target < other || !ceiling && target > other) ->
+                                    WriteOutcome.Failed("The MIF floor must be at or below the ceiling request")
+                                else -> when (val result = access.write(path, value)) {
+                                    is WriteOutcome.Applied -> if (result.effective?.toLongOrNull() == target) result
+                                        else WriteOutcome.Failed("The kernel did not return the MIF request")
+                                    else -> result
+                                }
+                            }
+                        }))
+
+                }
+            } else if (!mtk && n.cur != n.dataRatePath) {
+                control("ddr.current", n.cur, if (n.isBandwidth) "Current bandwidth vote" else "Current frequency",
+                    group, readOnly = true, boot = false)?.let(::add)
+                val minLabel = if (n.isBandwidth) "Minimum bandwidth vote" else "Minimum ${if (n.isDramController) "controller" else "DDR"} frequency"
+                val maxLabel = if (n.isBandwidth) "Maximum bandwidth vote" else "Maximum ${if (n.isDramController) "controller" else "DDR"} frequency"
+                control("ddr.min", n.min, minLabel, group, choices, "ddr.max")?.let(::add)
+                control("ddr.max", n.max, maxLabel, group, choices, "ddr.min", max = true)?.let(::add)
+            }
+            if (mtk || n.dataRatePath != null) oppFloor(io)?.let(::add)
+            if (mtk) legacyDevfreqRelease(io, n)?.let(::add)
+        } + qualcomm
+    }
+
+    private val legacyOpp = Regex("""\[OPP\s*(\d+)\s*]:\s*\d+\s*uv\s+(\d+)\s+khz""", RegexOption.IGNORE_CASE)
+
+    private suspend fun writeRequest(io: KernelIo, path: String, value: String): WriteOutcome {
+        if (!io.priv.ensure()) return WriteOutcome.NoRoot
+        val result = io.priv.run("printf '%s\\n' ${q(value)} > ${q(io.file(path).path)}")
+        return when {
+            result.ok -> WriteOutcome.Applied(null)
+            result.code == ShellResult.NO_ROOT -> WriteOutcome.NoRoot
+            else -> WriteOutcome.Failed(result.error)
+        }
+    }
+
+    private suspend fun legacyDevfreqRelease(io: KernelIo, nodes: Nodes): TunableSpec? {
+        val dir = nodes.cur?.substringBeforeLast('/') ?: return null
+        if (dir.substringAfterLast('/') != "mtk-dvfsrc-devfreq") return null
+        val min = "$dir/min_freq"
+        val target = "$dir/userspace/set_freq"
+        val governor = "$dir/governor"
+        // These requests are independent of the interconnect driver's OPP floor.
+        if (!io.exists(min)) return null
+        return TunableSpec("ddr.release_devfreq", min, "Release previous devfreq floor", ValueKind.CHOICE, "DDR",
+            staticChoices = listOf("0"), valueLabels = mapOf("0" to "Release"), allowBoot = false, writeOnly = true,
+            note = "Clears the shared devfreq minimum. With userspace, it also lowers that governor's vote to the lowest request level. Other kernel and governor votes can still hold the current rate higher.",
+            writer = Writer { access, _, _ ->
+                val mode = access.read(governor)
+                val cleared = writeRequest(access, min, "0")
+                if (cleared is WriteOutcome.Applied && mode == "userspace" && access.exists(target)) {
+                    writeRequest(access, target, "0")
+                } else cleared
+            })
+    }
+
+    private suspend fun performancePointCount(io: KernelIo, path: String): Int? {
+        val size = withContext(Dispatchers.IO) {
+            runCatching { io.file(path).inputStream().use { it.readBytes().size } }.getOrNull()
+        } ?: if (io.priv.isRoot) {
+            val command = "od -An -v -N257 -tx1 ${q(io.file(path).path)}"
+            io.priv.run(command).takeIf { it.ok }?.text?.count { !it.isWhitespace() }?.div(2)
+        } else null
+        return size?.takeIf { it in 4..256 && it % 4 == 0 }?.div(4)
+    }
+
+    private suspend fun oppFloor(io: KernelIo): TunableSpec? {
+        val dirs = listOf("/sys/kernel/helio-dvfsrc", "/sys/devices/platform/*dvfsrc*/helio-dvfsrc",
+            "/sys/bus/platform/devices/*dvfsrc*")
+        val candidates = io.scan(dirs.map { "$it/dvfsrc_req_ddr_opp" })
+        for (node in candidates) {
+            val path = node.path
+            val dir = path.substringBeforeLast('/')
+            val tablePath = "$dir/dvfsrc_opp_table"
+            val table = io.readMany(listOf(tablePath), bounded = true, classified = true)[tablePath].orEmpty()
+            val labels = if (table.startsWith("NUM_VCORE_OPP")) {
+                // The driver indexes required-opps, a DT array of big-endian 32-bit phandles.
+                val count = performancePointCount(io, "$dir/of_node/required-opps") ?: continue
+                (0 until count).associate { it.toString() to "Performance OPP $it" } + ("999" to "Release floor")
+            } else {
+                val entries = table.lineSequence().mapNotNull { legacyOpp.matchEntire(it.trim()) }.toList()
+                if (entries.isEmpty() || entries.any { it.groupValues[1].toIntOrNull() !in 0..15 }) continue
+                entries.associate { match -> match.groupValues[1] to "OPP ${match.groupValues[1]}" } + ("16" to "Release floor")
+            }
+            return TunableSpec("ddr.opp_floor", path, "DDR OPP floor request", ValueKind.CHOICE, "DDR",
+                staticChoices = labels.keys.toList(), valueLabels = labels, allowBoot = false, writeOnly = true,
+                note = "This is a write-only request. The active DRAM transfer rate is reported separately when available.",
+                writer = Writer { access, _, value -> writeRequest(access, path, value) })
+        }
+        return null
+    }
+
+    suspend fun discover(io: KernelIo): Nodes? = io.batch {
+        val devices = io.list("/sys/class/devfreq")
+        val qualcomm = QualcommBus.discover(io, devices)
+        val ddr = qualcomm.firstOrNull { it.name == "DDR" && it.paths.isNotEmpty() }
+        val clocks = qualcomm.filter { it.name != "DDR" && it.paths.isNotEmpty() }.map { domain ->
+            Clock(ClockDomain.valueOf(domain.name), domain.paths.first(), domain.maxKhz, domain.frequencies,
+                minKhz = domain.minKhz, bandwidth = domain.bandwidth, voters = domain.sources)
+        }
+        if (ddr != null) {
+            val dir = ddr.dir
+            return@batch Nodes("DDR", ddr.paths.first(), "$dir/available_frequencies".takeIf { ddr.modern },
+                "$dir/max_freq".takeIf { ddr.modern && ddr.hasMaxLimit },
+                "$dir/min_freq".takeIf { ddr.modern && ddr.hasMinLimit }, ddr.bandwidth,
+                availableFrequencies = ddr.frequencies, clocks = clocks, qualcomm = qualcomm)
+        }
+
+        val standard = findNodes(io, devices)
+        val ratePath = if (standard == null || standard.isDvfsrc) {
+            val readings = io.readMany(dramRatePaths)
+            dramRatePaths.firstOrNull { parseDataRate(readings[it]) != null }
+        } else null
+        val clockCandidates = buildList {
+            add(Clock(ClockDomain.CCI, "/proc/cpufreq/MT_CPU_DVFS_CCI/cpufreq_freq"))
+            devices.filter(intDevice::matches).forEach {
+                add(Clock(ClockDomain.INT, "/sys/class/devfreq/$it/exynos_data/exynos_devfreq_get_freq"))
+            }
+        }
+        val nodes = standard ?: Nodes("DDR", ratePath, null, null, null, false)
+        val values = io.readMany(listOfNotNull(nodes.available, nodes.min, nodes.max, nodes.mifFloor, nodes.mifCeiling) +
+            clockCandidates.map { it.path })
+        val allClocks = clocks + clockCandidates.filter { it.khz(values[it.path]) != null }.distinctBy { it.domain }
+        if (nodes.cur == null && allClocks.isEmpty() && qualcomm.isEmpty()) return@batch null
+        nodes.copy(availableFrequencies = frequencyTable(values[nodes.available]), dataRatePath = ratePath, clocks = allClocks,
+            qualcomm = qualcomm,
+            min = nodes.min?.takeIf { values[it]?.toLongOrNull() != null },
+            max = nodes.max?.takeIf { values[it]?.toLongOrNull() != null },
+            mifFloor = nodes.mifFloor?.takeIf { values[it]?.toLongOrNull() != null },
+            mifCeiling = nodes.mifCeiling?.takeIf { values[it]?.toLongOrNull() != null })
+    }
+
+    private fun frequencyTable(raw: String?): List<Long> = Parse.longs(raw).filter { it > 0 }.distinct().sorted()
+
+    private val dramRatePaths = listOf("/sys/kernel/thermal/dram_data_rate",
+        "/sys/bus/platform/drivers/dramc_drv/dram_data_rate", "/sys/bus/platform/drivers/emi_clk_test/read_dram_data_rate")
+    private val dramRate = Regex("""(?:DRAM data rate\s*=\s*)?(\d+)""")
+
+    fun parseDataRate(raw: String?): Long? = raw?.trim()?.let(dramRate::matchEntire)?.groupValues?.get(1)
+        ?.toLongOrNull()?.takeIf { it in 1..30_000 }
+
+    private suspend fun findNodes(io: KernelIo, devs: List<String>): Nodes? {
+        fun device(name: String, label: String = name, bandwidth: Boolean = false): Nodes {
+            val dir = "/sys/class/devfreq/$name"
+            return Nodes(label, "$dir/cur_freq", "$dir/available_frequencies", "$dir/max_freq", "$dir/min_freq", bandwidth)
+        }
+        devs.firstOrNull { it.contains("dvfsrc", true) }?.let {
+            return device(it).copy(min = null, max = null)
+        }
+        // A Samsung-derived MIF device advertises a kHz hardware getter under exynos_data.
+        for (name in devs.filter(mifDevice::matches)) {
+            val dir = "/sys/class/devfreq/$name"
+            val exynos = "$dir/exynos_data"
+            val current = "$exynos/exynos_devfreq_get_freq"
+            val floor = "$exynos/debug_scaling_devfreq_min"
+            val ceiling = "$exynos/debug_scaling_devfreq_max"
+            if (io.exists(current) || io.exists(floor) || io.exists(ceiling)) {
+                return device(name, "MIF").copy(liveMif = current, mifFloor = floor, mifCeiling = ceiling)
+            }
+            // This GS101/GS201/Zuma platform device also reports kHz via the devfreq profile.
+            if (name == "17000010.devfreq_mif" && io.read("$dir/cur_freq")?.toLongOrNull() != null) {
+                return device(name, "MIF")
+            }
+        }
+        for (name in devs.filter { it.contains("dmc", ignoreCase = true) || it.endsWith(".memory-controller") }) {
+            val dir = "/sys/class/devfreq/$name"
+            val compatibles = io.read("$dir/device/of_node/compatible").orEmpty().split('\u0000')
+            if ("samsung,exynos5422-dmc" in compatibles) return device(name, "DRAM controller")
+        }
+        val pick = devs.firstOrNull { memoryDevfreq.containsMatchIn(it) && !it.contains("bw", true) && !it.contains("lat", true) }
+            ?: devs.firstOrNull { bandwidthDevfreq.containsMatchIn(it) } ?: return null
+        return device(pick, bandwidth = bandwidthDevfreq.containsMatchIn(pick))
+    }
+}

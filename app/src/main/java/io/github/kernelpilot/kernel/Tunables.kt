@@ -73,6 +73,7 @@ data class TunableSpec(
     @Transient val writer: Writer? = null,
     @Transient val reader: Reader? = null,
     val freqUnit: FreqUnit = FreqUnit.AUTO,
+    val bandwidthClock: BandwidthClock? = null,
     /** Explicitly known to be read-only (still shown for information). */
     val readOnly: Boolean = false,
     val readDependencies: List<String> = emptyList(),
@@ -125,7 +126,7 @@ data class Tunable(
 }
 
 /** A FREQ value of this spec in kHz. */
-fun TunableSpec.khz(v: Long): Long = when (freqUnit) {
+fun TunableSpec.khz(v: Long): Long = bandwidthClock?.khz(v) ?: when (freqUnit) {
     FreqUnit.KHZ -> v
     FreqUnit.HZ -> v / 1000
     FreqUnit.AUTO -> freqToKhz(v)
@@ -155,7 +156,7 @@ fun displayValue(spec: TunableSpec, v: String?): String {
     if (v == null) return "Unavailable"
     spec.valueLabels[v]?.let { return it }
     return when (spec.kind) {
-        ValueKind.FREQ -> v.trim().toLongOrNull()?.let { Format.mhzFromKhz(spec.khz(it)) } ?: v
+        ValueKind.FREQ -> v.trim().toLongOrNull()?.let { Format.mhzFromKhz(spec.khz(it), exact = spec.bandwidthClock != null) } ?: v
         ValueKind.BOOL -> when (v.trim()) { "0", "N", "n" -> "Disabled"; "1", "Y", "y" -> "Enabled"; else -> v }
         ValueKind.KIB -> v.toLongOrNull()?.let { "$it KiB" } ?: v
         ValueKind.BYTES -> v.toLongOrNull()?.let { Format.mib(it) } ?: v
@@ -267,7 +268,7 @@ class TunableRepository(val io: KernelIo) {
         spec.writer?.let { return it.write(io, spec, value.trim()) }
         val normalize: (String) -> String = when (spec.kind) {
             ValueKind.BRACKET -> { s -> Parse.bracketChoice(s).first ?: s.trim() }
-            ValueKind.FREQ -> { s -> s.trim().toLongOrNull()?.let { spec.khz(it).toString() } ?: s.trim() }
+            ValueKind.FREQ -> { s -> if (spec.bandwidthClock != null) s.trim() else s.trim().toLongOrNull()?.let { spec.khz(it).toString() } ?: s.trim() }
             ValueKind.CPULIST -> { s -> Parse.toCpuList(Parse.cpuList(s)) }
             else -> { s -> s.trim() }
         }
