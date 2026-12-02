@@ -7,7 +7,6 @@ import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.Thermal
 import io.github.kernelpilot.kernel.XiaomiThermalProfiles
-import io.github.kernelpilot.monitor.PerfMonService
 import io.github.kernelpilot.ui.nav.*
 import io.github.kernelpilot.ui.screens.AppSort
 import io.github.kernelpilot.ui.screens.MonitorPage
@@ -271,8 +270,8 @@ internal suspend fun AppGraph.hardwareSearchEntries(
             monitor(MonitorPage.HARDWARE, R.string.comp_gpu, "gpu", keywords = "graphics utilization load clock current minimum maximum frequency")
             component(R.string.comp_gpu, "graphics overlay")
         }
-        if (PerfMonService.hasOverlayClocks(bus)) {
-            component(R.string.perfmon_memory_hw, "DDR LLCC L3 clock overlay")
+        if (bus?.hasReadings == true) {
+            component(R.string.perfmon_memory_hw, "DRAM DDR MIF INT CCI LLCC L3 clock transfer rate bandwidth overlay")
         }
         if (swaps.any { "zram" in it }) monitor(MonitorPage.MEMORY, R.string.tab_zram, "ZRAM", keywords = "swap compressed ram")
         if (swaps.any { "vbswap" in it }) monitor(MonitorPage.MEMORY, R.string.vbswap_title, "VBSWAP", keywords = "swap ram")
@@ -287,7 +286,7 @@ internal suspend fun AppGraph.hardwareSearchEntries(
                 bus.isVote -> label(R.string.ddr_clock_vote)
                 else -> app.getString(R.string.chart_bus_freq, bus.name)
             }
-            if (bus.currentPaths.isNotEmpty() || bus.dataRatePath != null) {
+            if (bus.hasPrimaryReading) {
                 val page = MonitorPage.DRAM_IO
                 entries += SearchEntry(title, SearchCategory.BUS, SearchLanding(LiveMonitor, page.preferenceId, "bus"),
                     "${label(R.string.live_monitor)} / ${label(page.label)}",

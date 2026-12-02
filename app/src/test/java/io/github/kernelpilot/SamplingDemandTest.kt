@@ -1,12 +1,14 @@
 package io.github.kernelpilot
 
 import io.github.kernelpilot.core.parse.Parse
+import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.monitor.Monitor
 import io.github.kernelpilot.monitor.Ring
 import io.github.kernelpilot.monitor.SamplingDemand
 import io.github.kernelpilot.monitor.Series
 import io.github.kernelpilot.monitor.nextSamplingDeadline
+import io.github.kernelpilot.monitor.recording.recordingMetrics
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -61,6 +63,94 @@ class SamplingDemandTest {
             val explicitlyOnline = perCore.cores.single { it.cpu == 2 }
             assertTrue(explicitlyOnline.online)
             assertEquals(null, explicitlyOnline.freqKhz)
+        } finally {
+            fixture.cleanup()
+        }
+    }
+
+    @Test fun mediaTekBusGraphsKeepTheirSourcesWhenTheTransferRateIsMissing() = runTest {
+        val rate = "/sys/bus/platform/drivers/dramc_drv/dram_data_rate"
+        val cci = "/proc/cpufreq/MT_CPU_DVFS_CCI/cpufreq_freq"
+        val fixture = FakeKernel().file(rate, "DRAM data rate = 2133")
+            .file(cci, "806000 KHz")
+            .file("/sys/class/devfreq/mtk-dvfsrc-devfreq/cur_freq", "4266000000")
+        try {
+            val io = fixture.io(direct = false)
+            val nodes = requireNotNull(Bus.discover(io))
+            fun monitor() = Monitor(io, backgroundScope, { null }, { nodes }) {
+                error("Bus sampling does not require CPU topology")
+            }
+
+            assertTrue(nodes.copy(clocks = emptyList()).hasReadings)
+            assertTrue(nodes.copy(dataRatePath = null).hasReadings)
+            assertFalse(nodes.copy(dataRatePath = null, clocks = emptyList()).hasReadings)
+            val current = requireNotNull(monitor().busCurrentReadings.first())
+            assertEquals(2133L, current.dataRate)
+            assertEquals(806000L, current.clocks[Bus.ClockDomain.CCI])
+            assertSame(Series.EMPTY, current.history)
+            assertEquals(mapOf("rate.memory" to 2133.0, "freq.bus.CCI" to 806000.0), current.recordingMetrics())
+
+            val live = requireNotNull(monitor().bus.first())
+            assertEquals(2133L, live.dataRate)
+            assertEquals(2133f, live.history.values.single(), 0f)
+            assertEquals(806000f, live.clockHistories.getValue(Bus.ClockDomain.CCI).values.single(), 0f)
+
+            fixture.file(rate, "0")
+            val missing = requireNotNull(monitor().bus.first())
+            assertTrue(requireNotNull(missing.nodes).hasPrimaryReading)
+            assertEquals(rate, missing.nodes.dataRatePath)
+            assertEquals(null, missing.dataRate)
+            assertTrue(missing.history.values.single().isNaN())
+            assertEquals(806000f, missing.clockHistories.getValue(Bus.ClockDomain.CCI).values.single(), 0f)
+        } finally {
+            fixture.cleanup()
+        }
+    }
+
+    @Test fun tensorAndExynosBusGraphsPublishMifAndIntInKilohertz() = runTest {
+        for (mif in listOf("17000010.devfreq_mif", "devfreq_mif")) {
+            val dir = "/sys/class/devfreq/$mif"
+            val fixture = FakeKernel().file("$dir/cur_freq", "421000")
+                .file("$dir/exynos_data/exynos_devfreq_get_freq", "845000 kHz")
+                .file("/sys/class/devfreq/devfreq_int/exynos_data/exynos_devfreq_get_freq", "533000 kHz")
+            try {
+                val io = fixture.io(direct = false)
+                val monitor = Monitor(io, backgroundScope, { null }, { Bus.discover(io) }) {
+                    error("Bus sampling does not require CPU topology")
+                }
+                val current = requireNotNull(monitor.busCurrentReadings.first())
+                assertEquals(845000L, current.curKhz)
+                assertEquals(533000L, current.clocks[Bus.ClockDomain.INT])
+                assertEquals(mapOf("freq.memory" to 845000.0, "freq.bus.INT" to 533000.0), current.recordingMetrics())
+
+                val bus = requireNotNull(monitor.bus.first())
+                val nodes = requireNotNull(bus.nodes)
+                assertTrue(nodes.hasPrimaryReading)
+                assertTrue(nodes.isMif)
+                assertEquals(845000f, bus.history.values.single(), 0f)
+                assertEquals(533000f, bus.clockHistories.getValue(Bus.ClockDomain.INT).values.single(), 0f)
+            } finally {
+                fixture.cleanup()
+            }
+        }
+    }
+
+    @Test fun currentBusReadingsIncludeBandwidthVotesWithoutFrequencyConversion() = runTest {
+        val ddr = "/sys/class/devfreq/cpubw/cur_freq"
+        val llcc = "/sys/class/devfreq/llccbw/cur_freq"
+        val fixture = FakeKernel().file(ddr, "4096").file(llcc, "2048")
+        try {
+            val nodes = Bus.Nodes("DDR", ddr, null, null, null, isBandwidth = true,
+                clocks = listOf(Bus.Clock(Bus.ClockDomain.LLCC, llcc, bandwidth = true)))
+            val monitor = Monitor(fixture.io(), backgroundScope, { null }, { nodes }) {
+                error("Bus sampling does not require CPU topology")
+            }
+            assertTrue(nodes.copy(clocks = emptyList()).hasReadings)
+            assertTrue(nodes.copy(cur = null).hasReadings)
+            val current = requireNotNull(monitor.busCurrentReadings.first())
+            assertEquals(4096L, current.curKhz)
+            assertEquals(setOf(Bus.ClockDomain.LLCC), current.bandwidthDomains)
+            assertEquals(mapOf("bandwidth.memory" to 4096.0, "bandwidth.bus.LLCC" to 2048.0), current.recordingMetrics())
         } finally {
             fixture.cleanup()
         }

@@ -71,8 +71,8 @@ internal fun hardwarePlots(keys: Set<String>, clusters: Map<String, String>): Ma
             RecordingPlotSpec("Memory usage", ChartUnit.BYTES, "memory.ram" to "RAM", "memory.swap" to "Swap", "memory.zram" to "ZRAM"),
             RecordingPlotSpec("DDR / MIF frequency", ChartUnit.KHZ, "freq.memory" to "DDR / MIF"),
             RecordingPlotSpec("Interconnect frequencies", ChartUnit.KHZ, labels("freq.bus.")),
-            RecordingPlotSpec("Memory transfer rate", ChartUnit.MTS, "rate.memory" to "DDR"),
-            RecordingPlotSpec("Memory bandwidth", ChartUnit.MBPS, "bandwidth.memory" to "DDR"),
+            RecordingPlotSpec("Memory transfer rate", ChartUnit.MTS, "rate.memory" to "DRAM transfer rate"),
+            RecordingPlotSpec("Memory bandwidth", ChartUnit.MBPS, "bandwidth.memory" to "DDR bandwidth vote"),
             RecordingPlotSpec("Cache bandwidth votes", ChartUnit.MBPS, labels("bandwidth.bus.")),
         ),
         HardwareCategory.THERMALS to listOf(

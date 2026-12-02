@@ -299,15 +299,8 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
             }
         }
         launch {
-            graph.monitor.recordingBus.collect { bus ->
-                if (bus != null) emit(buildMap {
-                    metric(if (bus.bandwidth) "bandwidth.memory" else "freq.memory", bus.curKhz)
-                    metric("rate.memory", bus.dataRate)
-                    bus.clocks.forEach { (domain, value) ->
-                        val unit = if (domain in bus.bandwidthDomains) "bandwidth" else "freq"
-                        metric("$unit.bus.${domain.name}", value)
-                    }
-                })
+            graph.monitor.busCurrentReadings.collect { bus ->
+                if (bus != null) emit(bus.recordingMetrics())
             }
         }
         launch {
