@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="profile_new_title">New profile</string>
+    <string name="profile_edit_title">Edit profile</string>
+    <string name="profile_assign_title">Assign profiles</string>
+    <string name="profile_saved_title">Saved profiles</string>
+    <string name="profile_device_settings">Device settings</string>
+    <string name="profile_kernel">Kernel settings</string>
+    <string name="profile_bus">Bus frequencies</string>
+    <string name="profile_thermal">Thermal</string>
+    <string name="profile_display">Display</string>
+    <string name="profile_save">Save profile</string>
+    <string name="profile_create">Create profile</string>
+    <string name="profile_loading_controls">Loading kernel controls…</string>
+    <string name="profile_no_controls">No writable kernel controls available</string>
+    <string name="profile_unavailable_overrides">Unavailable overrides</string>
+    <string name="profile_use_system">Unchanged · %1$s</string>
+    <string name="profile_system_value">System: %1$s</string>
+    <string name="profile_inherited">Inherited</string>
+    <string name="profile_overridden">Overridden</string>
+    <string name="profile_expanded">Expanded</string>
+    <string name="profile_collapsed">Collapsed</string>
+    <string name="profile_min_frequency">Minimum frequency</string>
+    <string name="profile_max_frequency">Maximum frequency</string>
+    <string name="profile_cpu_number">CPU %1$d</string>
+    <string name="profile_core_default">Default</string>
+    <string name="profile_brightness_value">%1$s%%</string>
+    <string name="profile_density_value">%1$s dpi</string>
+    <string name="profile_name_taken">A profile with this name already exists</string>
+    <string name="profile_assign_failed">Could not save the assignment</string>
+    <string name="profile_assigned_count">%1$d assigned</string>
+    <string name="profile_all_apps">All apps</string>
+    <string name="profile_assigned">Assigned</string>
+    <string name="profile_unassigned">Unassigned</string>
+    <string name="profile_none">None</string>
+    <string name="profile_applications">Applications</string>
+    <string name="profile_loading_apps">Loading applications…</string>
+    <string name="profile_no_matching_apps">No matching applications</string>
+    <string name="profile_empty">No saved profiles</string>
+    <string name="profile_summary_line">%1$s · %2$s</string>
+    <string name="profile_actions">Profile actions</string>
+    <string name="profile_copy_name">%1$s copy</string>
+    <string name="profile_delete_confirmation">Delete %1$s and remove its app assignments?</string>
+    <string name="profile_service_active">Active</string>
+    <string name="profile_service_inactive">Inactive</string>
+    <string name="profile_accessibility_required">Accessibility permission is required to apply profiles automatically.</string>
+    <string name="profile_enable_accessibility">Enable accessibility</string>
+    <string name="profile_preferences">Preferences</string>
+    <string name="profile_how_it_works">How profiles work</string>
+    <string name="profile_partially_applied">Some settings in %1$s could not be applied</string>
+    <string name="profile_restore_pending">Some previous settings could not be restored</string>
+
+    <plurals name="profile_count">
+        <item quantity="one">%d profile</item>
+        <item quantity="other">%d profiles</item>
+    </plurals>
+    <plurals name="profile_app_count">
+        <item quantity="one">%d app</item>
+        <item quantity="other">%d apps</item>
+    </plurals>
+    <plurals name="profile_override_count">
+        <item quantity="one">%d override</item>
+        <item quantity="other">%d overrides</item>
+    </plurals>
+</resources>
