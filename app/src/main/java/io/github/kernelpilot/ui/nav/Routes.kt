@@ -52,7 +52,6 @@ import kotlinx.serialization.Serializable
 @Serializable data object FlashStorage : Route
 @Serializable data class ScriptEditor(val name: String?) : Route
 @Serializable data class ProfileEditor(val name: String?) : Route
-@Serializable data class PathBrowser(val start: String) : Route
 
 object KernelPage {
     const val IO = 0

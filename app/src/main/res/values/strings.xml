@@ -295,14 +295,29 @@
     <string name="no_block">No block devices with a scheduler were found.</string>
     <string name="queue_tunables">Queue and scheduler tunables</string>
     <string name="iosched_note">Advanced I/O tunables belong to the active I/O scheduler and disappear when it changes.</string>
-    <string name="no_custom_tunables">No custom tunables. Add any kernel node you want to control.</string>
-    <string name="add_tunable">Add a new tunable</string>
-    <string name="enter_path">Enter file path</string>
+    <string name="no_custom_tunables">No custom tunables</string>
+    <string name="custom_empty_description">Add kernel nodes to view and edit their values in KernelPilot.</string>
+    <plurals name="custom_registered_nodes">
+        <item quantity="one">%d registered node</item>
+        <item quantity="other">%d registered nodes</item>
+    </plurals>
+    <string name="add_tunable">Add tunable</string>
+    <string name="custom_kernel_path">Kernel file path</string>
     <string name="browse_kernel_files">Browse kernel files</string>
     <string name="custom_path_hint">Must be under /sys, /proc/sys, /dev/cpuset, /dev/stune or /dev/cpuctl</string>
     <string name="custom_unreadable">That node does not exist or cannot be read</string>
-    <string name="custom_added">Added %1$s</string>
-    <string name="remove_custom">Remove custom tunables</string>
+    <string name="custom_duplicate">This node is already registered</string>
+    <string name="custom_current_value">Current value</string>
+    <string name="custom_writable">Writable</string>
+    <string name="custom_manage">Manage %1$s</string>
+    <string name="custom_edit">Edit value</string>
+    <string name="custom_rename">Rename tunable</string>
+    <string name="custom_display_name">Display name</string>
+    <string name="custom_copy_path">Copy file path</string>
+    <string name="custom_remove">Remove tunable</string>
+    <string name="custom_removed">Removed %1$s</string>
+    <string name="custom_undo">Undo</string>
+    <string name="custom_save_failed">Could not save changes to custom tunables</string>
 
     <!-- Flasher -->
     <string name="manual_flasher">Manual flasher</string>
