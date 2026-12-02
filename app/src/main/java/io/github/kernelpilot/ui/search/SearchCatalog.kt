@@ -108,9 +108,12 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
     add(SearchCategory.CPU, R.string.core_control, CoreControl, R.string.tab_cpu, aliases = "cpu hotplug")
 
     rows(settings, SettingsRoute, R.string.nav_settings,
-        R.string.root_status, R.string.backup_settings, R.string.restore_settings, R.string.theme,
-        R.string.reduce_app_motion, R.string.startup_page, R.string.live_monitor_start, R.string.refresh_interval,
-        R.string.apply_on_boot_enabled, R.string.boot_delay, R.string.clear_boot_settings, R.string.boot_recovery)
+        R.string.root_status, R.string.theme, R.string.reduce_app_motion, R.string.startup_page,
+        R.string.live_monitor_start, R.string.refresh_interval, R.string.apply_on_boot_enabled,
+        R.string.boot_delay, R.string.clear_boot_settings, R.string.boot_recovery)
+    add(settings, R.string.backup_settings, SettingsRoute, R.string.nav_settings, anchor = "backup_actions",
+        summary = R.string.backup_settings_summary)
+    add(settings, R.string.restore_settings, SettingsRoute, R.string.nav_settings, anchor = "backup_actions")
     if (Build.VERSION.SDK_INT >= 31) {
         add(settings, R.string.dynamic_color, SettingsRoute, R.string.nav_settings,
             anchor = R.string.dynamic_color.toString(), aliases = "material you monet", summary = R.string.dynamic_color_summary)

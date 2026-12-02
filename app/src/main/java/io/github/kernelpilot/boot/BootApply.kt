@@ -153,11 +153,12 @@ class BootApplyService : Service() {
 
     private suspend fun runApply() {
         val s = graph.settings
-        val boot = graph.boot.value.values
-        val props = graph.props.value.props.filterValues { it.onBoot }
-        if (!s.get(Settings.bootEnabled) || (boot.isEmpty() && props.isEmpty())) { done(null); return }
+        val initialBoot = graph.boot.value
+        val initialProps = graph.props.value.props.filterValues { it.onBoot }
+        if (!s.get(Settings.bootEnabled) || (initialBoot.values.isEmpty() && initialProps.isEmpty())) { done(null); return }
 
-        val (guard, proceed) = BootGuard.onBoot(loadGuard(), s.get(Settings.bootProtection))
+        val (guard, proceed) = BootGuard.onBoot(loadGuard(),
+            s.get(Settings.bootProtection) || initialBoot.imported.isNotEmpty())
         saveGuard(guard)
         if (!proceed) {
             if (!guard.enabled && guard.strikes >= BootGuard.MAX_STRIKES) {
@@ -175,7 +176,9 @@ class BootApplyService : Service() {
             alert(getString(R.string.boot_title), getString(R.string.boot_skipped_file)); done(null); return
         }
 
-        val eemIds = boot.keys.filterTo(HashSet(), Eem::isFirmwareOffsetId)
+        val eemIds = initialBoot.values.keys.filterTo(HashSet()) {
+            it !in initialBoot.imported && Eem.isFirmwareOffsetId(it)
+        }
         // BOOT_COMPLETED follows the property change, but init processes its actions asynchronously.
         val eemReady = eemIds.isEmpty() || graph.priv.run("getprop sys.boot_completed").let {
             it.ok && it.text.trim() == "1"
@@ -187,12 +190,22 @@ class BootApplyService : Service() {
         if (!phase.compareAndSet(Phase.WAITING, Phase.APPLYING)) return
         val writing = loadGuard()
         if (!writing.enabled) { done(null); return }
-        val protection = s.get(Settings.bootProtection)
+        val latestBoot = graph.boot.value
+        // New imports or changed values during the countdown wait for another boot.
+        val boot = initialBoot.values.filter { (id, value) ->
+            latestBoot.values[id] == value && latestBoot.imported[id] == initialBoot.imported[id]
+        }
+        val props = initialProps.filter { (name, value) -> graph.props.value.props[name] == value }
+        if (boot.isEmpty() && props.isEmpty()) { done(null); return }
+        val portableIds = boot.keys.intersect(initialBoot.imported.keys)
+        val protection = s.get(Settings.bootProtection) || portableIds.isNotEmpty()
         saveGuard(BootGuard.beforeWrites(writing, protection))
         startFg(getString(R.string.boot_applying), cancellable = false)
         val otherValues = boot.filterKeys { it !in eemIds }
         val specs = if (otherValues.isEmpty()) emptyMap() else graph.discoverAll().associateBy { it.id }
-        val entries = otherValues.mapNotNull { (id, v) -> specs[id]?.let { it to it.migrateSaved(v) } }
+        val entries = otherValues.mapNotNull { (id, v) ->
+            specs[id]?.let { it to if (id in portableIds) v else it.migrateSaved(v) }
+        }
         var applied = 0
         var failed = 0
         var overridden = 0
@@ -209,7 +222,7 @@ class BootApplyService : Service() {
                 else -> failed++
             }
         }
-        graph.tunables.applyAll(entries, includeManual = true) { _, out -> count(out) }
+        graph.tunables.applyAll(entries, includeManual = true, portableIds = portableIds) { _, out -> count(out) }
         for (name in props.keys) {
             when (graph.propertyEditor.applyOnBoot(name)) {
                 Props.Result.Ok -> applied++
@@ -217,10 +230,11 @@ class BootApplyService : Service() {
                 null -> Unit // Override was removed during the countdown.
             }
         }
-        val eemSpecs = if (eemReady) Eem.bootSpecs(graph.io, eemIds).filterNot { it.readOnly } else emptyList()
+        val activeEem = eemIds.intersect(boot.keys)
+        val eemSpecs = if (eemReady) Eem.bootSpecs(graph.io, activeEem).filterNot { it.readOnly } else emptyList()
         graph.tunables.applyAll(eemSpecs.map { it to boot.getValue(it.id) }) { _, out -> count(out) }
 
-        val skipped = if (eemReady) 0 else eemIds.size
+        val skipped = if (eemReady) 0 else activeEem.size
         val missing = boot.size - entries.size - eemSpecs.size - skipped
         val summary = buildString {
             append(getString(R.string.boot_summary, applied, overridden, failed, missing))

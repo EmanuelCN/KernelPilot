@@ -91,6 +91,16 @@ class Settings(context: Context) {
         }
     }
 
+    suspend fun setBootEnabled(enabled: Boolean) {
+        ds.edit {
+            it[bootEnabled.key] = enabled
+            if (enabled) {
+                it[bootDisabledReason.key] = ""
+                it[bootStrikes.key] = 0
+            }
+        }
+    }
+
     suspend fun setBootProtection(enabled: Boolean) {
         ds.edit {
             it[bootProtection.key] = enabled
@@ -101,28 +111,24 @@ class Settings(context: Context) {
         }
     }
 
-    /** Plain map export for settings backup. */
-    suspend fun export(): Map<String, String> = ds.data.first().asMap().mapKeys { it.key.name }.mapValues { "${typeTag(it.value)}:${it.value}" }
+    internal suspend fun export(): Map<String, String> = ds.data.first().let { prefs ->
+        portablePreferences.associate { it.key.name to encodePreference(it, prefs) }
+    }
 
-    suspend fun import(map: Map<String, String>) {
-        val known = ALL.associateBy { it.key.name }
+    private fun <T> encodePreference(pref: Pref<T>, prefs: Preferences): String {
+        val value = prefs[pref.key] ?: pref.default
+        return "${preferenceTag(value)}:$value"
+    }
+
+    internal suspend fun restore(values: Map<Pref<*>, Any>) {
+        if (values.isEmpty()) return
         ds.edit { prefs ->
-            for ((name, tagged) in map) {
-                val p = known[name] ?: continue // unknown keys are ignored, never trusted
-                val (tag, raw) = tagged.split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-                @Suppress("UNCHECKED_CAST")
-                when (tag) {
-                    "b" -> raw.toBooleanStrictOrNull()?.let { prefs[p.key as Preferences.Key<Boolean>] = it }
-                    "i" -> raw.toIntOrNull()?.let { prefs[p.key as Preferences.Key<Int>] = it }
-                    "l" -> raw.toLongOrNull()?.let { prefs[p.key as Preferences.Key<Long>] = it }
-                    "f" -> raw.toFloatOrNull()?.let { prefs[p.key as Preferences.Key<Float>] = it }
-                    "s" -> prefs[p.key as Preferences.Key<String>] = raw
-                }
+            for ((pref, value) in values) {
+                @Suppress("UNCHECKED_CAST") // Values are decoded using this key's declared type.
+                prefs[pref.key as Preferences.Key<Any>] = value
             }
         }
     }
-
-    private fun typeTag(v: Any) = when (v) { is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; else -> "s" }
 
     companion object {
         private val all = ArrayList<Pref<*>>()

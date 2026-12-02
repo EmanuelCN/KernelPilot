@@ -2,6 +2,7 @@ package io.github.kernelpilot.data
 
 import androidx.core.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,17 +76,49 @@ class JsonStore<T>(private val file: File, private val serializer: KSerializer<T
 
     fun exportJson(): String = AppJson.encodeToString(serializer, _state.value)
 
-    /** Replaces the content from validated JSON; throws on malformed input. */
-    suspend fun importJson(json: String) { val v = AppJson.decodeFromString(serializer, json); update { v } }
+    /** Replace a document from schema-validated JSON. */
+    suspend fun importJson(json: String) {
+        val decoded = AppJson.decodeFromString(serializer, json)
+        restore { decoded }
+    }
+
+    /** Publish restored configuration only after the atomic disk write succeeds. */
+    internal suspend fun restore(transform: (T) -> T) = withContext(NonCancellable) {
+        diskMutex.withLock {
+            mutex.withLock {
+                val next = transform(_state.value)
+                if (next != _state.value || saved != revision) {
+                    write(next)
+                    revision++
+                    saved = revision
+                    _state.value = next
+                }
+            }
+        }
+    }
 
 }
 
 /** Saved apply-on-boot values keyed by semantic tunable id. Values are data, never commands. */
 @Serializable
-data class BootConfig(val values: Map<String, String> = emptyMap())
+data class BootConfig(
+    val values: Map<String, String> = emptyMap(),
+    // Exact imported values are subject to portable validation again when replayed.
+    val imported: Map<String, String> = emptyMap(),
+) {
+    fun withValue(id: String, value: String?) = copy(
+        values = if (value == null) values - id else values + (id to value),
+        imported = imported - id,
+    )
+}
 
 @Serializable
-data class CustomTunable(val path: String, val label: String = path.substringAfterLast('/'))
+data class CustomTunable(
+    val path: String,
+    val label: String = path.substringAfterLast('/'),
+    val savedValue: String? = null,
+    val imported: Boolean = false,
+)
 
 @Serializable
 data class CustomTunables(val items: List<CustomTunable> = emptyList())
@@ -98,6 +131,7 @@ data class PropConfig(
     val props: Map<String, SavedProp> = emptyMap(),
     val edits: Map<String, PropEdit> = emptyMap(),
     val editSession: String? = null,
+    val pending: Map<String, SavedProp> = emptyMap(),
 )
 
 @Serializable
@@ -105,7 +139,10 @@ data class PropEdit(val value: String?, val original: String?)
 
 /** Named governor setups: tunable id -> value (governor first, then its parameters). */
 @Serializable
-data class GovernorProfiles(val profiles: Map<String, Map<String, String>> = emptyMap())
+data class GovernorProfiles(
+    val profiles: Map<String, Map<String, String>> = emptyMap(),
+    val imported: Set<String> = emptySet(),
+)
 
 /** Android-level settings a per-app profile may change. Null means "leave as is". */
 @Serializable
@@ -128,6 +165,8 @@ data class AppProfile(
     val name: String,
     val kernel: Map<String, String> = emptyMap(),
     val special: SpecialParams = SpecialParams(),
+    val imported: Boolean = false,
+    val reviewRequired: Boolean = false,
 )
 
 @Serializable
@@ -138,7 +177,12 @@ data class ProfilesConfig(
 )
 
 @Serializable
-data class QuickTiles(val scripts: List<String?> = listOf(null, null, null))
+data class QuickTiles(
+    val scripts: List<String?> = listOf(null, null, null),
+    val pending: Set<Int> = emptySet(),
+) {
+    fun activeScript(slot: Int): String? = scripts.getOrNull(slot).takeIf { slot !in pending }
+}
 
 @Serializable
 data class KernelSource(
@@ -155,7 +199,13 @@ data class KernelSource(
 )
 
 @Serializable
-data class KernelSourceConfig(val kernel: KernelSource? = null, val lastCheck: Long = 0, val updateAvailable: Boolean = false)
+data class KernelSourceConfig(
+    val kernel: KernelSource? = null,
+    val lastCheck: Long = 0,
+    val updateAvailable: Boolean = false,
+    // Null means the install still uses the legacy sidecar. Empty means no update URL.
+    val configUrl: String? = null,
+)
 
 /** Battery monitor accumulation since the last reset. */
 @Serializable

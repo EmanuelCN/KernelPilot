@@ -185,8 +185,10 @@ class ProfileApplier(
         val entries = tunables.load(selected).mapNotNull { t ->
             val id = t.spec.id
             val baseline = t.value ?: return@mapNotNull null
-            val target = t.spec.migrateSaved(p.kernel.getValue(id))
-            if (t.availability != Availability.WRITABLE || tunables.validate(t, target) != Validation.Ok ||
+            val saved = p.kernel.getValue(id)
+            val target = if (p.imported) saved else t.spec.migrateSaved(saved)
+            val validation = if (p.imported) tunables.validatePortable(t, target) else tunables.validate(t, target)
+            if (t.availability != Availability.WRITABLE || validation != Validation.Ok ||
                 Block.isSchedulerId(id) && t.choices.size < 2) return@mapNotNull null
             baseKernel.putIfAbsent(id, XiaomiThermalProfiles.restoreSpec(t.spec) to baseline)
             t.spec to target
@@ -195,7 +197,8 @@ class ProfileApplier(
         val leaving = baseKernel.keys - entries.map { it.first.id }.toSet()
         val failed = mutableSetOf<String>()
         // Order new limits and restored limits together when a profile overrides only one side.
-        tunables.applyAll(entries + leaving.map(baseKernel::getValue), perApp = true) { spec, outcome ->
+        val portableIds = if (p.imported) entries.mapTo(HashSet()) { it.first.id } else emptySet()
+        tunables.applyAll(entries + leaving.map(baseKernel::getValue), perApp = true, portableIds = portableIds) { spec, outcome ->
             if (spec.id in leaving && outcome is WriteOutcome.Applied) baseKernel.remove(spec.id)
             if (outcome !is WriteOutcome.Applied) failed += spec.id
         }
@@ -267,7 +270,9 @@ class PerAppService : AccessibilityService() {
         contentResolver.registerContentObserver(AndroidSettings.Secure.getUriFor(AndroidSettings.Secure.ENABLED_INPUT_METHODS), false, imeObserver)
         observer = scope.launch {
             combine(foreground.debounce(400), graph.settings.flow(Settings.perAppService), graph.profiles.state) { pkg, enabled, config ->
-                config.assignments[pkg]?.takeIf { enabled }?.let { name -> config.profiles.firstOrNull { it.name == name } }
+                config.assignments[pkg]?.takeIf { enabled }?.let { name ->
+                    config.profiles.firstOrNull { it.name == name && !it.reviewRequired }
+                }
             }.collect { profile ->
                 // Finish each transition before reacting to the newest foreground app.
                 withContext(NonCancellable) { switchTo(profile) }

@@ -147,7 +147,9 @@ fun GovernorProfilesScreen() {
                     scope.launch {
                         val specs = graph.discoverAll().associateBy { it.id }
                         var ok = 0; var bad = 0
-                        graph.tunables.applyAll(values.mapNotNull { (id, v) -> specs[id]?.let { it to v } }) { _, o -> if (o is WriteOutcome.Applied) ok++ else bad++ }
+                        val portable = if (n in profiles.imported) values.keys else emptySet()
+                        graph.tunables.applyAll(values.mapNotNull { (id, v) -> specs[id]?.let { it to v } },
+                            portableIds = portable) { _, o -> if (o is WriteOutcome.Applied) ok++ else bad++ }
                         snackbar.showSnackbar(graph.app.getString(R.string.profile_apply_result, n, ok, bad + values.size - ok - bad))
                     }
                 }, trailing = { IconButton(onClick = { deleting = n }) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) } })
@@ -164,7 +166,9 @@ fun GovernorProfilesScreen() {
                     val t = graph.topology()
                     val specs = t.clusters.flatMap { c -> Cpu.freqSpecs(c).filter { it.id.endsWith(".gov") } + Cpu.governorSpecs(graph.io, c) }
                     val values = graph.tunables.load(specs).mapNotNull { tt -> tt.value?.let { tt.spec.id to it } }.toMap()
-                    graph.governorProfiles.update { it.copy(profiles = it.profiles + (name.trim() to values)) }
+                    graph.governorProfiles.update {
+                        it.copy(profiles = it.profiles + (name.trim() to values), imported = it.imported - name.trim())
+                    }
                 }
             }) { Text(stringResource(R.string.save)) }
         },
@@ -172,7 +176,7 @@ fun GovernorProfilesScreen() {
     )
     deleting?.let { n ->
         AppDialog(onDismissRequest = { deleting = null }, title = { Text(stringResource(R.string.delete_confirm, n)) },
-            confirmButton = { TextButton(onClick = { scope.launch { graph.governorProfiles.update { it.copy(profiles = it.profiles - n) } }; deleting = null }) { Text(stringResource(R.string.delete)) } },
+            confirmButton = { TextButton(onClick = { scope.launch { graph.governorProfiles.update { it.copy(profiles = it.profiles - n, imported = it.imported - n) } }; deleting = null }) { Text(stringResource(R.string.delete)) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } })
     }
 }

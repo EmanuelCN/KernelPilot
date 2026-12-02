@@ -22,10 +22,12 @@ import kotlin.math.abs
 /** On-device coverage for SQLite transactions, restart recovery, graph reads, and deletion. */
 class RecordingsInstrumentation : Instrumentation() {
     private var verifyMonitoring = false
+    private var verifySettingsBackup = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         verifyMonitoring = arguments?.getString("monitoring") == "true"
+        verifySettingsBackup = arguments?.getString("settingsBackup") == "true"
         start()
     }
 
@@ -33,9 +35,14 @@ class RecordingsInstrumentation : Instrumentation() {
         val name = "recording-test-${UUID.randomUUID()}.db"
         val result = Bundle()
         try {
-            exercise(name)
-            val monitoring = if (verifyMonitoring) exerciseMonitoring() else ""
-            result.putString("stream", "\nRecording persistence and interrupted-session recovery passed.\n" + monitoring)
+            if (verifySettingsBackup) {
+                exerciseSettingsBackup(targetContext)
+                result.putString("stream", "\nNon-root restore, legacy migration and all-store round trip passed.\n")
+            } else {
+                exercise(name)
+                val monitoring = if (verifyMonitoring) exerciseMonitoring() else ""
+                result.putString("stream", "\nRecording persistence and interrupted-session recovery passed.\n" + monitoring)
+            }
             finish(Activity.RESULT_OK, result)
         } catch (e: Exception) {
             result.putString("stream", "\n${e.stackTraceToString()}")

@@ -23,6 +23,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 
 internal const val SCRIPT_SIZE_LIMIT = 1_000_000
 
@@ -53,6 +54,12 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
             require(it.isFile && it.canonicalFile.parentFile == dir.canonicalFile) { context.getString(R.string.script_missing) }
         }
     }
+
+    internal fun fingerprint(filename: String): String? = runCatching {
+        val file = existing(filename)
+        if (file.length() > 4L * SCRIPT_SIZE_LIMIT) return null
+        MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     suspend fun read(filename: String): String = withContext(Dispatchers.IO) { existing(filename).readText() }
 
@@ -101,7 +108,8 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     suspend fun assign(slot: Int, filename: String?) = mutations.withLock {
         val valid = withContext(Dispatchers.IO) { filename?.let { File(dir, it).isFile } != false }
         if (valid) tiles.update { config ->
-            config.copy(scripts = List(3) { if (it == slot) filename else config.scripts.getOrNull(it) })
+            config.copy(scripts = List(3) { if (it == slot) filename else config.scripts.getOrNull(it) },
+                pending = config.pending - slot)
         }
     }
 
@@ -195,17 +203,19 @@ internal val scriptTileLabels = listOf(R.string.script_tile_1, R.string.script_t
 abstract class ScriptTile(private val slot: Int) : TileService() {
     override fun onStartListening() {
         initGraph(this)
-        val name = graph.tiles.value.scripts.getOrNull(slot)
+        val config = graph.tiles.value
+        val name = config.scripts.getOrNull(slot)
+        val available = config.activeScript(slot) != null && graph.scripts.list().any { it.name == name }
         qsTile?.apply {
             label = name?.removeSuffix(".sh") ?: getString(scriptTileLabels[slot])
-            state = if (name == null) Tile.STATE_UNAVAILABLE else Tile.STATE_INACTIVE
+            state = if (available) Tile.STATE_INACTIVE else Tile.STATE_UNAVAILABLE
             updateTile()
         }
     }
 
     override fun onClick() {
         initGraph(this)
-        val name = graph.tiles.value.scripts.getOrNull(slot) ?: return
+        val name = graph.tiles.value.activeScript(slot) ?: return
         qsTile?.apply { state = Tile.STATE_ACTIVE; updateTile() }
         graph.scope.launch {
             val r = graph.scripts.run(name)

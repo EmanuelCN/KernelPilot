@@ -266,10 +266,31 @@ class TunableRepository(val io: KernelIo) {
         return Validation.Ok
     }
 
+    /** Imported automation needs evidence from the target for choices and frequency units. */
+    internal fun validatePortable(t: Tunable, value: String, boot: Boolean = false): Validation {
+        if (t.availability != Availability.WRITABLE || t.value == null ||
+            !NodePolicy.allowsBoot(t.spec.path) || t.spec.deferred || t.spec.writeOnly ||
+            io.guard.quarantined(t.spec.path)) return Validation.Invalid("Interface unavailable or read-only")
+        val verified = when (t.spec.kind) {
+            ValueKind.CHOICE, ValueKind.BRACKET, ValueKind.TEXT -> t.choices.isNotEmpty() && value in t.choices
+            ValueKind.FREQ -> t.choices.isNotEmpty() && value in t.choices ||
+                t.choices.isEmpty() && t.spec.range != null
+            ValueKind.CPULIST -> false // A list of source CPU indices has no portable topology mapping.
+            ValueKind.INT, ValueKind.KIB, ValueKind.BYTES, ValueKind.MS, ValueKind.NS ->
+                !boot || t.spec.range != null || value in t.choices
+            ValueKind.BOOL -> true
+        }
+        if (!verified) return Validation.Invalid("Target does not advertise this value")
+        return validate(t, value)
+    }
+
     /** Validates against fresh kernel state, writes, and reports the effective value. */
     suspend fun apply(spec: TunableSpec, value: String): WriteOutcome = onLane(Lane.INTERACTIVE) { io.fresh { applyFresh(spec, value) } }
 
-    private suspend fun applyFresh(spec: TunableSpec, value: String, perApp: Boolean = false): WriteOutcome {
+    private suspend fun applyFresh(
+        spec: TunableSpec, value: String, perApp: Boolean = false, portable: Boolean = false,
+        boot: Boolean = false,
+    ): WriteOutcome {
         if (spec.deferred) return WriteOutcome.Failed("Read the current value first")
         val fresh = load(listOf(spec)).first()
         if (spec.readOnly) return WriteOutcome.Failed("Kernel interface is read-only")
@@ -280,7 +301,7 @@ class TunableRepository(val io: KernelIo) {
             return WriteOutcome.Failed("Kernel interface is read-only or unavailable")
         if (perApp && Block.isSchedulerId(spec.id) && fresh.choices.size < 2)
             return WriteOutcome.Failed("No selectable I/O schedulers")
-        when (val v = validate(fresh, value)) {
+        when (val v = if (portable) validatePortable(fresh, value, boot) else validate(fresh, value)) {
             is Validation.Invalid -> return WriteOutcome.Failed(v.reason)
             Validation.Ok -> {}
         }
@@ -306,13 +327,14 @@ class TunableRepository(val io: KernelIo) {
         entries: List<Pair<TunableSpec, String>>,
         includeManual: Boolean = false,
         perApp: Boolean = false,
+        portableIds: Set<String> = emptySet(),
         onResult: (TunableSpec, WriteOutcome) -> Unit = { _, _ -> },
     ) {
         val automatic = entries.filter { (spec, _) -> (spec.allowBoot || perApp && spec.perAppOnly) &&
             !spec.readOnly && (!spec.deferred || includeManual) && NodePolicy.allowsBoot(spec.path) }
-        suspend fun write(spec: TunableSpec, value: String) = if (perApp) onLane(Lane.INTERACTIVE) {
-            io.fresh { applyFresh(spec, value, perApp = true) }
-        } else apply(spec, value)
+        suspend fun write(spec: TunableSpec, value: String) = onLane(Lane.INTERACTIVE) {
+            io.fresh { applyFresh(spec, value, perApp, portable = spec.id in portableIds, boot = includeManual) }
+        }
         val byId = automatic.associateBy { it.first.id }
         val done = HashSet<String>()
         for ((spec, value) in automatic.sortedBy { it.first.order }) {
@@ -326,11 +348,20 @@ class TunableRepository(val io: KernelIo) {
                     if (reader != null) reader.read(io) else io.read(maxSpec.path)
                 }?.toLongOrNull()?.let(maxSpec::khz)
                 val newMin = minE.second.toLongOrNull()?.let { minE.first.khz(it) }
+                val newMax = maxE.second.toLongOrNull()?.let(maxSpec::khz)
+                if ((minE.first.id in portableIds || maxSpec.id in portableIds) &&
+                    newMin != null && newMax != null && newMin > newMax) {
+                    for ((s, _) in listOf(minE, maxE)) {
+                        onResult(s, WriteOutcome.Failed("Minimum frequency exceeds maximum"))
+                        done += s.id
+                    }
+                    continue
+                }
                 val order = if (curMax != null && newMin != null && newMin > curMax) listOf(maxE, minE) else listOf(minE, maxE)
                 for ((s, v) in order) { onResult(s, write(s, v)); done += s.id }
             } else {
                 val output = if (spec.deferred) {
-                    val verified = if (io.guard.quarantined(spec.path)) null else loadManual(spec).first
+                    val verified = if (spec.id in portableIds || io.guard.quarantined(spec.path)) null else loadManual(spec).first
                     if (verified?.canApplyOnBoot == true) applyManual(verified, value)
                     else WriteOutcome.Failed("Could not verify a writable value")
                 } else write(spec, value)
