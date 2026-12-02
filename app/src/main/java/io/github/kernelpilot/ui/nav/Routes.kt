@@ -45,9 +45,11 @@ import kotlinx.serialization.Serializable
 @Serializable data class SchedulerTunables(val group: String) : Route
 @Serializable data object BusControl : Route
 @Serializable data class IoTunables(val device: String) : Route
+@Serializable data object CreateBackup : Route
 @Serializable data object ManualFlasher : Route
 @Serializable data object KernelConfigDocs : Route
 @Serializable data object SchemaGenerator : Route
+@Serializable data object FlashStorage : Route
 @Serializable data class ScriptEditor(val name: String?) : Route
 @Serializable data class ProfileEditor(val name: String?) : Route
 @Serializable data class PathBrowser(val start: String) : Route

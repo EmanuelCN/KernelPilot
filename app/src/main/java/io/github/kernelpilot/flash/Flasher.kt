@@ -18,6 +18,11 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+
+enum class FlashStep { INSPECT, BACKUP, VERIFY_BACKUP, WRITE, VERIFY_WRITE, INSTALL }
+
+data class FlashExecution(val step: FlashStep, val target: String? = null, val progress: Float? = null)
 
 /** Live log + progress of a flashing operation; always persisted to flash_logs. */
 class FlashLog(private val dir: File?) {
@@ -25,10 +30,21 @@ class FlashLog(private val dir: File?) {
     val lines: StateFlow<List<String>> = _lines.asStateFlow()
     private val _progress = MutableStateFlow<Float?>(null)
     val progress: StateFlow<Float?> = _progress.asStateFlow()
+    private val _execution = MutableStateFlow<FlashExecution?>(null)
+    val execution: StateFlow<FlashExecution?> = _execution.asStateFlow()
     private val stamp = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     fun add(msg: String) = _lines.update { it + "[${stamp.format(Date())}] $msg" }
-    fun progress(p: Float?) { _progress.value = p }
+    fun step(step: FlashStep, target: String? = null) {
+        _execution.value = FlashExecution(step, target)
+    }
+
+    fun stepProgress(p: Float?) { _execution.update { it?.copy(progress = p) } }
+
+    fun progress(p: Float?, updateStep: Boolean = true) {
+        _progress.value = p
+        if (updateStep) stepProgress(p)
+    }
 
     fun save(name: String): File? = runCatching {
         dir?.mkdirs()
@@ -49,7 +65,7 @@ data class BackupMeta(
     val headerVersion: Int? = null,
 )
 
-data class Check(val label: String, val ok: Boolean, val detail: String)
+data class Check(val label: String, val ok: Boolean, val detail: String, val warning: Boolean = false)
 
 class FlashException(msg: String) : Exception(msg)
 
@@ -75,60 +91,141 @@ class Flasher(private val context: Context, private val priv: Privileged) {
     val logsDir: File get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "flash_logs")
     private val jobDir get() = File(context.filesDir, "flash/job").apply { mkdirs() }
     private val journalFile get() = File(context.filesDir, "flash/journal.json")
+    private val journalLock = Any()
+    private val backupRoot by lazy {
+        backupsDir.also { root ->
+            root.listFiles { file -> file.name.startsWith(".pending-") }?.forEach { it.deleteRecursively() }
+        }
+    }
 
     fun fileSha256(f: File) = f.inputStream().use { sha256(it, f.length()) }
 
     /** Rejects device-mapper (dynamic/logical) targets; this app only writes physical kernel partitions. */
-    private suspend fun isPhysical(path: String): Boolean =
-        priv.run("readlink -f ${q(path)}").out.firstOrNull()?.let { !it.contains("/dm-") } ?: false
+    private suspend fun physicalPath(path: String): String? =
+        priv.run("readlink -f ${q(path)}").out.firstOrNull()?.takeUnless { it.isBlank() || it.contains("/dm-") }
+
+    private suspend fun isPhysical(path: String) = physicalPath(path) != null
 
     suspend fun backup(part: Partition, kernel: String?, log: FlashLog): BackupMeta = withContext(Dispatchers.IO) {
-        val free = backupsDir.apply { mkdirs() }.usableSpace
+        log.step(FlashStep.BACKUP, part.fullName)
+        val free = backupRoot.apply { mkdirs() }.usableSpace
         if (free < part.size + 64L * 1024 * 1024) throw FlashException("Not enough free storage for a ${part.size / 1_048_576} MiB backup")
-        val id = "${part.fullName}-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}"
-        val dir = File(backupsDir, id).apply { mkdirs() }
+        val stamp = "${part.fullName}-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}"
+        val id = if (File(backupsDir, stamp).exists()) "$stamp-${UUID.randomUUID()}" else stamp
+        val folder = File(backupsDir, id)
+        check(folder.mkdir()) { "Could not create the backup directory" }
+        try {
+            writeMeta(folder, backupInto(folder, id, part, kernel, log, trackStep = true) { log.progress(it, updateStep = false) }).also {
+                log.add("Backup saved: ${folder.path}")
+            }
+        } catch (e: Exception) {
+            folder.deleteRecursively()
+            throw e
+        } finally {
+            log.progress(null)
+        }
+    }
+
+    private suspend fun backupInto(
+        dir: File, id: String, part: Partition, kernel: String?, log: FlashLog, trackStep: Boolean = false,
+        progress: (Float) -> Unit,
+    ): BackupMeta {
         val img = File(dir, "${part.fullName}.img")
         log.add("Backing up ${part.fullName} (${part.size / 1_048_576} MiB) from ${part.path}")
         val md = MessageDigest.getInstance("SHA-256")
-        try {
-            RootStream.read("dd if=${q(part.path)} bs=1048576") { input ->
-                img.outputStream().use { out ->
-                    val buf = ByteArray(1 shl 20); var total = 0L
-                    while (true) {
-                        val n = input.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); md.update(buf, 0, n); total += n
-                        log.progress(total.toFloat() / part.size)
-                    }
-                    if (total != part.size) throw FlashException("Backup read $total of ${part.size} bytes")
-                    out.fd.sync()
+        RootStream.read("dd if=${q(part.path)} bs=1048576") { input ->
+            img.outputStream().use { out ->
+                val buf = ByteArray(1 shl 20)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > part.size) throw FlashException("Partition size changed during backup")
+                    out.write(buf, 0, n)
+                    md.update(buf, 0, n)
+                    val fraction = total.toFloat() / part.size
+                    if (trackStep) log.stepProgress(fraction)
+                    progress(0.5f * fraction)
                 }
+                if (total != part.size) throw FlashException("Backup read $total of ${part.size} bytes")
+                out.fd.sync()
             }
-            val hash = md.digest().hex()
-            log.add("Verifying backup against the partition…")
-            val dev = deviceSha256(part.path, part.size) { log.progress(it) }
-            if (dev != hash) throw FlashException("Backup verification failed (hash mismatch)")
-            writeMeta(dir, BackupMeta(id, System.currentTimeMillis(), part.name, part.slot, part.size, hash, kernel,
-                Partitions.prop("ro.product.device"), Images.parseFile(img).headerVersion)).also {
-                log.add("Backup saved: ${img.path}\nSHA-256 $hash")
-                log.progress(null)
-            }
-        } catch (e: Exception) {
-            dir.deleteRecursively(); log.progress(null); throw e
         }
+        val hash = md.digest().hex()
+        if (trackStep) log.step(FlashStep.VERIFY_BACKUP, part.fullName)
+        log.add("Verifying ${part.fullName} against the partition…")
+        val dev = deviceSha256(part.path, part.size) {
+            if (trackStep) log.stepProgress(it)
+            progress(0.5f + 0.5f * it)
+        }
+        if (dev != hash) throw FlashException("Backup verification failed (hash mismatch)")
+        log.add("${part.fullName} SHA-256 $hash")
+        return BackupMeta(id, System.currentTimeMillis(), part.name, part.slot, part.size, hash, kernel,
+            Partitions.prop("ro.product.device"), Images.parseFile(img).headerVersion)
+    }
+
+    internal suspend fun backupSet(name: String, parts: List<Partition>, kernel: String?, log: FlashLog) = withContext(Dispatchers.IO) {
+        val root = backupRoot.apply { mkdirs() }
+        val total = parts.sumOf { it.size }
+        if (root.usableSpace < total + 64L * 1024 * 1024) throw FlashException("Not enough free storage for this backup")
+        val id = UUID.randomUUID().toString()
+        val pending = File(root, ".pending-$id")
+        check(pending.mkdir()) { "Could not create the backup directory" }
+        try {
+            var finished = 0L
+            val images = parts.map { part ->
+                val image = backupInto(pending, id, part, kernel, log) { progress ->
+                    log.progress((finished + part.size * progress.toDouble()).toFloat() / total)
+                }
+                finished += part.size
+                image
+            }
+            BackupSet(id, name, System.currentTimeMillis(), images).writeTo(pending)
+            check(pending.renameTo(File(root, id))) { "Could not save the backup" }
+            log.add("Backup saved: ${File(root, id).path}")
+        } finally {
+            log.progress(null)
+            pending.deleteRecursively()
+        }
+    }
+
+    internal fun backupSets(): List<SavedBackup> = backupRoot.listFiles()?.mapNotNull { dir ->
+        if (dir.name.startsWith('.')) return@mapNotNull null
+        runCatching {
+            val group = BackupSet.readFrom(dir)
+                ?: AppJson.decodeFromString(BackupMeta.serializer(), File(dir, "backup.json").readText()).let(BackupSet::fromImage)
+            SavedBackup(dir, group)
+        }.getOrNull()
+    }.orEmpty()
+
+    internal suspend fun verifyImage(dir: File, meta: BackupMeta) = withContext(Dispatchers.IO) {
+        val img = backupImage(dir, meta)
+        if (!img.isFile) throw FlashException("Backup image missing")
+        if (img.length() != meta.size || fileSha256(img) != meta.sha256) throw FlashException("Backup file is corrupted (size or SHA-256 mismatch)")
     }
 
     private fun writeMeta(dir: File, meta: BackupMeta): BackupMeta {
         File(dir, "backup.json").writeText(AppJson.encodeToString(BackupMeta.serializer(), meta)); return meta
     }
 
-    private fun list(root: File?): List<Pair<File, BackupMeta>> = root?.listFiles()?.mapNotNull { d ->
-        runCatching { d to AppJson.decodeFromString(BackupMeta.serializer(), File(d, "backup.json").readText()) }.getOrNull()
-    }?.sortedByDescending { it.second.date } ?: emptyList()
+    fun legacyBackups(): List<Pair<File, BackupMeta>> {
+        val root = legacyBackupsDir?.canonicalFile ?: return emptyList()
+        return root.listFiles()?.mapNotNull { dir ->
+            runCatching {
+                check(dir.canonicalFile == dir && dir.isDirectory)
+                val image = AppJson.decodeFromString(BackupMeta.serializer(), File(dir, "backup.json").readText())
+                backupImage(dir, image)
+                dir to image
+            }.getOrNull()
+        }?.sortedByDescending { it.second.date }.orEmpty()
+    }
 
-    fun backups(): List<Pair<File, BackupMeta>> = list(backupsDir)
-    fun legacyBackups(): List<Pair<File, BackupMeta>> = list(legacyBackupsDir)
-
-    fun backupImage(dir: File, meta: BackupMeta) = File(dir, "${meta.partition}${meta.slot}.img")
+    internal fun backupImage(dir: File, meta: BackupMeta): File {
+        val filename = "${meta.partition}${meta.slot}.img"
+        require('/' !in filename)
+        return File(dir, filename).also { require(it.canonicalFile.parentFile == dir.canonicalFile) }
+    }
 
     /**
      * Copies a shared-storage backup into private storage after the user confirmed they trust it.
@@ -137,15 +234,27 @@ class Flasher(private val context: Context, private val priv: Privileged) {
      */
     suspend fun importLegacy(dir: File, meta: BackupMeta): BackupMeta = withContext(Dispatchers.IO) {
         val src = backupImage(dir, meta)
-        if (!src.isFile) throw FlashException("Backup image missing")
-        val dest = File(backupsDir, meta.id).apply { mkdirs() }
-        val img = backupImage(dest, meta)
+        if (dir.canonicalFile.parentFile != legacyBackupsDir?.canonicalFile ||
+            !src.isFile ||
+            meta.partition !in Partitions.KERNEL_PARTS + Partitions.BACKUP_ONLY ||
+            meta.slot !in listOf("", "_a", "_b")
+        ) throw FlashException("Invalid legacy backup")
+        val root = backupRoot.apply { mkdirs() }
+        val id = meta.id.takeIf { it == dir.name && !it.startsWith('.') && !File(root, it).exists() }
+            ?: UUID.randomUUID().toString()
+        val imported = meta.copy(id = id)
+        val pending = File(root, ".pending-${UUID.randomUUID()}")
+        check(pending.mkdir()) { "Could not create the backup directory" }
         try {
-            src.inputStream().use { i -> img.outputStream().use { o -> i.copyTo(o, 1 shl 20); o.fd.sync() } }
-            val hash = fileSha256(img)
-            if (hash != meta.sha256 || img.length() != meta.size) throw FlashException("The backup file does not match its recorded hash or size")
-            writeMeta(dest, meta)
-        } catch (e: Exception) { dest.deleteRecursively(); throw e }
+            val img = backupImage(pending, imported)
+            src.inputStream().use { input -> img.outputStream().use { out -> input.copyTo(out, 1 shl 20); out.fd.sync() } }
+            verifyImage(pending, imported)
+            writeMeta(pending, imported)
+            check(pending.renameTo(File(root, id))) { "Could not save the backup" }
+            imported
+        } finally {
+            pending.deleteRecursively()
+        }
     }
 
     /** Everything that must hold before writing [image] to [target]. All must pass. */
@@ -159,14 +268,17 @@ class Flasher(private val context: Context, private val priv: Privileged) {
         }
         checks += Check("Writable partition", target.name !in Partitions.BACKUP_ONLY, if (target.name in Partitions.BACKUP_ONLY) "${target.name} is backup-only" else target.fullName)
         checks += Check("Fits partition", info.size <= target.size, "${info.size} of ${target.size} bytes")
-        checks += Check("Physical partition", isPhysical(target.path), target.path)
+        val resolved = physicalPath(target.path)
+        checks += Check("Physical partition", resolved != null, resolved ?: target.path)
         val current = runCatching {
             RootStream.read("dd if=${q(target.path)} bs=16384 count=1") { it.readBytes() }
         }.getOrNull()?.let { Images.parse(it, target.size) }
         val sameVersion = current == null || current.kind == ImageKind.UNKNOWN || current.headerVersion == info.headerVersion
         checks += Check("Header version", sameVersion,
-            "Image v${info.headerVersion ?: "-"}, partition v${current?.headerVersion ?: "-"}" + if (current?.kind == ImageKind.UNKNOWN) " (partition header unrecognised)" else "")
-        checks += Check("Backup space", backupsDir.apply { mkdirs() }.usableSpace > target.size + 64L * 1024 * 1024,
+            "Image v${info.headerVersion ?: "-"}, partition v${current?.headerVersion ?: "-"}" +
+                if (current == null || current.kind == ImageKind.UNKNOWN) " (partition header unavailable)" else "",
+            warning = info.headerVersion != null && (current == null || current.kind == ImageKind.UNKNOWN))
+        checks += Check("Backup space", backupRoot.apply { mkdirs() }.usableSpace > target.size + 64L * 1024 * 1024,
             "${backupsDir.usableSpace / 1_048_576} MiB free")
         checks
     }
@@ -185,6 +297,7 @@ class Flasher(private val context: Context, private val priv: Privileged) {
         if (target.name in Partitions.BACKUP_ONLY) throw FlashException("${target.fullName} is backup-only: this app never writes it")
         if (!image.canonicalPath.startsWith(context.filesDir.canonicalPath + "/"))
             throw FlashException("Refusing to write an image outside private storage")
+        log.step(FlashStep.WRITE, target.fullName)
         val hash = fileSha256(image)
         log.add("Image SHA-256 $hash")
         log.add("Writing ${image.length()} bytes to ${target.fullName} (${target.path})")
@@ -206,6 +319,7 @@ class Flasher(private val context: Context, private val priv: Privileged) {
             log.add("The partition may be partially written. Restore the backup before rebooting.")
             throw FlashException("Write failed (exit $rc)")
         }
+        log.step(FlashStep.VERIFY_WRITE, target.fullName)
         log.add("Verifying written data…")
         val dev = deviceSha256(target.path, image.length()) { log.progress(it) }
         log.progress(null)
@@ -218,37 +332,51 @@ class Flasher(private val context: Context, private val priv: Privileged) {
     }
 
     /** Restores a private backup with the same safety checks as flashing. */
-    suspend fun restore(dir: File, meta: BackupMeta, layout: PartitionLayout, log: FlashLog) = withContext(Dispatchers.IO) {
+    suspend fun restore(dir: File, meta: BackupMeta, layout: PartitionLayout, log: FlashLog) =
+        restoreSet(dir, listOf(meta), layout, log)
+
+    internal suspend fun restoreSet(
+        dir: File, images: List<BackupMeta>, layout: PartitionLayout, log: FlashLog,
+    ) = withContext(Dispatchers.IO) {
+        // Validate every selected image and target before the first partition write.
+        val checked = images.map { prepareRestore(dir, it, layout, log) }
+        for ((image, target) in checked) flashImage(image, target, log)
+    }
+
+    private suspend fun prepareRestore(
+        dir: File, meta: BackupMeta, layout: PartitionLayout, log: FlashLog,
+    ): Pair<File, Partition> {
         if (meta.partition in Partitions.BACKUP_ONLY) throw FlashException("${meta.partition} is backup-only: this app never writes it")
         if (dir.canonicalFile.parentFile != backupsDir.canonicalFile) throw FlashException("Only backups in private storage can be restored; import it first")
         val img = backupImage(dir, meta)
-        if (!img.exists()) throw FlashException("Backup image missing")
-        log.add("Checking the backup file…")
-        if (img.length() != meta.size || fileSha256(img) != meta.sha256) throw FlashException("Backup file is corrupted (hash mismatch)")
+        log.add("Checking backup for ${meta.partition}${meta.slot}…")
+        verifyImage(dir, meta)
         val target = layout.find(meta.partition, meta.slot) ?: throw FlashException("Partition ${meta.partition}${meta.slot} not found")
         if (target.size != meta.size) throw FlashException("Partition size changed (${target.size} vs ${meta.size})")
         if (!isPhysical(target.path)) throw FlashException("Target is not a physical partition")
-        flashImage(img, target, log)
+        return img to target
     }
 
-    private fun writeJournal(j: FlashJournal) {
+    private fun writeJournal(j: FlashJournal) = synchronized(journalLock) {
         journalFile.parentFile?.mkdirs()
         val tmp = File(journalFile.path + ".tmp")
         tmp.outputStream().use { it.write(AppJson.encodeToString(FlashJournal.serializer(), j).toByteArray()); it.fd.sync() }
         tmp.renameTo(journalFile)
     }
-    private fun clearJournal() { journalFile.delete() }
+    private fun clearJournal() = synchronized(journalLock) { journalFile.delete() }
 
     /** A write that started but was never confirmed (the app died during it), with its root-side exit code if it finished. */
     fun interrupted(): Pair<FlashJournal, Int?>? {
         val j = runCatching { AppJson.decodeFromString(FlashJournal.serializer(), journalFile.readText()) }.getOrNull() ?: return null
-        return j to File(jobDir, "status").takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull()
+        return j to runCatching { File(jobDir, "status").readText().trim().toIntOrNull() }.getOrNull()
     }
 
     /** Compares the partition with the interrupted write's image hash; true when the write completed intact. */
     suspend fun verifyInterrupted(j: FlashJournal): Boolean = withContext(Dispatchers.IO) { deviceSha256(j.path, j.size) == j.sha256 }
 
-    fun dismissInterrupted() = clearJournal()
+    fun dismissInterrupted(expected: FlashJournal? = null) = synchronized(journalLock) {
+        if (expected == null || interrupted()?.first == expected) clearJournal()
+    }
 
     /**
      * Runs an AnyKernel3 package (validated with [AnyKernel.inspect]) the way recoveries do:
@@ -256,6 +384,7 @@ class Flasher(private val context: Context, private val priv: Privileged) {
      * active slot; this app does not fake the slot to flash the inactive one.
      */
     suspend fun flashAk3(zip: File, log: FlashLog): Boolean = withContext(Dispatchers.IO) {
+        log.step(FlashStep.INSTALL)
         val work = File(context.filesDir, "ak3").apply { deleteRecursively(); mkdirs() }
         java.util.zip.ZipFile(zip).use { z ->
             for ((entry, name) in listOf("tools/busybox" to "busybox", "META-INF/com/google/android/update-binary" to "update-binary")) {

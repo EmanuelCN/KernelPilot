@@ -82,6 +82,7 @@ import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.NavActions
 import io.github.kernelpilot.ui.screens.AboutScreen
 import io.github.kernelpilot.ui.screens.BackupsScreen
+import io.github.kernelpilot.ui.screens.CreateBackupScreen
 import io.github.kernelpilot.ui.screens.BatteryAppsScreen
 import io.github.kernelpilot.ui.screens.BatteryDetailsDestination
 import io.github.kernelpilot.ui.screens.BatteryMonitorScreen
@@ -95,6 +96,7 @@ import io.github.kernelpilot.ui.screens.CoreControlScreen
 import io.github.kernelpilot.ui.screens.DashboardScreen
 import io.github.kernelpilot.ui.screens.EemTunablesScreen
 import io.github.kernelpilot.ui.screens.FlasherScreen
+import io.github.kernelpilot.ui.screens.FlashStorageScreen
 import io.github.kernelpilot.ui.screens.GovernorParamsScreen
 import io.github.kernelpilot.ui.screens.GovernorProfilesScreen
 import io.github.kernelpilot.ui.screens.IoTunablesScreen
@@ -250,6 +252,7 @@ fun AppShell(start: Route) {
         entry<TweakTarget> { TweakTargetScreen(it) }
         entry<Flasher> { FlasherScreen() }
         entry<Backups> { BackupsScreen() }
+        entry<CreateBackup> { CreateBackupScreen() }
         entry<CpuGpu> { KernelSettingsScreen(initialTab = KernelPage.CPU) }
         entry<KernelSettings> { KernelSettingsScreen() }
         entry<KernelModules> { KernelModulesScreen() }
@@ -289,6 +292,7 @@ fun AppShell(start: Route) {
         entry<ManualFlasher> { ManualFlasherScreen() }
         entry<KernelConfigDocs> { KernelConfigDocsScreen() }
         entry<SchemaGenerator> { SchemaGeneratorScreen() }
+        entry<FlashStorage> { FlashStorageScreen() }
         entry<ScriptEditor> { ScriptEditorScreen(it.name) }
         entry<ProfileEditor> { ProfileEditorScreen(it.name) }
         entry<PathBrowser> { PathBrowserScreen(it.start) }

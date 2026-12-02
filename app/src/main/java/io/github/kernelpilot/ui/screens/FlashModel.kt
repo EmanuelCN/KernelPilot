@@ -1,197 +1,249 @@
 package io.github.kernelpilot.ui.screens
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.flash.Ak3Check
 import io.github.kernelpilot.flash.Ak3Info
 import io.github.kernelpilot.flash.AnyKernel
 import io.github.kernelpilot.flash.Check
-import io.github.kernelpilot.flash.FlashLog
+import io.github.kernelpilot.flash.FlashException
+import io.github.kernelpilot.flash.FlashOps
+import io.github.kernelpilot.flash.FlashStep
 import io.github.kernelpilot.flash.ImageInfo
 import io.github.kernelpilot.flash.Images
 import io.github.kernelpilot.flash.Partition
 import io.github.kernelpilot.flash.PartitionLayout
 import io.github.kernelpilot.flash.Partitions
 import io.github.kernelpilot.graph
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** A downloaded update handed from the Flasher screen to the manual flasher. */
-object PendingFlash { @Volatile var file: File? = null }
+/** A downloaded update handed off from the Flasher menu. */
+internal data class DownloadedFlash(val file: File, val type: String, val partition: String?)
+internal object PendingFlash { var download: DownloadedFlash? = null }
 
-sealed interface Picked {
-    data class Image(val file: File, val name: String, val info: ImageInfo, val partitions: List<String>) : Picked {
-        fun targets(layout: PartitionLayout?) =
-            layout?.partitions?.filter { it.name in partitions }.orEmpty()
+internal sealed interface Picked {
+    val name: String
+    data class Image(val file: File, override val name: String, val info: ImageInfo, val partitions: List<String>) : Picked {
+        fun targets(layout: PartitionLayout?) = layout?.partitions?.filter { it.name in partitions }.orEmpty()
 
         fun defaultTarget(layout: PartitionLayout?): Partition? {
+            // Boot and recovery can share a header. Require deliberate selection in that case.
             val targets = targets(layout)
-            // Recovery and boot can share a header. Require a deliberate choice when recovery is offered.
-            return targets.takeUnless { it.any { target -> target.name == "recovery" } }
-                ?.firstOrNull { it.slot == layout?.activeSlot }
+            if (targets.any { it.name == "recovery" }) return null
+            return targets.firstOrNull { it.slot == layout?.activeSlot }
+                ?: targets.singleOrNull { it.slot.isEmpty() }
         }
     }
-    data class Ak3(val file: File, val name: String, val info: Ak3Info, val deviceOk: Boolean) : Picked
-    data class Invalid(val reason: String) : Picked
+
+    data class Ak3(val file: File, override val name: String, val size: Long, val info: Ak3Info, val deviceOk: Boolean) : Picked
+    data class Invalid(override val name: String, val reason: String) : Picked
 }
 
-enum class Phase { PICK, INSPECTING, READY, PREFLIGHT, CONFIRM, RUNNING, DONE, FAILED }
-
-data class FlashUi(
-    val phase: Phase = Phase.PICK,
+internal data class FlashUi(
     val layout: PartitionLayout? = null,
     val layoutError: Boolean = false,
+    val inspecting: Boolean = false,
     val picked: Picked? = null,
     val target: Partition? = null,
+    val checking: Boolean = false,
     val checks: List<Check> = emptyList(),
-    val message: String? = null,
-    val recoveryFlashed: Boolean = false,
-)
+    val confirming: Boolean = false,
+    val busy: Boolean = false,
+) {
+    val canFlash get() = !checking && checks.isNotEmpty() && checks.all { it.ok }
+}
 
-/**
- * Manual flasher flow: pick -> inspect -> choose exact target -> preflight -> explicit
- * confirmation -> verified backup -> write -> readback verification. Any failed check stops it.
- */
-class FlashViewModel : ViewModel() {
-    val flasher = graph.flasher
+internal fun PartitionLayout.anyKernelBackupTargets() =
+    partitions.filter { it.slot == activeSlot && it.name in setOf("boot", "init_boot", "vendor_boot", "dtbo") }
+
+internal class FlashViewModel : ViewModel() {
+    private val flasher = graph.flasher
     private val _ui = MutableStateFlow(FlashUi())
-    val ui: StateFlow<FlashUi> = _ui.asStateFlow()
-    private val _log = MutableStateFlow(FlashLog(flasher.logsDir))
-    val log: StateFlow<FlashLog> = _log.asStateFlow()
+    val ui = _ui.asStateFlow()
+    val operations = graph.flashOps.current
+    private var checking: Job? = null
 
     init {
         viewModelScope.launch {
-            val l = Partitions.discover(graph.priv)
-            _ui.value = _ui.value.copy(layout = l, layoutError = l == null)
-            PendingFlash.file?.let { f -> PendingFlash.file = null; inspect(f, f.name, manual = false) }
+            val layout = Partitions.discover(graph.priv)
+            _ui.value = _ui.value.copy(layout = layout, layoutError = layout == null)
+            PendingFlash.download?.let { download ->
+                PendingFlash.download = null
+                if (operations.value?.running != true) {
+                    inspect(download.file.name) { readPackage(download.file, download.file.name, download) }
+                }
+            }
         }
-        // Re-attach to a flash that kept running while this screen was gone.
+    }
+
+    fun pick(uri: Uri) {
+        if (_ui.value.inspecting || operations.value?.running == true) return
         viewModelScope.launch {
-            graph.flashOps.current.collect { op ->
-                if (op == null || op.kind != KIND) return@collect
-                _log.value = op.log
-                _ui.value = _ui.value.copy(
-                    phase = when { op.running -> Phase.RUNNING; op.ok == true -> Phase.DONE; else -> Phase.FAILED },
-                    message = op.message,
-                    recoveryFlashed = op.ok == true && op.recoveryImage,
-                )
-            }
-        }
-    }
-
-    fun pick(uri: Uri, name: String) = viewModelScope.launch {
-        _ui.value = _ui.value.copy(phase = Phase.INSPECTING, picked = null, target = null, checks = emptyList())
-        val f = withContext(Dispatchers.IO) {
-            val dest = File(graph.app.filesDir, "flash/input").apply { parentFile?.mkdirs(); delete() }
-            graph.app.contentResolver.openInputStream(uri)?.use { i -> dest.outputStream().use { i.copyTo(it) } }
-            dest.takeIf { it.exists() && it.length() > 0 }
-        }
-        if (f == null) { _ui.value = _ui.value.copy(phase = Phase.READY, picked = Picked.Invalid("Could not read the file")); return@launch }
-        inspect(f, name, manual = true)
-    }
-
-    private suspend fun inspect(f: File, name: String, manual: Boolean) {
-        _ui.value = _ui.value.copy(phase = Phase.INSPECTING)
-        val picked = withContext(Dispatchers.IO) {
-            val head = f.inputStream().use { i -> ByteArray(4).also { i.read(it) } }
-            if (head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) {
-                when (val c = AnyKernel.inspect(f)) {
-                    is Ak3Check.Invalid -> Picked.Invalid(c.reason)
-                    is Ak3Check.Valid -> {
-                        val names = listOf("ro.product.device", "ro.build.product", "ro.product.vendor.device", "ro.product.name").map(Partitions::prop).filter { it.isNotBlank() }
-                        Picked.Ak3(f, name, c.info, AnyKernel.deviceMatches(c.info, names))
-                    }
-                }
-            } else {
-                val info = Images.parseFile(f)
-                val partitions = if (manual) Images.manualPartitions(info, name) else info.kind.partitions
-                when {
-                    partitions.isNotEmpty() -> Picked.Image(f, name, info, partitions)
-                    manual && Images.isRecoveryName(name) ->
-                        Picked.Invalid("Recovery requires an Android boot-format image containing a ramdisk.")
-                    else -> Picked.Invalid("Unsupported image (${info.kind}). Select an image for a supported partition.")
+            inspect(uri.lastPathSegment ?: "File") {
+                val resolver = graph.app.contentResolver
+                val name = runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                }.getOrNull() ?: uri.lastPathSegment ?: "File"
+                val dest = File(graph.app.filesDir, "flash/input").apply { parentFile?.mkdirs() }
+                try {
+                    val stream = resolver.openInputStream(uri) ?: error("File could not be opened")
+                    stream.use { input -> dest.outputStream().use { input.copyTo(it) } }
+                    check(dest.length() > 0) { "The file is empty" }
+                    readPackage(dest, name)
+                } catch (e: Exception) {
+                    dest.delete()
+                    throw e
                 }
             }
         }
-        val defaultTarget = (picked as? Picked.Image)?.defaultTarget(_ui.value.layout)
-        _ui.value = _ui.value.copy(phase = Phase.READY, picked = picked, target = defaultTarget)
     }
 
-    fun choose(p: Partition) {
+    private suspend fun inspect(name: String, inspectFile: () -> Picked) {
+        checking?.cancel()
+        reset()
+        _ui.value = _ui.value.copy(inspecting = true)
+        val picked = try {
+            withContext(Dispatchers.IO) { inspectFile() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Picked.Invalid(name, e.message ?: "Could not read the file")
+        }
         val s = _ui.value
-        if (s.phase == Phase.READY && p in (s.picked as? Picked.Image)?.targets(s.layout).orEmpty()) {
-            _ui.value = s.copy(target = p, checks = emptyList())
+        _ui.value = s.copy(inspecting = false, picked = picked, target = (picked as? Picked.Image)?.defaultTarget(s.layout))
+        runChecks()
+    }
+
+    private fun readPackage(f: File, name: String, download: DownloadedFlash? = null): Picked {
+        val zip = f.inputStream().use { it.read() == 'P'.code && it.read() == 'K'.code }
+        if (download != null && zip != (download.type == "ak3")) {
+            return Picked.Invalid(name, "The file does not match the configured package type.")
+        }
+        if (zip) {
+            return when (val c = AnyKernel.inspect(f)) {
+                is Ak3Check.Invalid -> Picked.Invalid(name, c.reason)
+                is Ak3Check.Valid -> {
+                    val names = listOf("ro.product.device", "ro.build.product", "ro.product.vendor.device", "ro.product.name")
+                        .map(Partitions::prop).filter(String::isNotBlank)
+                    Picked.Ak3(f, name, f.length(), c.info, AnyKernel.deviceMatches(c.info, names))
+                }
+            }
+        }
+        val info = Images.parseFile(f)
+        val partitions = if (download == null) Images.manualPartitions(info, name)
+            else info.kind.partitions.filter { it == download.partition }
+        return when {
+            partitions.isNotEmpty() -> Picked.Image(f, name, info, partitions)
+            download != null -> Picked.Invalid(name, "Image format does not match the configured partition (${download.partition}).")
+            Images.isRecoveryName(name) -> Picked.Invalid(name, "Recovery requires an Android boot-format image containing a ramdisk.")
+            else -> Picked.Invalid(name, "Unsupported image (${info.kind}). Select an image for a supported partition.")
         }
     }
 
-    fun preflight() = viewModelScope.launch {
+    fun choose(partition: Partition) {
         val s = _ui.value
-        when (val p = s.picked) {
-            is Picked.Image -> {
-                val t = s.target ?: return@launch
-                _ui.value = s.copy(phase = Phase.PREFLIGHT)
-                val checks = flasher.preflight(p.file, p.info, t)
-                _ui.value = _ui.value.copy(phase = Phase.CONFIRM, checks = checks)
-            }
-            is Picked.Ak3 -> {
-                val checks = listOf(
-                    Check("AnyKernel3 package", true, p.info.kernelString ?: p.name),
-                    Check("Device check", p.deviceOk, if (p.info.deviceCheck) "Supports: ${p.info.devices.joinToString()}" else "Package does not restrict devices"),
-                    Check("Root", graph.priv.ensure(), "Required to run the installer"),
-                    Check("Partitions found", s.layout != null, s.layout?.byNameDir ?: "Partition layout unavailable"),
-                )
-                _ui.value = s.copy(phase = Phase.CONFIRM, checks = checks)
-            }
-            else -> {}
+        if (!s.confirming && partition != s.target && partition in (s.picked as? Picked.Image)?.targets(s.layout).orEmpty()) {
+            _ui.value = s.copy(target = partition, checks = emptyList())
+            runChecks()
         }
     }
 
-    fun cancel() { _ui.value = _ui.value.copy(phase = Phase.READY, checks = emptyList()) }
+    fun runChecks() {
+        checking?.cancel()
+        val s = _ui.value
+        if (s.picked !is Picked.Ak3 && (s.picked !is Picked.Image || s.target == null)) return
+        _ui.value = s.copy(checking = true, checks = emptyList())
+        checking = viewModelScope.launch {
+            val checks = try {
+                checksFor(s)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                listOf(Check("Preflight", false, e.message ?: "Could not check the target"))
+            }
+            _ui.value = _ui.value.copy(checking = false, checks = checks)
+        }
+    }
 
-    /**
-     * Runs after explicit confirmation only. Backs up first; aborts if the backup fails. The work
-     * runs in the process scope ([io.github.kernelpilot.flash.FlashOps]), not in this ViewModel.
-     */
+    private suspend fun checksFor(s: FlashUi): List<Check> = when (val p = s.picked) {
+        is Picked.Image -> flasher.preflight(p.file, p.info, requireNotNull(s.target))
+        is Picked.Ak3 -> {
+            val backupTargets = s.layout?.anyKernelBackupTargets().orEmpty()
+            listOf(
+                Check("AnyKernel3 package", true, p.info.kernelString ?: p.name),
+                Check("Device check", p.deviceOk,
+                    if (p.info.deviceCheck) "Supports: ${p.info.devices.joinToString()}" else "Package does not restrict devices",
+                    warning = !p.info.deviceCheck),
+                Check("Root", graph.priv.ensure(), "Required to run the installer"),
+                Check("Partitions found", s.layout != null, s.layout?.byNameDir ?: "Partition layout unavailable"),
+                Check("Backup targets", backupTargets.isNotEmpty(),
+                    backupTargets.joinToString { it.fullName }.ifEmpty { "No supported targets on the active slot" }),
+            )
+        }
+        else -> error("Nothing to flash")
+    }
+
+    fun confirm() {
+        val s = _ui.value
+        if (s.canFlash && operations.value?.running != true) _ui.value = s.copy(confirming = true, busy = false)
+    }
+
+    fun cancel() { _ui.value = _ui.value.copy(confirming = false) }
+
     fun run() {
         val s = _ui.value
-        if (s.checks.any { !it.ok }) return
+        if (!s.confirming || !s.canFlash) return
         val layout = s.layout ?: return
+        val picked = s.picked ?: return
+        val target = s.target?.fullName ?: layout.activeSlot.takeIf(String::isNotEmpty)?.uppercase()?.removePrefix("_")
         val kernel = System.getProperty("os.version")
         val started = graph.flashOps.launch(
             KIND, graph.app.getString(io.github.kernelpilot.R.string.nav_flasher),
-            recoveryImage = s.picked is Picked.Image && s.target?.name == "recovery",
+            recoveryImage = s.target?.name == "recovery",
+            manualTarget = FlashOps.ManualTarget(picked.name, target, picked is Picked.Ak3),
         ) { log ->
-            when (val p = s.picked) {
+            log.step(FlashStep.INSPECT, s.target?.fullName)
+            log.add("Inspecting ${picked.name}…")
+            // Recheck the selected target before backup in case root or storage changed during review.
+            val results = checksFor(s)
+            results.forEach { log.add("${it.label}: ${it.detail}") }
+            val failures = results.filterNot(Check::ok)
+            if (failures.isNotEmpty()) throw FlashException(failures.joinToString("\n") { "${it.label}: ${it.detail}" })
+            when (picked) {
                 is Picked.Image -> {
-                    val t = s.target!!
+                    val t = requireNotNull(s.target)
                     flasher.backup(t, kernel, log)
-                    flasher.flashImage(p.file, t, log)
+                    flasher.flashImage(picked.file, t, log)
                 }
                 is Picked.Ak3 -> {
-                    // AK3 can touch boot, init_boot, vendor_boot or dtbo of the active slot: back up all present.
-                    layout.partitions.filter { it.slot == layout.activeSlot && it.name in setOf("boot", "init_boot", "vendor_boot", "dtbo") }
-                        .forEach { flasher.backup(it, kernel, log) }
-                    if (!flasher.flashAk3(p.file, log)) throw io.github.kernelpilot.flash.FlashException("AnyKernel3 installer failed")
+                    layout.anyKernelBackupTargets().forEach { flasher.backup(it, kernel, log) }
+                    if (!flasher.flashAk3(picked.file, log)) throw FlashException("AnyKernel3 installer failed")
                 }
-                else -> throw io.github.kernelpilot.flash.FlashException("Nothing to flash")
+                else -> throw FlashException("Nothing to flash")
             }
         }
-        if (!started) _ui.value = s.copy(phase = Phase.FAILED, message = graph.app.getString(io.github.kernelpilot.R.string.flash_busy))
+        _ui.value = s.copy(confirming = false, busy = !started)
     }
 
     fun reset() {
-        graph.flashOps.acknowledge()
+        checking?.cancel()
+        if (operations.value?.kind == KIND) graph.flashOps.acknowledge()
         _ui.value = FlashUi(layout = _ui.value.layout, layoutError = _ui.value.layoutError)
     }
 
-    companion object { const val KIND = "flash" }
+    fun reboot(target: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) { flasher.reboot(target) }
+    }
 
-    suspend fun showLogs() = graph.settings.get(Settings.flashShowLogs)
+    companion object { const val KIND = "flash" }
 }
