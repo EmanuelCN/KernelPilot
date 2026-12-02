@@ -19,7 +19,7 @@ import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.profiles.SpecialSettings
 import io.github.kernelpilot.ui.screens.Picked
-import io.github.kernelpilot.ui.screens.validCustomPath
+import io.github.kernelpilot.ui.validCustomPath
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

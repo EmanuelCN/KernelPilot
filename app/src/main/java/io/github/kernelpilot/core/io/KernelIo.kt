@@ -525,6 +525,14 @@ class KernelIo(
         return out
     }
 
+    /** A root access check can succeed on an attribute with no write method or write mode. */
+    internal suspend fun writableFile(path: String): Boolean {
+        val operand = q(file(path).path)
+        val mode = priv.run("[ ! -L $operand ] && [ -f $operand ] && [ -w $operand ] && stat -L -c '%a' $operand")
+            .takeIf { it.ok }?.text?.trim()?.toIntOrNull(8) ?: return false
+        return mode and 0b010_010_010 != 0
+    }
+
     /** Lists a directory's entry names (not paths). Empty when missing. */
     suspend fun list(dir: String): List<String> = withContext(Dispatchers.IO) {
         val now = now()
@@ -545,9 +553,13 @@ class KernelIo(
     }
 
     internal suspend fun canonicalPaths(paths: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+        fun logicalPath(path: String): String? =
+            path.takeIf { prefix.isEmpty() || it.startsWith("$prefix/") }?.removePrefix(prefix)
+
         val resolved = paths.mapNotNull { path ->
             val entry = file(path)
-            runCatching { entry.canonicalPath }.getOrNull()?.takeIf { entry.exists() }?.let { path to it }
+            runCatching { entry.canonicalPath }.getOrNull()?.takeIf { entry.exists() }
+                ?.let(::logicalPath)?.let { path to it }
         }.toMap()
         val unresolved = paths.filterNot { it in resolved }
         if (unresolved.isEmpty() || !priv.isRoot) return@withContext resolved
@@ -560,7 +572,7 @@ class KernelIo(
         """.trimIndent()
         resolved + priv.run(script).out.mapNotNull { line ->
             val path = line.substringBefore('\t').removePrefix(prefix)
-            line.substringAfter('\t', "").takeIf { it.isNotBlank() }?.let { path to it }
+            line.substringAfter('\t', "").takeIf { it.isNotBlank() }?.let(::logicalPath)?.let { path to it }
         }
     }
 

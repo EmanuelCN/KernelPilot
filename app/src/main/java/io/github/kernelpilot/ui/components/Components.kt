@@ -44,6 +44,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.foundation.layout.ColumnScope
@@ -412,6 +413,7 @@ fun RowScope.Stat(label: String, value: String, waiting: Boolean = false) {
 fun AppSheet(
     onDismiss: () -> Unit,
     allowPartialExpansion: Boolean = false,
+    properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
     content: @Composable ColumnScope.(close: (after: () -> Unit) -> Unit) -> Unit,
 ) {
     val state = rememberBottomSheetState(
@@ -428,7 +430,7 @@ fun AppSheet(
             }
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state,
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, properties = properties,
         modifier = Modifier.motionFrameRate(state.isAnimationRunning || state.currentValue != state.targetValue),
     ) { content(close) }
 }

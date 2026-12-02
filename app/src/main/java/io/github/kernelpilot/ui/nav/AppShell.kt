@@ -27,12 +27,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -105,7 +107,6 @@ import io.github.kernelpilot.ui.screens.KernelModulesScreen
 import io.github.kernelpilot.ui.screens.KernelSettingsScreen
 import io.github.kernelpilot.ui.screens.LiveMonitorScreen
 import io.github.kernelpilot.ui.screens.ManualFlasherScreen
-import io.github.kernelpilot.ui.screens.PathBrowserScreen
 import io.github.kernelpilot.ui.screens.PerformanceComparisonScreen
 import io.github.kernelpilot.ui.screens.PerformanceRecordingScreen
 import io.github.kernelpilot.ui.screens.PerformanceResultScreen
@@ -172,10 +173,14 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
     val interruptedReturn = remember { mutableStateOf<ToolbarReturn?>(null) }
     val density = LocalDensity.current
     val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val navigationBlockers = remember { mutableIntStateOf(0) }
+    val toolbarHiddenByModal = navigationBlockers.intValue > 0
+    val hideFloatingNavigation = keyboard || toolbarHiddenByModal
     val systemNavBottom = WindowInsets.navigationBars.getBottom(density)
-    val clearance = if (keyboard) 0.dp else toolbarClearance + with(density) { systemNavBottom.toDp() }
-    LaunchedEffect(keyboard) {
-        if (keyboard) panel.snapTo(NavigationExpansion.Collapsed)
+    // Keep the content behind a modal in place while the keyboard changes the activity insets.
+    val clearance = if (keyboard && !toolbarHiddenByModal) 0.dp else toolbarClearance + with(density) { systemNavBottom.toDp() }
+    LaunchedEffect(hideFloatingNavigation) {
+        if (hideFloatingNavigation) panel.snapTo(NavigationExpansion.Collapsed)
     }
 
     // The toolbar transform belongs to the one navigation that opened an entry from the toolbar.
@@ -305,7 +310,6 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
         entry<FlashStorage> { FlashStorageScreen() }
         entry<ScriptEditor> { ScriptEditorScreen(it.name) }
         entry<ProfileEditor> { ProfileEditorScreen(it.name) }
-        entry<PathBrowser> { PathBrowserScreen(it.start) }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val scene = Modifier.drawWithContent {
@@ -320,6 +324,7 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
                 LocalSharedScope provides this,
                 LocalDashboardContainer provides dashboardContainer,
                 LocalToolbarClearance provides clearance,
+                LocalFloatingNavigationBlockers provides navigationBlockers,
             ) {
                 NavDisplay(
                     backStack = backStack,
@@ -372,7 +377,7 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
         interruptedReturn.value?.let { pose ->
             key(pose) { ToolbarReturnOverlay(pose, systemNavBottom) }
         }
-        if (!keyboard) {
+        if (!hideFloatingNavigation) {
             FloatingNavigation(
                 panel = panel,
                 panelSpec = panelSpec,
@@ -396,6 +401,18 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
 private const val ToolbarOrigin = "kp.toolbarOrigin"
 private const val ToolbarEntryIdentity = "kp.toolbarEntryIdentity"
 internal val LocalToolbarClearance = staticCompositionLocalOf { 0.dp }
+private val LocalFloatingNavigationBlockers = staticCompositionLocalOf<MutableIntState?> { null }
+
+/** Keeps the activity toolbar out of a modal window's keyboard transition. */
+@Composable
+internal fun HideFloatingNavigation() {
+    val blockers = LocalFloatingNavigationBlockers.current ?: return
+    DisposableEffect(blockers) {
+        blockers.intValue++
+        onDispose { blockers.intValue-- }
+    }
+}
+
 private val containerTransition = mapOf(Motion.KIND to Motion.CONTAINER)
 private val LocalSharedScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
 private val LocalDashboardContainer = staticCompositionLocalOf<State<NavKey?>?> { null }

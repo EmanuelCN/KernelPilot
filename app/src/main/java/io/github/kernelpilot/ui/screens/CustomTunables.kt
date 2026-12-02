@@ -1,0 +1,602 @@
+package io.github.kernelpilot.ui.screens
+
+import android.content.ClipData
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.kernelpilot.R
+import io.github.kernelpilot.core.shell.RootState
+import io.github.kernelpilot.data.CustomTunable
+import io.github.kernelpilot.graph
+import io.github.kernelpilot.kernel.Availability
+import io.github.kernelpilot.kernel.Tunable
+import io.github.kernelpilot.ui.CustomPathCheck
+import io.github.kernelpilot.ui.CustomTunablesViewModel
+import io.github.kernelpilot.ui.KernelFile
+import io.github.kernelpilot.ui.bootId
+import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.AppSheet
+import io.github.kernelpilot.ui.components.BootToggle
+import io.github.kernelpilot.ui.components.LocalSnackbar
+import io.github.kernelpilot.ui.components.LocalTunableTarget
+import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.TunableEditorSheet
+import io.github.kernelpilot.ui.customKernelRoots
+import io.github.kernelpilot.ui.listKernelFiles
+import io.github.kernelpilot.ui.nav.HideFloatingNavigation
+import io.github.kernelpilot.ui.nav.LocalMenuSettled
+import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.Space
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun CustomTab(padding: PaddingValues) {
+    val vm = viewModel<CustomTunablesViewModel>(key = "custom")
+    val registry by graph.custom.state.collectAsStateWithLifecycle()
+    val nodes by vm.nodes.collectAsStateWithLifecycle()
+    val boot by graph.boot.state.collectAsStateWithLifecycle()
+    val root by graph.priv.state.collectAsStateWithLifecycle()
+    val settled by LocalMenuSettled.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var renaming by rememberSaveable { mutableStateOf<String?>(null) }
+    val target = LocalTunableTarget.current
+    var openedTarget by rememberSaveable(target) { mutableStateOf(false) }
+    val registered = registry.items
+
+    LaunchedEffect(vm, root, settled, lifecycle) {
+        if (settled && root != RootState.UNKNOWN && root != RootState.CHECKING) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refresh() }
+        }
+    }
+    LaunchedEffect(settled, target, registered) {
+        if (settled && !openedTarget && target != null) {
+            registered.firstOrNull { bootId(it.path) == target }?.let {
+                editing = it.path
+                openedTarget = true
+            }
+        }
+    }
+    val undoLabel = stringResource(R.string.custom_undo)
+    LaunchedEffect(vm, snackbar, undoLabel) {
+        vm.notices.collect { notice ->
+            val removed = notice.removed
+            val result = snackbar.showSnackbar(
+                notice.message,
+                actionLabel = undoLabel.takeIf { removed != null },
+                withDismissAction = removed != null,
+                duration = if (removed == null) SnackbarDuration.Short else SnackbarDuration.Long,
+            )
+            if (removed != null && result == SnackbarResult.ActionPerformed) vm.undo(removed)
+        }
+    }
+
+    val motion = MaterialTheme.motionScheme
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = padding.calculateTopPadding() + Space.s,
+            bottom = padding.calculateBottomPadding() + Space.l,
+        ),
+    ) {
+        item("tunables_header", contentType = "heading") {
+            TunablesHeader(registered.size, onAdd = { adding = true })
+        }
+        itemsIndexed(registered, key = { _, item -> item.path }, contentType = { _, _ -> "tunable" }) { index, item ->
+            val node = nodes[item.path]?.tunable
+            CustomTunableCard(
+                index = index,
+                count = registered.size,
+                item = item,
+                value = node?.value,
+                availability = if (item.path in nodes) node?.availability ?: Availability.UNREADABLE else null,
+                boot = bootId(item.path) in boot.values,
+                modifier = Modifier.animateItem(
+                    fadeInSpec = motion.defaultEffectsSpec(),
+                    placementSpec = motion.defaultSpatialSpec(),
+                    fadeOutSpec = motion.fastEffectsSpec(),
+                ),
+                onEdit = { editing = item.path },
+                onRename = { renaming = item.path },
+                onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(item.label, item.path))) } },
+                onRemove = { vm.remove(item.path) },
+                onClearBoot = { vm.clearBoot(item.path) },
+            )
+        }
+        item("tunables_empty", contentType = "empty") {
+            AnimatedVisibility(
+                visible = registered.isEmpty(),
+                enter = fadeIn(motion.defaultEffectsSpec()) +
+                    expandVertically(motion.defaultSpatialSpec(), expandFrom = Alignment.Top),
+                exit = fadeOut(motion.fastEffectsSpec()) +
+                    shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Top),
+            ) {
+                CustomTunablesEmpty(onAdd = { adding = true })
+            }
+        }
+    }
+
+    if (adding) AddTunableSheet(vm, root, registered, onDismiss = { adding = false })
+    registered.firstOrNull { it.path == renaming }?.let { item ->
+        RenameTunableDialog(item, onDismiss = { renaming = null }) { vm.rename(item.path, it) }
+    }
+    registered.firstOrNull { it.path == editing && it.path in nodes }?.let { item ->
+        val spec = graph.customSpec(item.path, item.label).copy(deferred = false)
+        val node = nodes[item.path]?.tunable?.copy(spec = spec)
+            ?: Tunable(spec, null, null, emptyList(), Availability.UNREADABLE)
+        TunableEditorSheet(
+            t = node,
+            boot = spec.id in boot.values,
+            onBoot = { if (!it) vm.clearBoot(item.path) },
+            onApply = { vm.apply(item, it) },
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+@Composable
+private fun TunablesHeader(count: Int, onAdd: () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(bottom = Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(vertical = Space.s)) {
+            Text(
+                stringResource(R.string.tunables),
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Text(
+                pluralStringResource(R.plurals.custom_registered_nodes, count, count),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        AnimatedVisibility(
+            visible = count > 0,
+            enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.End),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.End),
+        ) {
+            AddTunableButton(R.string.add, onAdd)
+        }
+    }
+}
+
+@Composable
+private fun AddTunableButton(label: Int, onClick: () -> Unit) {
+    FilledTonalButton(onClick = onClick, shapes = ButtonDefaults.shapes()) {
+        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+        Text(stringResource(label), Modifier.padding(start = Space.xs))
+    }
+}
+
+@Composable
+private fun CustomTunableCard(
+    index: Int,
+    count: Int,
+    item: CustomTunable,
+    value: String?,
+    availability: Availability?,
+    boot: Boolean,
+    modifier: Modifier,
+    onEdit: () -> Unit,
+    onRename: () -> Unit,
+    onCopy: () -> Unit,
+    onRemove: () -> Unit,
+    onClearBoot: () -> Unit,
+) {
+    Segment(
+        index, count, item.label,
+        modifier = modifier,
+        onClick = onEdit,
+        verticalAlignment = Alignment.Top,
+        headlineContent = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(item.label, Modifier.weight(3f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    value?.ifEmpty { "—" } ?: "—", Modifier.weight(2f),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Text(
+                    item.path, style = AppTheme.ext.monoSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    availability?.let { "•  ${accessLabel(it)}" }.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (boot) BootToggle(checked = true) { onClearBoot() }
+                TunableMenu(item.label, onEdit, onRename, onCopy, onRemove)
+            }
+        },
+    )
+}
+
+@Composable
+private fun TunableMenu(
+    label: String,
+    onEdit: () -> Unit,
+    onRename: () -> Unit,
+    onCopy: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, shapes = IconButtonDefaults.shapes()) {
+            Icon(Icons.Rounded.MoreVert, stringResource(R.string.custom_manage, label))
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.custom_edit)) },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                onClick = { expanded = false; onEdit() },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.custom_rename)) },
+                leadingIcon = { Icon(Icons.Rounded.TextFields, null) },
+                onClick = { expanded = false; onRename() },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.custom_copy_path)) },
+                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                onClick = { expanded = false; onCopy() },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.custom_remove)) },
+                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                onClick = { expanded = false; onRemove() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CustomTunablesEmpty(onAdd: () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            Modifier.padding(horizontal = Space.l, vertical = Space.m),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+                Icon(Icons.Rounded.Tune, null, Modifier.padding(Space.s).size(24.dp))
+            }
+            Text(stringResource(R.string.no_custom_tunables), style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.custom_empty_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            AddTunableButton(R.string.add_tunable, onAdd)
+        }
+    }
+}
+
+@Composable
+private fun AddTunableSheet(
+    vm: CustomTunablesViewModel,
+    root: RootState,
+    registered: List<CustomTunable>,
+    onDismiss: () -> Unit,
+) {
+    HideFloatingNavigation()
+    // This state belongs to the sheet. Dismissal discards it, while browsing keeps it alive.
+    var input by rememberSaveable { mutableStateOf("") }
+    var browse by rememberSaveable { mutableStateOf(false) }
+    var directory by rememberSaveable { mutableStateOf("/sys") }
+    val path = input.trim()
+    val scope = rememberCoroutineScope()
+    val motion = MaterialTheme.motionScheme
+    var check by remember(path, root, registered) { mutableStateOf<CustomPathCheck?>(null) }
+    var submitError by remember(path) { mutableStateOf<Int?>(null) }
+    var submitting by remember { mutableStateOf(false) }
+    LaunchedEffect(path, root, registered) {
+        if (path.isEmpty()) return@LaunchedEffect
+        delay(300)
+        check = vm.check(path)
+    }
+    AppSheet(onDismiss, properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !browse)) { close ->
+        BackHandler(enabled = browse) { browse = false }
+        AnimatedContent(
+            targetState = browse,
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+            transitionSpec = {
+                fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using
+                    SizeTransform { _, _ -> motion.defaultSpatialSpec() }
+            },
+            label = "Add tunable page",
+        ) { browsing ->
+            if (browsing) {
+                KernelFilePicker(
+                    directory = directory,
+                    onBrowse = { directory = it },
+                    onBack = { browse = false },
+                    onPicked = { input = it; browse = false },
+                )
+            } else {
+                val focus = LocalFocusManager.current
+                val ready = (check as? CustomPathCheck.Ready)?.node
+                val error = submitError ?: (check as? CustomPathCheck.Invalid)?.message
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(
+                        start = Space.gutter, end = Space.gutter, bottom = Space.l,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Space.s),
+                ) {
+                    Text(stringResource(R.string.add_tunable), style = MaterialTheme.typography.headlineSmall)
+                    TextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.custom_kernel_path)) },
+                        textStyle = AppTheme.ext.mono,
+                        shape = MaterialTheme.shapes.medium,
+                        maxLines = 4,
+                        enabled = !submitting,
+                        isError = error != null,
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                            errorIndicatorColor = Color.Transparent,
+                        ),
+                        supportingText = error?.let { { Text(stringResource(it)) } },
+                    )
+                    Segment(
+                        0, 1, stringResource(R.string.browse_kernel_files),
+                        horizontalPadding = 0.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        enabled = !submitting,
+                        leading = { Icon(Icons.Rounded.Folder, null) },
+                        trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                        onClick = {
+                            focus.clearFocus()
+                            directory = customKernelRoots.firstOrNull { path.startsWith("$it/") } ?: "/sys"
+                            browse = true
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = ready != null,
+                        enter = fadeIn(motion.fastEffectsSpec()) + expandVertically(motion.fastSpatialSpec()),
+                        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+                    ) {
+                        // Keep the last preview through the exit animation.
+                        var preview by remember { mutableStateOf(ready) }
+                        LaunchedEffect(ready) { if (ready != null) preview = ready }
+                        preview?.tunable?.let { TunablePreview(it) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        FilledTonalButton(onClick = { close {} }, shapes = ButtonDefaults.shapes(), enabled = !submitting) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            enabled = ready != null && !submitting,
+                            shapes = ButtonDefaults.shapes(),
+                            onClick = {
+                                val node = ready ?: return@Button
+                                submitting = true
+                                focus.clearFocus()
+                                scope.launch {
+                                    submitError = vm.register(path, node)
+                                    if (submitError == null) close {} else submitting = false
+                                }
+                            },
+                        ) { Text(stringResource(R.string.add_tunable)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TunablePreview(tunable: Tunable) {
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.m, vertical = Space.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.custom_current_value), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    tunable.value?.ifEmpty { "—" } ?: "—", style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(accessLabel(tunable.availability), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+private fun accessLabel(availability: Availability): String = stringResource(
+    when (availability) {
+        Availability.WRITABLE -> R.string.custom_writable
+        Availability.READ_ONLY -> R.string.read_only
+        else -> R.string.unavailable
+    },
+)
+
+@Composable
+private fun KernelFilePicker(
+    directory: String,
+    onBrowse: (String) -> Unit,
+    onBack: () -> Unit,
+    onPicked: (String) -> Unit,
+) {
+    val root = customKernelRoots.firstOrNull { directory == it || directory.startsWith("$it/") }
+    val listing by produceState<Pair<String, List<KernelFile>>?>(null, directory) {
+        if (root != null) value = directory to listKernelFiles(directory)
+    }
+    Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).padding(bottom = Space.s)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back))
+            }
+            Text(stringResource(R.string.browse_kernel_files), style = MaterialTheme.typography.titleMedium)
+        }
+        if (root != null) {
+            Text(
+                directory, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.s),
+                style = AppTheme.ext.monoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Segment(
+                0, 1, "..",
+                leading = { Icon(Icons.Rounded.Folder, null) },
+                onClick = { onBrowse(if (directory == root) "" else directory.substringBeforeLast('/')) },
+            )
+        }
+        val files = if (root == null) customKernelRoots.map { KernelFile(it, true) }
+            else listing?.takeIf { it.first == directory }?.second.orEmpty()
+        LazyColumn(contentPadding = PaddingValues(top = Space.xs, bottom = Space.s)) {
+            itemsIndexed(files, key = { _, file -> "$directory/${file.name}" }, contentType = { _, file -> file.directory }) { index, file ->
+                Segment(
+                    index, files.size, file.name,
+                    leading = { Icon(if (file.directory) Icons.Rounded.Folder else Icons.Rounded.Description, null) },
+                    onClick = {
+                        val selected = if (root == null) file.name else "$directory/${file.name}"
+                        if (file.directory) onBrowse(selected) else onPicked(selected)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameTunableDialog(item: CustomTunable, onDismiss: () -> Unit, rename: (String) -> Unit) {
+    var input by rememberSaveable(item.path) { mutableStateOf(item.label) }
+    val name = input.trim()
+    AppDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.custom_rename)) },
+        text = {
+            OutlinedTextField(
+                input, { input = it }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.custom_display_name)) },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotEmpty() && name.none(Char::isISOControl),
+                onClick = { rename(name); onDismiss() },
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}

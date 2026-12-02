@@ -1,46 +1,30 @@
 package io.github.kernelpilot.ui.screens
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -50,10 +34,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.ui.components.SubmenuScaffold
-import io.github.kernelpilot.ui.components.SubmenuHeading
-import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.ExpressiveTabs
-import io.github.kernelpilot.data.CustomTunable
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Cgroups
@@ -66,8 +47,6 @@ import io.github.kernelpilot.kernel.Sched
 import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.ui.TunablesViewModel
-import io.github.kernelpilot.ui.components.EmptyState
-import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
@@ -80,15 +59,10 @@ import io.github.kernelpilot.ui.nav.KernelPage
 import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.nav.LocalMenuSettled
 import io.github.kernelpilot.ui.nav.PrefetchChildren
-import io.github.kernelpilot.ui.nav.PathBrowser
 import io.github.kernelpilot.ui.nav.PpmTunables
 import io.github.kernelpilot.ui.nav.Route
 import io.github.kernelpilot.ui.nav.SchedulerTunables
-import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
@@ -307,107 +281,5 @@ fun IoTunablesScreen(device: String) {
         TunableList(vm, pad, title = stringResource(R.string.tunables), context = device, header = {
             item { Notice(Icons.Rounded.Info, stringResource(R.string.iosched_note)) }
         })
-    }
-}
-
-/** Paths a custom tunable may point at: kernel control filesystems only. */
-fun validCustomPath(p: String): Boolean {
-    val n = p.trim()
-    if (!n.startsWith("/") || ".." in n.split('/') || n.contains('\n')) return false
-    return listOf("/sys/", "/proc/sys/", "/dev/cpuset/", "/dev/stune/", "/dev/cpuctl/").any { n.startsWith(it) }
-}
-
-@Composable
-private fun CustomTab(pad: PaddingValues) {
-    val navigate = LocalNavigate.current
-    val custom by graph.custom.state.collectAsStateWithLifecycle()
-    val vm = viewModel(key = "custom") { TunablesViewModel("custom") { graph.custom.value.items.map { graph.customSpec(it.path, it.label) } } }
-    LaunchedEffect(custom) { vm.refresh(rediscover = true) }
-    var menu by rememberSaveable { mutableStateOf(false) }
-    var entering by rememberSaveable { mutableStateOf(false) }
-    var path by rememberSaveable { mutableStateOf("/sys/") }
-    var removing by rememberSaveable { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val snackbar = LocalSnackbar.current
-    Box(Modifier.fillMaxSize()) {
-        if (custom.items.isEmpty()) EmptyState(Icons.Rounded.Description, stringResource(R.string.no_custom_tunables), Modifier.fillMaxSize())
-        else TunableList(vm, PaddingValues(bottom = pad.calculateBottomPadding() + 72.dp), footer = {
-            item { Segment(0, 1, stringResource(R.string.remove_custom), onClick = { removing = true }, leading = { Icon(Icons.Rounded.Delete, null) }) }
-        })
-        Box(Modifier.align(Alignment.BottomEnd).padding(bottom = pad.calculateBottomPadding()).padding(Space.l)) {
-            ExtendedFloatingActionButton(onClick = { menu = true }, icon = { Icon(Icons.Rounded.Add, null) }, text = { Text(stringResource(R.string.add_tunable)) })
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.enter_path)) }, leadingIcon = { Icon(Icons.Rounded.Keyboard, null) }, onClick = { menu = false; entering = true })
-                DropdownMenuItem(text = { Text(stringResource(R.string.browse_kernel_files)) }, leadingIcon = { Icon(Icons.Rounded.Folder, null) }, onClick = { menu = false; navigate(PathBrowser("/sys")) })
-            }
-        }
-    }
-    if (entering) AppDialog(
-        onDismissRequest = { entering = false }, title = { Text(stringResource(R.string.enter_path)) },
-        text = { OutlinedTextField(path, { path = it }, singleLine = true, textStyle = AppTheme.ext.mono, supportingText = { Text(stringResource(R.string.custom_path_hint)) }) },
-        confirmButton = {
-            TextButton(enabled = validCustomPath(path), onClick = {
-                entering = false
-                scope.launch {
-                    val p = path.trim()
-                    val ok = withContext(Dispatchers.IO) { graph.io.read(p) != null }
-                    if (!ok) snackbar.showSnackbar(graph.app.getString(R.string.custom_unreadable))
-                    else graph.custom.update { c -> if (c.items.any { it.path == p }) c else c.copy(items = c.items + CustomTunable(p)) }
-                }
-            }) { Text(stringResource(R.string.add)) }
-        },
-        dismissButton = { TextButton(onClick = { entering = false }) { Text(stringResource(R.string.cancel)) } },
-    )
-    if (removing) AppDialog(onDismissRequest = { removing = false }, title = { Text(stringResource(R.string.remove_custom)) },
-        text = {
-            LazyColumn {
-                itemsIndexed(custom.items) { i, c ->
-                    Segment(i, custom.items.size, c.label, supporting = c.path, supportingMono = true, trailing = {
-                        IconButton(onClick = {
-                            scope.launch {
-                                graph.custom.update { it.copy(items = it.items - c) }
-                                graph.boot.update { it.copy(values = it.values - "custom:${c.path}") }
-                            }
-                        }) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) }
-                    })
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { removing = false }) { Text(stringResource(R.string.done)) } })
-}
-
-/** Root file browser limited to kernel control filesystems, to pick custom tunables. */
-@Composable
-fun PathBrowserScreen(start: String) {
-    var dir by rememberSaveable { mutableStateOf(start) }
-    val nav = io.github.kernelpilot.ui.components.LocalNav.current
-    val scope = rememberCoroutineScope()
-    val snackbar = LocalSnackbar.current
-    val entries by produceState<List<Pair<String, Boolean>>?>(null, dir) {
-        value = null
-        value = withContext(Dispatchers.IO) {
-            val r = graph.priv.run("cd ${io.github.kernelpilot.core.shell.q(dir)} && for f in *; do [ -e \"\$f\" ] || continue; if [ -d \"\$f\" ]; then echo \"d \$f\"; elif [ -f \"\$f\" ]; then echo \"f \$f\"; fi; done")
-            if (r.ok) r.out.mapNotNull { l -> l.substringAfter(' ').takeIf { it.isNotEmpty() }?.let { it to l.startsWith("d") } }
-            else graph.io.list(dir).map { n -> n to graph.io.file("$dir/$n").isDirectory }
-        }
-    }
-    SubmenuScaffold { pad ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.s, bottom = pad.calculateBottomPadding() + Space.l)) {
-            item { SubmenuHeading(stringResource(R.string.browse_kernel_files), dir) }
-            if (dir.count { it == '/' } > 1) item { Segment(0, 1, "..", onClick = { dir = dir.substringBeforeLast('/') }, leading = { Icon(Icons.Rounded.Folder, null) }) }
-            val list = entries.orEmpty()
-            itemsIndexed(list, key = { _, e -> e.first }) { i, (name, isDir) ->
-                Segment(i, list.size, name, leading = { Icon(if (isDir) Icons.Rounded.Folder else Icons.Rounded.Description, null) }, onClick = {
-                    val p = "$dir/$name"
-                    if (isDir) dir = p
-                    else if (!validCustomPath(p)) scope.launch { snackbar.showSnackbar(graph.app.getString(R.string.custom_path_hint)) }
-                    else scope.launch {
-                        graph.custom.update { c -> if (c.items.any { it.path == p }) c else c.copy(items = c.items + CustomTunable(p)) }
-                        snackbar.showSnackbar(graph.app.getString(R.string.custom_added, name))
-                        nav.back()
-                    }
-                })
-            }
-        }
     }
 }
