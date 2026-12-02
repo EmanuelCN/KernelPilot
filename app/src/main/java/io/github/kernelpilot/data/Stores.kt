@@ -94,7 +94,14 @@ data class CustomTunables(val items: List<CustomTunable> = emptyList())
 data class SavedProp(val value: String, val onBoot: Boolean)
 
 @Serializable
-data class PropConfig(val props: Map<String, SavedProp> = emptyMap())
+data class PropConfig(
+    val props: Map<String, SavedProp> = emptyMap(),
+    val edits: Map<String, PropEdit> = emptyMap(),
+    val editSession: String? = null,
+)
+
+@Serializable
+data class PropEdit(val value: String?, val original: String?)
 
 /** Named governor setups: tunable id -> value (governor first, then its parameters). */
 @Serializable

@@ -29,6 +29,7 @@ import io.github.kernelpilot.kernel.KernelModules
 import io.github.kernelpilot.kernel.MediaTek
 import io.github.kernelpilot.kernel.Memory
 import io.github.kernelpilot.kernel.Misc
+import io.github.kernelpilot.kernel.PropertyEditor
 import io.github.kernelpilot.kernel.Sched
 import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.TunableSpec
@@ -46,6 +47,7 @@ import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.ui.DestinationPrefetch
 import io.github.kernelpilot.ui.SectionCache
+import io.github.kernelpilot.ui.screens.PropertyBrowserState
 import io.github.kernelpilot.ui.search.AppSearchIndex
 import io.github.kernelpilot.ui.screens.dashboardFacts
 import kotlinx.coroutines.CoroutineScope
@@ -187,6 +189,11 @@ class AppGraph(context: Context) {
         }
     }
 
+    private val propertySession by lazy {
+        if (bootCount < 0) java.util.UUID.randomUUID().toString() else "$kernelIdentity\u0000$bootCount"
+    }
+    internal val propertyEditor = PropertyEditor(io, props) { propertySession }
+    internal val propertyBrowser = PropertyBrowserState()
     internal val search = AppSearchIndex(this)
 
     /**

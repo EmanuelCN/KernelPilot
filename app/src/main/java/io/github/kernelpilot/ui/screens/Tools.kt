@@ -9,7 +9,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,27 +17,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -56,15 +45,11 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.Pref
-import io.github.kernelpilot.data.SavedProp
+import io.github.kernelpilot.data.PropConfig
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
-import io.github.kernelpilot.kernel.Props
 import io.github.kernelpilot.monitor.MonitorService
-import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.AppSheet
-import io.github.kernelpilot.ui.components.BootToggle
-import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.ScreenScaffold
@@ -83,88 +68,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-
-// ---------------------------------------------------------------- Build.prop editor
-
-@Composable
-fun PropsScreen() {
-    val scope = rememberCoroutineScope()
-    val motion = MaterialTheme.motionScheme
-    val snackbar = LocalSnackbar.current
-    val saved by graph.props.state.collectAsStateWithLifecycle()
-    var version by remember { mutableIntStateOf(0) }
-    val props by produceState<List<Pair<String, String>>?>(null, version) { value = Props.list() }
-    var query by rememberSaveable { mutableStateOf("") }
-    var editing by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val tool by produceState<String?>("?") { value = if (graph.priv.ensure()) Props.resetpropPath(graph.priv) else null }
-    ScreenScaffold(floatingActionButton = {
-        ExtendedFloatingActionButton(onClick = { editing = "" to "" }, icon = { Icon(Icons.Rounded.Add, null) }, text = { Text(stringResource(R.string.add_entry)) })
-    }) { pad ->
-        val list = props
-        if (list == null) { Loading(); return@ScreenScaffold }
-        val shown = remember(list, query) {
-            if (query.isBlank()) list else list.filter { it.first.contains(query, true) || it.second.contains(query, true) }
-        }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 112.dp)) {
-            item {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(Space.gutter), singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Search, null) }, placeholder = { Text(stringResource(R.string.search_props)) })
-            }
-            if (tool == null) item { Notice(Icons.Rounded.Info, stringResource(R.string.no_resetprop)) }
-            itemsIndexed(shown, key = { _, p -> p.first }) { i, (k, v) ->
-                val boot = saved.props[k]?.onBoot == true
-                Segment(i, shown.size, k, supporting = v.ifEmpty { "\"\"" }, onClick = { editing = k to v },
-                    modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.fastSpatialSpec(), motion.fastEffectsSpec()),
-                    trailing = {
-                        BootToggle(boot) { on -> scope.launch { graph.props.update { c -> c.copy(props = if (on) c.props + (k to SavedProp(v, true)) else c.props - k) } } }
-                    })
-            }
-        }
-    }
-    editing?.let { (k0, v0) ->
-        var k by rememberSaveable(k0) { mutableStateOf(k0) }
-        var v by rememberSaveable(k0) { mutableStateOf(v0) }
-        AppDialog(
-            onDismissRequest = { editing = null },
-            title = { Text(stringResource(if (k0.isEmpty()) R.string.add_entry else R.string.edit_property)) },
-            text = {
-                Column {
-                    OutlinedTextField(k, { k = it.trim() }, singleLine = true, enabled = k0.isEmpty(), label = { Text(stringResource(R.string.name)) },
-                        isError = k.isNotEmpty() && !Props.validName(k))
-                    OutlinedTextField(v, { v = it }, singleLine = true, label = { Text(stringResource(R.string.value)) }, textStyle = AppTheme.ext.mono)
-                    Text(stringResource(R.string.props_note), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = Space.s))
-                }
-            },
-            confirmButton = {
-                Button(enabled = Props.validName(k), shapes = ButtonDefaults.shapes(), onClick = {
-                    editing = null
-                    scope.launch {
-                        val r = Props.set(graph.io, k, v)
-                        if (r is Props.Result.Ok && graph.props.value.props.containsKey(k)) graph.props.update { c -> c.copy(props = c.props + (k to SavedProp(v, true))) }
-                        snackbar.showSnackbar(if (r is Props.Result.Error) graph.app.getString(R.string.prop_failed, r.msg) else graph.app.getString(R.string.prop_set, k))
-                        version++
-                    }
-                }) { Text(stringResource(R.string.apply)) }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    if (k0.isNotEmpty()) FilledTonalButton(shapes = ButtonDefaults.shapes(),
-                        colors = ButtonDefaults.filledTonalButtonColors(MaterialTheme.colorScheme.errorContainer,
-                            MaterialTheme.colorScheme.onErrorContainer), onClick = {
-                        editing = null
-                        scope.launch {
-                            val r = Props.delete(graph.io, k0)
-                            graph.props.update { c -> c.copy(props = c.props - k0) }
-                            snackbar.showSnackbar(if (r is Props.Result.Error) graph.app.getString(R.string.prop_failed, r.msg) else graph.app.getString(R.string.prop_deleted, k0))
-                            version++
-                        }
-                    }) { Text(stringResource(R.string.delete)) }
-                    FilledTonalButton(shapes = ButtonDefaults.shapes(), onClick = { editing = null }) { Text(stringResource(R.string.cancel)) }
-                }
-            },
-        )
-    }
-}
 
 // ---------------------------------------------------------------- Settings
 
@@ -271,7 +174,10 @@ fun SettingsScreen() {
 /** One JSON file: tagged preferences plus every JSON store. Restoring validates each part. */
 private suspend fun exportSettings(): String {
     val prefs = graph.settings.export()
-    val stores = graph.backupStores.mapValues { (_, s) -> Json.parseToJsonElement(s.exportJson()) }
+    val stores = graph.backupStores.mapValues { (name, store) ->
+        if (name == "props") AppJson.encodeToJsonElement(PropConfig.serializer(), PropConfig(graph.props.value.props))
+        else Json.parseToJsonElement(store.exportJson())
+    }
     val root = JsonObject(mapOf("version" to JsonPrimitive(1), "prefs" to JsonObject(prefs.mapValues { JsonPrimitive(it.value) }), "stores" to JsonObject(stores)))
     return AppJson.encodeToString(JsonObject.serializer(), root)
 }
@@ -279,7 +185,10 @@ private suspend fun exportSettings(): String {
 private suspend fun importSettings(text: String) {
     val root = Json.parseToJsonElement(text).jsonObject
     root["prefs"]?.jsonObject?.let { p -> graph.settings.import(p.mapValues { it.value.jsonPrimitive.content }) }
-    root["stores"]?.jsonObject?.forEach { (name, el) -> graph.backupStores[name]?.importJson(el.toString()) }
+    root["stores"]?.jsonObject?.forEach { (name, el) ->
+        if (name == "props") graph.propertyEditor.importBootOverrides(AppJson.decodeFromJsonElement(PropConfig.serializer(), el))
+        else graph.backupStores[name]?.importJson(el.toString())
+    }
 }
 
 // ---------------------------------------------------------------- About
