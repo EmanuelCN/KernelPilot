@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,8 @@ import kotlin.math.roundToInt
 /** One plotted series with its latest timestamped history. */
 class ChartLine(val label: String, val color: Color, val data: () -> Series)
 
+internal class ChartReference(val value: Double, val color: Color, val dashed: Boolean = false)
+
 private class AxisMemory { var max: Double? = null }
 
 private data class ChartWindow(val from: Long, val end: Long) {
@@ -87,7 +90,7 @@ private class ChartHistory {
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun LineChart(
+internal fun LineChart(
     title: String,
     lines: List<ChartLine>,
     unit: ChartUnit,
@@ -107,6 +110,12 @@ fun LineChart(
     frameTimeCeilingMs: Double? = null,
     supportedClockSteps: List<Long> = emptyList(),
     sessionPeakCelsius: Double? = null,
+    sharedCursor: State<Long?>? = null,
+    onInspect: ((Long?) -> Unit)? = null,
+    plotInteraction: Modifier = Modifier,
+    hideLegend: Boolean = false,
+    areaFill: Boolean = true,
+    reference: ChartReference? = null,
 ) {
     val ext = AppTheme.ext
     val colors = MaterialTheme.colorScheme
@@ -114,6 +123,7 @@ fun LineChart(
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
     val memory = remember { AxisMemory() }
     var cursorX by remember { mutableStateOf<Float?>(null) }
+    val inspectionBounds = remember { FloatArray(2) }
     val allLines = lines + listOfNotNull(frequencyLine)
     fun units(index: Int): ChartUnit = if (index >= lines.size) ChartUnit.KHZ else unit
     val single = allLines.size == 1
@@ -138,7 +148,7 @@ fun LineChart(
         history.samples = snapshots
     }
     val scroll = if (previous != null) remember(window, previous) { Animatable(0f) } else null
-    val inspecting by remember { derivedStateOf { cursorX != null } }
+    val inspecting by remember(sharedCursor) { derivedStateOf { cursorX != null || sharedCursor?.value != null } }
     if (previous != null && scroll != null) LaunchedEffect(scroll, inspecting, sampleAnimationMs) {
         if (inspecting) scroll.snapTo(1f)
         else {
@@ -155,7 +165,7 @@ fun LineChart(
     val summary = allLines.indices.joinToString("; ") { "${allLines[it].label} ${summaries[it]}" }
 
     Column(modifier) {
-        if (!compact && (!single || showSummary)) {
+        if (!hideLegend && !compact && (!single || showSummary)) {
             if (single) {
                 Text(summaries[0], style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(start = Space.xs, bottom = Space.xs))
@@ -179,13 +189,21 @@ fun LineChart(
         Spacer(
             Modifier.fillMaxWidth().weight(1f)
                 .semantics { contentDescription = "$title. $summary" }
-                .then(if (compact) Modifier else Modifier.pointerInput(Unit) {
+                .then(plotInteraction)
+                .then(if (compact) Modifier else Modifier.pointerInput(elapsedRange, onInspect != null) {
+                    fun inspect(x: Float?) {
+                        if (onInspect == null || elapsedRange == null) cursorX = x
+                        else onInspect(x?.let {
+                            val fraction = ((it - inspectionBounds[0]) / inspectionBounds[1].coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            elapsedRange.first + (fraction * (elapsedRange.last - elapsedRange.first)).toLong()
+                        })
+                    }
                     detectDragGesturesAfterLongPress(
-                        onDragStart = { cursorX = it.x },
-                        onDragEnd = { cursorX = null },
-                        onDragCancel = { cursorX = null },
+                        onDragStart = { inspect(it.x) },
+                        onDragEnd = { inspect(null) },
+                        onDragCancel = { inspect(null) },
                     ) { change, _ ->
-                        cursorX = change.position.x
+                        inspect(change.position.x)
                         change.consume()
                     }
                 })
@@ -214,7 +232,7 @@ fun LineChart(
                         ChartUnit.KHZ -> ChartMath.frequencyRange(frequencyMin, frequencyMax, minimum, maximum)
                         ChartUnit.PERCENT -> 0.0..100.0
                         else -> fixed ?: (0.0..ChartMath.autoMax(unit, maximum.takeIf { it.isFinite() } ?: 0.0,
-                            memory.max, floor.coerceAtLeast(1.0)).also { memory.max = it })
+                            memory.max.takeIf { elapsedRange == null }, floor.coerceAtLeast(1.0)).also { memory.max = it })
                     }
                     val recordedClockAxis = if (unit == ChartUnit.KHZ && supportedClockSteps.isNotEmpty()) {
                         ChartMath.clockStepAxis(supportedClockSteps, minimum, maximum)
@@ -252,6 +270,8 @@ fun LineChart(
                     val rightGutter = (clockLabels.maxOfOrNull { it.second.size.width } ?: 0) + 4.dp.toPx()
                     val w = size.width - left - rightGutter
                     if (w <= 0) return@drawWithCache onDrawBehind {}
+                    inspectionBounds[0] = left
+                    inspectionBounds[1] = w
 
                     fun y(value: Double, scale: Axis) = top + h - ((value - scale.min) / (scale.max - scale.min) * h).toFloat()
                     fun yFor(index: Int, value: Double): Float {
@@ -293,7 +313,7 @@ fun LineChart(
                     val plotData = snapshots.mapIndexed { i, series ->
                         if (previous != null) ChartMath.keepLeftEdge(series, previousSamples.getOrNull(i)) else series
                     }
-                    val fill = lines.singleOrNull()?.let { line ->
+                    val fill = lines.singleOrNull()?.takeIf { areaFill }?.let { line ->
                         Brush.verticalGradient(
                             listOf(line.color.copy(alpha = 0.42f),
                                 line.color.copy(alpha = if (compact) 0.16f else ext.chartFill.alpha)),
@@ -329,6 +349,11 @@ fun LineChart(
                         val leftShift = (from - (previous?.from ?: from)) * remaining
                         val visibleWidth = visibleEnd - from + leftShift
                         clipRect(left, top - margin, left + w + margin, top + h + margin) {
+                            reference?.takeIf { it.value in axis.min..axis.max }?.let {
+                                val yy = y(it.value, axis)
+                                drawLine(it.color, Offset(left, yy), Offset(left + w, yy), strokeWidth = 1.dp.toPx(),
+                                    pathEffect = if (it.dashed) frequencyDash() else null)
+                            }
                             if (remaining == 0f) drawLayer(plotLayer)
                             else clipRect(right = left + w) {
                                 withTransform({
@@ -349,9 +374,11 @@ fun LineChart(
                                 }
                             }
                         }
-                        cursorX?.let { cx -> cursor(cx.coerceIn(left, left + w), end, width, left, w, top, h, snapshots, allLines,
+                        val sharedTime = sharedCursor?.value?.takeIf { it in from..end }
+                        val cx = sharedTime?.let(::x) ?: cursorX
+                        cx?.let { cursor(it.coerceIn(left, left + w), end, width, left, w, top, h, snapshots, allLines,
                             ::units, measurer, labelStyle, ::yFor, colors.surfaceContainerHighest, colors.onSurface,
-                            colors.outlineVariant, elapsedRange != null) }
+                            colors.outlineVariant, elapsedRange != null, sharedTime) }
                     }
                 },
         )
@@ -417,20 +444,26 @@ private fun DrawScope.plot(
 private fun DrawScope.cursor(
     cx: Float, end: Long, windowMs: Long, left: Float, w: Float, top: Float, h: Float, data: List<Series>, lines: List<ChartLine>,
     unit: (Int) -> ChartUnit, measurer: TextMeasurer, style: TextStyle, y: (Int, Double) -> Float, bg: Color, fg: Color,
-    border: Color, elapsed: Boolean,
+    border: Color, elapsed: Boolean, requestedTime: Long? = null,
 ) {
-    val t = end - ((left + w - cx) / w * windowMs).toLong()
+    val t = requestedTime ?: (end - ((left + w - cx) / w * windowMs).toLong())
     val rows = ArrayList<String>()
     var sampleT: Long? = null
     data.forEachIndexed { i, s ->
         val k = s.nearest(t) ?: return@forEachIndexed
-        if (s.times[k] < end - windowMs) return@forEachIndexed
+        if (s.times[k] !in (end - windowMs)..end) return@forEachIndexed
         sampleT = s.times[k]
-        val v = s.values[k].toDouble()
+        val previous = ChartMath.sampleAtOrBefore(s, t.toDouble())
+        val insideRun = previous >= 0 && s.values[previous].isFinite() &&
+            (s.times[previous] == t || ChartMath.continuesAfter(s, previous))
+        val v = if (requestedTime == null || insideRun) s.values[k].toDouble() else Double.NaN
         if (!v.isNaN()) drawCircle(lines[i].color, 4.dp.toPx(), Offset(left + w - (end - s.times[k]).toFloat() / windowMs * w, y(i, v)))
-        rows += (if (lines.size > 1) lines[i].label + " " else "") + ChartMath.format(unit(i), v)
+        val reading = ChartMath.format(unit(i), v)
+        val timestamp = if (requestedTime != null && v.isFinite() && s.times[k] != requestedTime)
+            " · ${elapsedTime(s.times[k], precise = true)}" else ""
+        rows += (if (lines.size > 1) lines[i].label + " " else "") + reading + timestamp
     }
-    val st = sampleT ?: return
+    val st = requestedTime ?: sampleT ?: return
     val lx = left + w - (end - st).toFloat() / windowMs * w
     drawLine(fg.copy(alpha = 0.6f), Offset(lx, top), Offset(lx, top + h), strokeWidth = 1.dp.toPx())
     val ago = ((end - st) / 1000.0).roundToInt()

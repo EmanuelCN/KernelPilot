@@ -123,7 +123,7 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
     ): RecordingEnd {
         val foreground = ForegroundAppSource(graph.priv)
         val first = foreground.read()
-        val pkg = first.packageName?.takeUnless { it == graph.app.packageName || first.systemPanel }
+        val pkg = first.packageName?.takeUnless { first.systemPanel }
             ?: return RecordingEnd.FOCUS_UNAVAILABLE
         val pm = graph.app.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)

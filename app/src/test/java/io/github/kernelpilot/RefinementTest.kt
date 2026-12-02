@@ -158,9 +158,12 @@ class RefinementTest {
     }
 
     @Test fun displayedOverlayEndpointsUseExactOpacity() {
+        assertEquals(0f, PerfMonService.windowOpacity(0f))
+        assertEquals(0f, PerfMonService.windowOpacity(0.004f))
+        assertEquals(0.005f, PerfMonService.windowOpacity(0.005f))
+        assertEquals(0.1f, PerfMonService.windowOpacity(0.1f))
         assertEquals(1f, PerfMonService.windowOpacity(0.99999f))
         assertEquals(1f, PerfMonService.windowOpacity(0.995f))
-        assertEquals(0.2f, PerfMonService.windowOpacity(0.201f))
         assertEquals(0.587f, PerfMonService.windowOpacity(0.587f))
     }
 

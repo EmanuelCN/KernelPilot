@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.res.Configuration
+import androidx.datastore.preferences.core.Preferences
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
@@ -32,10 +33,12 @@ import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.graphics.toArgb
 import io.github.kernelpilot.BuildConfig
+import io.github.kernelpilot.MainActivity
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.Pref
@@ -43,6 +46,8 @@ import io.github.kernelpilot.data.RecordingOverlayAppearance
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.kernel.Bus
+import io.github.kernelpilot.kernel.CpuTopology
+import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
@@ -98,40 +103,60 @@ class PerfMonService : Service() {
         initGraph(this)
         Channels.ensure(this)
         notifications = getSystemService(NotificationManager::class.java)
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(null),
-            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
-        if (!AndroidSettings.canDrawOverlays(this)) { stopSelf(); return }
         interactive.value = getSystemService(PowerManager::class.java).isInteractive
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
         wm = getSystemService(WindowManager::class.java)
-        show()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (view == null) return START_NOT_STICKY
-        when (intent?.action) {
-            ACTION_START -> standaloneRunning.value = true
-            ACTION_RECORD -> {
-                graph.recorder.attach()
-                recordingOverlay.value = true
+        val action = intent?.action
+        when (action) {
+            ACTION_START, ACTION_RECORD -> {
+                if (view == null) {
+                    val state = graph.recorder.status.value
+                    val recording = if (action == ACTION_RECORD) NotificationState(state.phase, state.target?.label) else null
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(recording),
+                        if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+                    if (!AndroidSettings.canDrawOverlays(this)) {
+                        stopSelf(startId)
+                        return START_NOT_STICKY
+                    }
+                }
+                if (action == ACTION_RECORD) {
+                    graph.recorder.attach()
+                    recordingOverlay.value = true
+                } else {
+                    standaloneRunning.value = true
+                }
+                if (view == null) show()
             }
             ACTION_DISMISS -> {
+                if (!standaloneRunning.value) view?.visibility = View.GONE
                 graph.recorder.detach(RecordingEnd.SAVED)
                 recordingOverlay.value = false
-                if (!standaloneRunning.value) stopSelf()
+                if (!standaloneRunning.value) stopSelf(startId)
             }
+            else -> if (view == null) stopSelf(startId)
         }
         return START_NOT_STICKY
     }
 
     private data class NotificationState(val phase: RecordingPhase, val app: String?)
 
+    private val openPerfMon by lazy {
+        PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_OPEN_PERFMON)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE)
+    }
+
     private fun notification(state: NotificationState?): Notification {
         val builder = NotificationCompat.Builder(this, Channels.MONITOR)
             .setSmallIcon(R.drawable.ic_stat_chip)
-            .setContentIntent(Channels.openApp(this))
+            .setContentIntent(openPerfMon)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (state == null) return builder.setContentTitle(getString(R.string.perfmon_running)).build()
@@ -171,16 +196,19 @@ class PerfMonService : Service() {
             }.distinctUntilChanged().collect { notifications.notify(NOTIFICATION_ID, notification(it)) }
         }
         val st = graph.settings
+        val prefs = graph.settingsSnapshot.value
         var downX = 0f
         var downY = 0f
         var startX = 0
         var startY = 0
-        var targetX = Settings.perfmonX.default
-        var targetY = Settings.perfmonY.default
+        var targetX = prefs?.get(Settings.perfmonX.key) ?: Settings.perfmonX.default
+        var targetY = prefs?.get(Settings.perfmonY.key) ?: Settings.perfmonY.default
         var standalonePosition = targetX to targetY
-        var widthDp = Settings.perfmonWidthDp.default
-        var heightDp = Settings.perfmonHeightDp.default
-        var recordingAppearance = RecordingOverlayAppearance.from(graph.settingsSnapshot.value)
+        var widthDp = widthPreview.value
+            ?: prefs?.get(Settings.perfmonWidthDp.key)?.takeIf { it > 0 } ?: Settings.perfmonWidthDp.default
+        var heightDp = heightPreview.value
+            ?: prefs?.get(Settings.perfmonHeightDp.key)?.takeIf { it > 0 } ?: Settings.perfmonHeightDp.default
+        var recordingAppearance = currentRecordingAppearance(prefs)
         var dragging = false
         var moved = false
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -189,6 +217,10 @@ class PerfMonService : Service() {
         var bounds = availableBounds()
         fun recordingEdgeX() = bounds.width() -
             ((recordingAppearance.widthDp + 8) * resources.displayMetrics.density).toInt()
+        fun positionRecording() {
+            targetX = recordingX ?: recordingEdgeX()
+            targetY = recordingY ?: (resources.displayMetrics.density * 8).toInt()
+        }
         val apply = Runnable {
             scheduled = false
             val density = resources.displayMetrics.density
@@ -201,7 +233,7 @@ class PerfMonService : Service() {
                 params.y = y
                 params.width = width
                 params.height = height
-                wm.updateViewLayout(v, params)
+                if (view === v) wm.updateViewLayout(v, params)
             }
         }
         fun scheduleLayout() {
@@ -264,12 +296,23 @@ class PerfMonService : Service() {
             true
         }
         v.setOnClickListener { if (recordingOverlay.value) graph.recorder.toggle() }
-        v.isClickable = false
+        v.perfMonBackgroundOpacity =
+            windowOpacity(opacityPreview.value ?: prefs?.get(Settings.perfmonOpacity.key) ?: Settings.perfmonOpacity.default)
+        val recording = recordingOverlay.value
+        if (recording) {
+            positionRecording()
+            v.fpsOnly = recordingAppearance.fpsOnly
+            v.recordingBackgroundOpacity = recordingAppearance.opacity
+            v.recording = graph.recorder.status.value
+        }
+        v.isClickable = recording
+        v.visibility = if (interactive.value) View.VISIBLE else View.GONE
+        apply.run()
         wm.addView(v, params)
         view = v
         scope.launch {
-            combine(interactive, recordingOverlay, graph.activityVisible) { screenOn, recording, visible ->
-                screenOn && (!recording || !visible)
+            combine(interactive, recordingOverlay, standaloneRunning) { screenOn, recorder, monitor ->
+                screenOn && (recorder || monitor)
             }.distinctUntilChanged().collect { visible -> v.visibility = if (visible) View.VISIBLE else View.GONE }
         }
         scope.launch {
@@ -279,14 +322,12 @@ class PerfMonService : Service() {
                     v.recording = state
                     v.isClickable = state != null
                     if (changedMode) {
-                        if (state != null) {
-                            targetX = recordingX ?: recordingEdgeX()
-                            targetY = recordingY ?: (resources.displayMetrics.density * 8).toInt()
-                        } else {
+                        if (state != null) positionRecording() else {
                             targetX = standalonePosition.first
                             targetY = standalonePosition.second
                         }
-                        scheduleLayout()
+                        v.removeCallbacks(apply)
+                        apply.run()
                     }
                 }
         }
@@ -316,9 +357,11 @@ class PerfMonService : Service() {
                 scheduleLayout()
             }
         }
-        val appearance = st.observe(RecordingOverlayAppearance::from).distinctUntilChanged()
         scope.launch {
-            appearance.collect { next ->
+            combine(graph.settingsSnapshot, recordingAppearancePreview) { _, _ ->
+                // Read the latest pair so releasing a draft cannot expose an older saved value.
+                currentRecordingAppearance(graph.settingsSnapshot.value)
+            }.distinctUntilChanged().collect { next ->
                 val resized = next.widthDp != recordingAppearance.widthDp || next.heightDp != recordingAppearance.heightDp
                 recordingAppearance = next
                 v.fpsOnly = next.fpsOnly
@@ -332,24 +375,16 @@ class PerfMonService : Service() {
         scope.launch {
             combine(st.flow(Settings.perfmonOpacity), opacityPreview) { saved, preview ->
                 windowOpacity(preview ?: saved)
-            }.combine(recordingOverlay) { opacity, enabled -> if (enabled) 1f else opacity }
-                .distinctUntilChanged().collect { v.alpha = it }
+            }.distinctUntilChanged().collect { v.perfMonBackgroundOpacity = it }
         }
         scope.launch {
             combine(st.flow(Settings.dynamicColor), st.flow(Settings.theme), ::Pair).collectLatest { (dynamic, theme) ->
                 v.setPalette(dynamic, theme)
             }
         }
-        val config = st.observe { prefs ->
-            fun <T> value(pref: Pref<T>): T = prefs[pref.key] ?: pref.default
-            Config(value(Settings.perfmonCpus), value(Settings.perfmonClusters), value(Settings.perfmonFreq),
-                value(Settings.perfmonLoad), value(Settings.perfmonGpu), value(Settings.perfmonRam),
-                value(Settings.perfmonFps), value(Settings.perfmonTemp), value(Settings.perfmonPower),
-                value(Settings.fahrenheit), value(Settings.perfmonBatteryTemp), value(Settings.batteryFahrenheit),
-                value(Settings.perfmonBus))
-        }.distinctUntilChanged()
-        val visibleConfig = combine(config, interactive, recordingOverlay) { cfg, on, recording ->
-            cfg.takeIf { on && !recording }
+        val config = st.observe(::overlayConfig).distinctUntilChanged()
+        val visibleConfig = combine(config, interactive, recordingOverlay, standaloneRunning) { cfg, on, recording, monitor ->
+            cfg.takeIf { on && !recording && monitor }
         }.distinctUntilChanged()
         val cadence = st.flow(Settings.refreshMs).map { it.coerceAtLeast(250) }.distinctUntilChanged()
         val fps = MutableStateFlow<Float?>(null)
@@ -402,10 +437,12 @@ class PerfMonService : Service() {
             .flatMapLatest { if (it) graph.monitor.overlayBus else flowOf(null) }
         val hardware = combine(cpu, gpu, memory, ::Triple)
         val rows = combine(visibleConfig, hardware, extras, bus) { cfg, hw, extra, busSample ->
-            if (cfg == null) emptyList() else render(cfg, hw.first, hw.second, hw.third, extra, busSample)
+            if (cfg == null) emptyList() else render(this@PerfMonService, cfg, hw.first, hw.second, hw.third, extra, busSample,
+                if (cfg.cpus && cfg.clusters && (cfg.freq || cfg.load) && hw.first != null)
+                    graph.cachedTopology() ?: graph.topology() else null)
         }.distinctUntilChanged()
         val fpsRow = combine(visibleConfig.map { it?.fps == true }.distinctUntilChanged(), fps) { enabled, rate ->
-            if (enabled) "FPS" to (rate?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "—") else null
+            if (enabled) fpsLine(rate) else null
         }.distinctUntilChanged()
         scope.launch {
             combine(rows, fpsRow) { values, rate -> if (rate == null) values else values + rate }.collect {
@@ -443,57 +480,6 @@ class PerfMonService : Service() {
         applyConfiguration?.invoke()
     }
 
-    private data class Config(
-        val cpus: Boolean, val clusters: Boolean, val freq: Boolean, val load: Boolean,
-        val gpu: Boolean, val ram: Boolean, val fps: Boolean, val temp: Boolean, val power: Boolean, val fahr: Boolean,
-        val batteryTemp: Boolean, val batteryFahr: Boolean, val bus: Boolean,
-    )
-
-    private data class ExtraMetrics(val temp: Float? = null, val watts: Double? = null, val batteryTemp: Float? = null)
-
-    private suspend fun render(
-        cfg: Config, c: CpuSample?, g: GpuSample?, m: MemSample?, extras: ExtraMetrics, bus: BusSample?,
-    ): List<Pair<String, String>> {
-        val out = ArrayList<Pair<String, String>>()
-        if (cfg.cpus && c != null) {
-            if (!cfg.freq && !cfg.load) {
-                out += "CPU" to Format.percent(c.totalLoad)
-            } else if (cfg.clusters) {
-                (graph.cachedTopology() ?: graph.topology()).clusters.forEach { cl ->
-                    val cores = c.cores.filter { it.cpu in cl.cpus }
-                    val f = cores.mapNotNull { it.freqKhz }.maxOrNull()
-                    val l = cores.mapNotNull { it.load }.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                    out += cl.name to listOfNotNull(if (cfg.freq) Format.mhzFromKhz(f) else null, if (cfg.load) Format.percent(l) else null).joinToString(" ")
-                }
-            } else c.cores.forEach { core ->
-                out += "CPU${core.cpu}" to if (!core.online) "off" else
-                    listOfNotNull(if (cfg.freq) Format.shortFreq(core.freqKhz) else null, if (cfg.load) Format.percent(core.load) else null).joinToString(" ")
-            }
-        }
-        if (cfg.gpu && g != null) {
-            out += "GPU" to "${Format.gpuClock(g.freqKhz)} ${Format.percent(g.load)}"
-        }
-        if (cfg.bus && bus != null) {
-            val label = bus.name.takeIf { !bus.reportedVote && (it == "MIF" || it == "DRAM controller") }
-                ?: getString(R.string.tab_ddr)
-            bus.curKhz?.takeUnless { bus.bandwidth }?.let { out += label to Format.mhzFromKhz(it, exact = true) }
-            for ((domain, khz) in bus.clocks) {
-                val name = when (domain) {
-                    Bus.ClockDomain.LLCC -> R.string.dashboard_llcc
-                    Bus.ClockDomain.L3 -> R.string.dashboard_l3
-                    Bus.ClockDomain.L3_1 -> R.string.dashboard_l3_secondary
-                    Bus.ClockDomain.INT, Bus.ClockDomain.CCI -> continue
-                }
-                if (domain !in bus.bandwidthDomains) out += getString(name) to Format.mhzFromKhz(khz, exact = true)
-            }
-        }
-        if (cfg.ram && m?.totalKb != null && m.availKb != null) out += "RAM" to Format.percent((m.totalKb - m.availKb).toFloat() / m.totalKb * 100)
-        if (cfg.temp && extras.temp != null) out += "TEMP" to Format.temperature(extras.temp, cfg.fahr)
-        if (cfg.batteryTemp) out += "BAT" to Format.temperature(extras.batteryTemp, cfg.batteryFahr)
-        if (cfg.power) out += "PWR" to (extras.watts?.let { String.format(java.util.Locale.US, "%+.2f W", it) } ?: "—")
-        return out
-    }
-
     override fun onDestroy() {
         standaloneRunning.value = false
         if (receiverRegistered) unregisterReceiver(screenReceiver)
@@ -504,7 +490,14 @@ class PerfMonService : Service() {
         super.onDestroy()
     }
 
-    internal class OverlayView(ctx: Context) : View(ctx) {
+    internal class OverlayView(ctx: Context, private val darkenBackground: Boolean = false) : View(ctx) {
+        var perfMonBackgroundOpacity = 1f
+            set(value) {
+                if (field == value) return
+                field = value
+                if (recording == null) invalidate()
+            }
+
         var recordingBackgroundOpacity = 1f
             set(value) {
                 if (field == value) return
@@ -525,6 +518,12 @@ class PerfMonService : Service() {
                     characters(field) != characters(value)
                 field = value
                 if (fitChanged) fit()
+                invalidate()
+            }
+        var previewFpsOnlyFraction: Float? = null
+            set(value) {
+                if (field == value) return
+                field = value
                 invalidate()
             }
         var recording: RecorderStatus? = null
@@ -574,7 +573,12 @@ class PerfMonService : Service() {
             val colors = if (dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             } else null
-            bg.color = colors?.surfaceContainer?.toArgb() ?: 0xFF191C1B.toInt()
+            val overlayBackground = colors?.surfaceContainer?.toArgb() ?: 0xFF191C1B.toInt()
+            bg.color = if (!darkenBackground) overlayBackground else when {
+                colors == null -> ColorUtils.blendARGB(overlayBackground, Color.BLACK, .35f)
+                dark -> colors.surfaceContainerLowest.toArgb()
+                else -> colors.surfaceDim.toArgb()
+            }
             label.color = colors?.primary?.toArgb() ?: 0xFF7DDBB8.toInt()
             value.color = colors?.onSurface?.toArgb() ?: Color.WHITE
             invalidate()
@@ -621,10 +625,13 @@ class PerfMonService : Service() {
         override fun onDraw(canvas: Canvas) {
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
             val state = recording
-            if (state != null) bg.alpha = (recordingBackgroundOpacity * 255).roundToInt()
-            canvas.drawRoundRect(rect, 12 * d, 12 * d, bg)
+            val opacity = if (state == null) perfMonBackgroundOpacity else recordingBackgroundOpacity
+            val baseRadius = 12 * d
+            val radius = previewFpsOnlyFraction?.let { baseRadius + (height / 2f - baseRadius) * it } ?: baseRadius
+            bg.alpha = (opacity * 255).roundToInt()
+            canvas.drawRoundRect(rect, radius, radius, bg)
+            bg.alpha = 255
             if (state != null) {
-                bg.alpha = 255
                 drawRecording(canvas, state)
                 return
             }
@@ -678,7 +685,9 @@ class PerfMonService : Service() {
                     else status.fps?.let { "${it.roundToInt()} FPS" } ?: "— FPS"
                 RecordingPhase.STARTING -> "Starting"
                 RecordingPhase.SAVING -> "Saving"
-                RecordingPhase.IDLE -> when (status.lastEnd) {
+                RecordingPhase.IDLE -> if (previewFpsOnlyFraction != null && status.fps != null) {
+                    "${status.fps.roundToInt()} FPS"
+                } else when (status.lastEnd) {
                     RecordingEnd.SAVED -> "Saved"
                     RecordingEnd.APP_SWITCH -> "App switched"
                     RecordingEnd.FOCUS_UNAVAILABLE -> "No focus"
@@ -713,6 +722,104 @@ class PerfMonService : Service() {
         private val standaloneRunning = MutableStateFlow(false)
         internal val running = standaloneRunning.asStateFlow()
 
+        private data class Config(
+            val cpus: Boolean, val clusters: Boolean, val freq: Boolean, val load: Boolean,
+            val gpu: Boolean, val ram: Boolean, val fps: Boolean, val temp: Boolean, val power: Boolean, val fahr: Boolean,
+            val batteryTemp: Boolean, val batteryFahr: Boolean, val bus: Boolean,
+        )
+
+        private data class ExtraMetrics(val temp: Float? = null, val watts: Double? = null, val batteryTemp: Float? = null)
+
+        private fun render(
+            context: Context, cfg: Config, c: CpuSample?, g: GpuSample?, m: MemSample?,
+            extras: ExtraMetrics, bus: BusSample?, topology: CpuTopology?,
+        ): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>()
+            if (cfg.cpus && c != null) {
+                if (!cfg.freq && !cfg.load) {
+                    out += "CPU" to Format.percent(c.totalLoad)
+                } else if (cfg.clusters) {
+                    topology?.clusters?.forEach { cl ->
+                        val cores = c.cores.filter { it.cpu in cl.cpus }
+                        val f = cores.mapNotNull { it.freqKhz }.maxOrNull()
+                        val l = cores.mapNotNull { it.load }.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                        out += cl.name to listOfNotNull(if (cfg.freq) Format.mhzFromKhz(f) else null, if (cfg.load) Format.percent(l) else null).joinToString(" ")
+                    }
+                } else c.cores.forEach { core ->
+                    out += "CPU${core.cpu}" to if (!core.online) "off" else
+                        listOfNotNull(if (cfg.freq) Format.shortFreq(core.freqKhz) else null, if (cfg.load) Format.percent(core.load) else null).joinToString(" ")
+                }
+            }
+            if (cfg.gpu && g != null) {
+                out += "GPU" to "${Format.gpuClock(g.freqKhz)} ${Format.percent(g.load)}"
+            }
+            if (cfg.bus && bus != null) {
+                val label = bus.name.takeIf { !bus.reportedVote && (it == "MIF" || it == "DRAM controller") }
+                    ?: context.getString(R.string.tab_ddr)
+                bus.curKhz?.takeUnless { bus.bandwidth }?.let { out += label to Format.mhzFromKhz(it, exact = true) }
+                for ((domain, khz) in bus.clocks) {
+                    val name = when (domain) {
+                        Bus.ClockDomain.LLCC -> R.string.dashboard_llcc
+                        Bus.ClockDomain.L3 -> R.string.dashboard_l3
+                        Bus.ClockDomain.L3_1 -> R.string.dashboard_l3_secondary
+                        Bus.ClockDomain.INT, Bus.ClockDomain.CCI -> continue
+                    }
+                    if (domain !in bus.bandwidthDomains) out += context.getString(name) to Format.mhzFromKhz(khz, exact = true)
+                }
+            }
+            if (cfg.ram && m?.totalKb != null && m.availKb != null) out += "RAM" to Format.percent((m.totalKb - m.availKb).toFloat() / m.totalKb * 100)
+            if (cfg.temp && extras.temp != null) out += "TEMP" to Format.temperature(extras.temp, cfg.fahr)
+            if (cfg.batteryTemp) out += "BAT" to Format.temperature(extras.batteryTemp, cfg.batteryFahr)
+            if (cfg.power) out += "PWR" to (extras.watts?.let { String.format(java.util.Locale.US, "%+.2f W", it) } ?: "—")
+            return out
+        }
+
+        private fun overlayConfig(prefs: Preferences): Config {
+            fun <T> value(pref: Pref<T>): T = prefs[pref.key] ?: pref.default
+            return Config(value(Settings.perfmonCpus), value(Settings.perfmonClusters), value(Settings.perfmonFreq),
+                value(Settings.perfmonLoad), value(Settings.perfmonGpu), value(Settings.perfmonRam),
+                value(Settings.perfmonFps), value(Settings.perfmonTemp), value(Settings.perfmonPower),
+                value(Settings.fahrenheit), value(Settings.perfmonBatteryTemp), value(Settings.batteryFahrenheit),
+                value(Settings.perfmonBus))
+        }
+
+        private fun fpsLine(rate: Float?) = "FPS" to (rate?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "—")
+
+        internal fun hasOverlayClocks(nodes: Bus.Nodes?): Boolean = nodes != null &&
+            ((!nodes.isBandwidth && nodes.currentPaths.isNotEmpty()) || nodes.clocks.any {
+                !it.bandwidth && it.domain in setOf(Bus.ClockDomain.LLCC, Bus.ClockDomain.L3, Bus.ClockDomain.L3_1)
+            })
+
+        internal fun exampleRows(
+            context: Context, prefs: Preferences, topology: CpuTopology?, gpu: GpuNodes?, bus: Bus.Nodes?,
+            cpuTemperature: Boolean, hasRoot: Boolean,
+        ): List<Pair<String, String>> {
+            val cfg = overlayConfig(prefs)
+            val cpuIds = topology?.possible?.takeIf { it.isNotEmpty() } ?: listOf(0)
+            val cores = cpuIds.mapIndexed { i, cpu ->
+                CoreSample(cpu, true, topology?.clusterOf(cpu)?.minKhz, 12f + i % 8, Series.EMPTY, Series.EMPTY, null, null)
+            }
+            val graphics = gpu?.let {
+                GpuSample(9f.takeIf { gpu.busy != null }, 220_000L, null, null, Series.EMPTY, null, null, Series.EMPTY)
+            }
+            val memory = MemSample(8000, 3400, null, null, Series.EMPTY)
+            val interconnect = bus?.takeIf(::hasOverlayClocks)?.let { nodes ->
+                BusSample(nodes.name, (nodes.hardwareMin ?: 800_000L).takeIf { nodes.currentPaths.isNotEmpty() },
+                    null, null, nodes.isBandwidth, Series.EMPTY,
+                    clocks = nodes.clocks.filterNot { it.bandwidth }.associate { it.domain to (it.minKhz ?: 600_000L) },
+                    reportedVote = nodes.isVote)
+            }
+            val rows = render(context, cfg, CpuSample(cores, 16f, emptyList()), graphics, memory,
+                ExtraMetrics(47f.takeIf { cpuTemperature }, -1.43, 32f), interconnect, topology)
+            return if (cfg.fps) rows + fpsLine(90f.takeIf { hasRoot }) else rows
+        }
+
+        private val opacityPreview = MutableStateFlow<Float?>(null)
+        private val recordingAppearancePreview = MutableStateFlow<RecordingOverlayAppearance?>(null)
+        internal val opacityDrag = opacityPreview.asStateFlow()
+        internal val widthDrag = widthPreview.asStateFlow()
+        internal val heightDrag = heightPreview.asStateFlow()
+
         fun previewSize(width: Boolean, dp: Int) {
             (if (width) widthPreview else heightPreview).value = dp
         }
@@ -722,12 +829,11 @@ class PerfMonService : Service() {
             if (dp == null) preview.value = null else preview.compareAndSet(dp, null)
         }
 
-        private val opacityPreview = MutableStateFlow<Float?>(null)
 
         // The nearest whole percent shown by the slider must agree with both endpoints.
         internal fun windowOpacity(value: Float): Float = when {
             value >= 0.995f -> 1f
-            value < 0.205f -> 0.2f
+            value < 0.005f -> 0f
             else -> value
         }
 
@@ -735,6 +841,15 @@ class PerfMonService : Service() {
 
         fun endOpacityPreview(value: Float? = null) {
             if (value == null) opacityPreview.value = null else opacityPreview.compareAndSet(value, null)
+        }
+
+        internal fun previewRecordingAppearance(appearance: RecordingOverlayAppearance?) {
+            recordingAppearancePreview.value = appearance
+        }
+
+        private fun currentRecordingAppearance(prefs: Preferences?): RecordingOverlayAppearance {
+            val saved = RecordingOverlayAppearance.from(prefs)
+            return recordingAppearancePreview.value?.copy(fpsOnly = saved.fpsOnly) ?: saved
         }
 
         fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, PerfMonService::class.java).setAction(ACTION_START))

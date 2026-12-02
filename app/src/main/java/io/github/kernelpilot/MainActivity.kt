@@ -2,6 +2,7 @@ package io.github.kernelpilot
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,8 +17,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +50,8 @@ class KernelPilotApp : Application() {
 }
 
 class MainActivity : ComponentActivity() {
+    private var openPerfMon by mutableStateOf(false)
+
     override fun onStart() {
         super.onStart()
         graph.onForeground()
@@ -63,9 +68,20 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ACTION_OPEN_PERFMON) openPerfMon = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_OPEN_PERFMON, openPerfMon)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        openPerfMon = savedInstanceState?.getBoolean(STATE_OPEN_PERFMON) ?: (intent.action == ACTION_OPEN_PERFMON)
         setContent {
             val preferences = graph.settingsSnapshot.collectAsStateWithLifecycle()
             val appearance by remember(preferences) {
@@ -97,10 +113,15 @@ class MainActivity : ComponentActivity() {
             }
             KernelTheme(dark, dynamic, reduceAppMotion) {
                 Surface(color = MaterialTheme.colorScheme.surface) {
-                    start?.let { AppShell(startPages[it] ?: Dashboard) }
+                    start?.let { AppShell(startPages[it] ?: Dashboard, openPerfMon) { openPerfMon = false } }
                 }
             }
         }
+    }
+
+    companion object {
+        internal const val ACTION_OPEN_PERFMON = "io.github.kernelpilot.OPEN_PERFMON"
+        private const val STATE_OPEN_PERFMON = "open_perfmon"
     }
 }
 
