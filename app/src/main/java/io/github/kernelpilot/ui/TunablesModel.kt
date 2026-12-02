@@ -192,7 +192,17 @@ open class TunablesViewModel(
                 manual[t.spec.path] = manualValue.copy(raw = effective, value = effective)
             }
             graph.sections.expire(key)
-            if (key.startsWith("iotun_") && t.spec.id.endsWith(".scheduler")) graph.sections.invalidate("io")
+            when {
+                key.startsWith("iotun_") && t.spec.id.endsWith(".scheduler") -> {
+                    graph.sections.invalidate("io")
+                    graph.sections.invalidateSearch(key)
+                }
+                key == "io" && t.spec.id.endsWith(".scheduler") ->
+                    graph.sections.invalidateSearch("iotun_${t.spec.group}")
+                key == "cpu" && t.spec.id.endsWith(".gov") ->
+                    graph.sections.invalidateSearch("gov_${t.spec.id.removePrefix("cpu.").removeSuffix(".gov")}")
+                changingZramState -> graph.sections.invalidateSearch("mem")
+            }
             // Keep boot values in the node's units.
             val saved = when (out) {
                 is WriteOutcome.Requested -> out.requested

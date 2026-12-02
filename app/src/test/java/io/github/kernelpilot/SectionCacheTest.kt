@@ -20,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -53,7 +54,7 @@ class SectionCacheTest {
                 assertEquals(emptyList<Tunable>(), cache.preview(key, rooted = true))
             }
             assertEquals(listOf(ppm), cache.restore("ppm", true, "kernel", false))
-            assertEquals(setOf("ppm"), cache.searchable(rooted = true).keys)
+            assertEquals(setOf("ppm"), cache.searchableSnapshots(rooted = true, identity = "kernel").keys)
             assertEquals("rediscovered-gpu", cache.provider("gpu", true, String.serializer()) { "rediscovered-gpu" })
         } finally {
             scope.cancel()
@@ -176,7 +177,7 @@ class SectionCacheTest {
     }
 
 
-    @Test fun profileControlCacheStaysOutOfTweakSearch() = runBlocking {
+    @Test fun profileControlCacheStaysOutOfAppSearch() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val directory = Files.createTempDirectory("kp-profile-sections").toFile()
         try {
@@ -188,7 +189,35 @@ class SectionCacheTest {
                 rooted = true, identity = "kernel")
             cache.put("profile:kernel", entry, cache.generation)
             assertSame(entry, cache["profile:kernel"])
-            assertEquals(emptyMap<String, List<TunableSpec>>(), cache.searchable(rooted = true))
+            assertNull(cache.searchableLive("profile:kernel", rooted = true, identity = "kernel"))
+            assertEquals(emptyMap<String, List<TunableSpec>>(), cache.searchableSnapshots(rooted = true, identity = "kernel"))
+        } finally {
+            scope.cancel()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun searchMetadataChangesOnlyWhenAvailabilityOrDependenciesChange() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val directory = Files.createTempDirectory("kp-search-sections").toFile()
+        try {
+            val cache = SectionCache(File(directory, "sections.json"), scope) { "kernel" }
+            val spec = TunableSpec("vm.swappiness", "/proc/sys/vm/swappiness", "Swappiness", ValueKind.INT)
+            val item = Tunable(spec, "60", "60", emptyList(), Availability.WRITABLE)
+            val entry = SectionCache.Entry(listOf(spec), emptyMap(), listOf(item), 0, rooted = true, identity = "kernel")
+            cache.put("mem", entry, cache.generation)
+            val first = cache.searchChanges.value.getValue("mem")
+            assertEquals(listOf(spec), cache.searchableLive("mem", rooted = true, identity = "kernel"))
+            assertNull(cache.searchableLive("mem", rooted = false, identity = "kernel"))
+            cache.put("mem", entry.copy(items = listOf(item.copy(raw = "50", value = "50"))), cache.generation)
+            assertEquals(first, cache.searchChanges.value.getValue("mem"))
+            cache.put("mem", entry.copy(items = listOf(item.copy(raw = null, availability = Availability.UNREADABLE))), cache.generation)
+            assertEquals(emptyList<TunableSpec>(), cache.searchableLive("mem", rooted = true, identity = "kernel"))
+            val unavailable = cache.searchChanges.value.getValue("mem")
+            assertTrue(unavailable.revision > first.revision)
+            cache.invalidateSearch("mem")
+            val invalidated = cache.searchChanges.value.getValue("mem")
+            assertTrue(invalidated.invalidated && invalidated.revision > unavailable.revision)
         } finally {
             scope.cancel()
             directory.deleteRecursively()

@@ -98,7 +98,6 @@ import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.AppSheet
 import io.github.kernelpilot.ui.components.BootToggle
 import io.github.kernelpilot.ui.components.LocalSnackbar
-import io.github.kernelpilot.ui.components.LocalTunableTarget
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.TunableEditorSheet
 import io.github.kernelpilot.ui.customKernelRoots
@@ -107,6 +106,7 @@ import io.github.kernelpilot.ui.nav.HideFloatingNavigation
 import io.github.kernelpilot.ui.nav.LocalMenuSettled
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -125,21 +125,11 @@ internal fun CustomTab(padding: PaddingValues) {
     var adding by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
-    val target = LocalTunableTarget.current
-    var openedTarget by rememberSaveable(target) { mutableStateOf(false) }
     val registered = registry.items
 
     LaunchedEffect(vm, root, settled, lifecycle) {
         if (settled && root != RootState.UNKNOWN && root != RootState.CHECKING) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refresh() }
-        }
-    }
-    LaunchedEffect(settled, target, registered) {
-        if (settled && !openedTarget && target != null) {
-            registered.firstOrNull { bootId(it.path) == target }?.let {
-                editing = it.path
-                openedTarget = true
-            }
         }
     }
     val undoLabel = stringResource(R.string.custom_undo)
@@ -157,7 +147,7 @@ internal fun CustomTab(padding: PaddingValues) {
     }
 
     val motion = MaterialTheme.motionScheme
-    LazyColumn(
+    SearchLazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             top = padding.calculateTopPadding() + Space.s,

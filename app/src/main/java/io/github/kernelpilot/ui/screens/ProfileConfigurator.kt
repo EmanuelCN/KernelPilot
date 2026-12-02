@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -98,6 +97,7 @@ import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -201,7 +201,7 @@ internal fun ProfileConfigurator(
         picker = ProfilePicker.Kernel(t)
     }
     Box(Modifier.fillMaxSize().imePadding()) {
-        LazyColumn(Modifier.fillMaxSize(), state = listState,
+        SearchLazyColumn(Modifier.fillMaxSize(), state = listState,
             contentPadding = PaddingValues(top = Space.s, bottom = bottom + 88.dp)) {
             item("heading") {
                 SubmenuHeading(

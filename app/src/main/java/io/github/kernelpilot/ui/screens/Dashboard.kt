@@ -70,7 +70,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryFull
@@ -124,6 +123,8 @@ import io.github.kernelpilot.ui.nav.BatteryMonitor
 import io.github.kernelpilot.ui.nav.KernelSection
 import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.SearchLazyColumn
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -274,7 +275,7 @@ fun DashboardScreen() {
 
     ScreenScaffold(modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) { pad ->
         ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = FontFamily.Default)) {
-            LazyColumn(
+            SearchLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = list,
                 contentPadding = PaddingValues(
@@ -369,7 +370,7 @@ private fun DashboardCard(
     val click = if (onClick != null) Modifier.clip(shape).clickable(role = Role.Button, onClick = onClick) else Modifier
     Surface(
         modifier.fillMaxWidth().then(click), shape = shape,
-        color = colors.surfaceContainer,
+        color = searchCardColor(colors.surfaceContainer),
         contentColor = colors.onSurface,
     ) {
         Column(Modifier.padding(DashboardLayout.padding), verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap)) {

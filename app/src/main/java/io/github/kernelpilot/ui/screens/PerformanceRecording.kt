@@ -51,6 +51,8 @@ import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,7 +68,7 @@ internal fun PerformanceRecordingScreen(onResult: (Long) -> Unit, onCompare: (Lo
     val scope = rememberCoroutineScope()
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val sessions = recordingHistory()
-    val pager = rememberPagerState { 2 }
+    val pager = rememberPagerState(initialPage = LocalSearchLanding.current?.tab ?: 0) { 2 }
     var deleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -104,7 +106,7 @@ internal fun PerformanceRecordingScreen(onResult: (Long) -> Unit, onCompare: (Lo
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             HorizontalPager(pager, Modifier.weight(1f)) { page ->
                 if (page == 0) {
-                    LazyColumn(
+                    SearchLazyColumn(
                         Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = Space.gutter, end = Space.gutter, top = Space.s,

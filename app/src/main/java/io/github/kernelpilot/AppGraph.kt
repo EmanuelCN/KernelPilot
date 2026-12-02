@@ -46,6 +46,7 @@ import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.ui.DestinationPrefetch
 import io.github.kernelpilot.ui.SectionCache
+import io.github.kernelpilot.ui.search.AppSearchIndex
 import io.github.kernelpilot.ui.screens.dashboardFacts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -185,6 +186,8 @@ class AppGraph(context: Context) {
             }
         }
     }
+
+    internal val search = AppSearchIndex(this)
 
     /**
      * On return to the app, look for root again when it may have appeared without a prompt: KernelSU

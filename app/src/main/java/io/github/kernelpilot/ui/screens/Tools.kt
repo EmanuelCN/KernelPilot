@@ -74,6 +74,7 @@ import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -204,30 +205,30 @@ fun SettingsScreen() {
     val startTab = MonitorPage.fromPreference(tab).preferenceId
 
     ScreenScaffold { pad ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {
+        SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {
             section(R.string.root_access)
-            item {
+            item(R.string.root_status, contentType = "setting") {
                 Segment(0, 1, stringResource(R.string.root_status), supporting = stringResource(when (root) {
                     RootState.GRANTED -> R.string.root_granted; RootState.DENIED -> R.string.root_denied; RootState.UNKNOWN -> R.string.root_unknown
                     RootState.CHECKING -> R.string.root_checking; RootState.UNAVAILABLE -> R.string.root_unavailable; RootState.LOST -> R.string.root_lost
                 }), enabled = root != RootState.CHECKING, onClick = { scope.launch { graph.priv.request() } })
             }
             section(R.string.settings_backup)
-            item {
+            item(R.string.backup_settings, contentType = "setting") {
                 Segment(0, 2, stringResource(R.string.backup_settings), supporting = stringResource(R.string.backup_settings_summary), onClick = {
                     exporter.launch("kernelpilot-settings-${System.currentTimeMillis()}.json")
                 })
             }
-            item {
+            item(R.string.restore_settings, contentType = "setting") {
                 Segment(1, 2, stringResource(R.string.restore_settings), onClick = {
                     importer.launch(arrayOf("application/json", "text/plain", "*/*"))
                 })
             }
             section(R.string.interface_section)
-            item { Segment(0, 6, stringResource(R.string.theme), supporting = themeNames[theme], onClick = { sheet = "theme" }) }
-            item { SwitchSegment(1, 6, stringResource(R.string.dynamic_color), v(Settings.dynamicColor), { set(Settings.dynamicColor, it) },
+            item(R.string.theme, contentType = "setting") { Segment(0, 6, stringResource(R.string.theme), supporting = themeNames[theme], onClick = { sheet = "theme" }) }
+            item(R.string.dynamic_color, contentType = "setting") { SwitchSegment(1, 6, stringResource(R.string.dynamic_color), v(Settings.dynamicColor), { set(Settings.dynamicColor, it) },
                 supporting = stringResource(if (Build.VERSION.SDK_INT >= 31) R.string.dynamic_color_summary else R.string.dynamic_color_unsupported), enabled = Build.VERSION.SDK_INT >= 31) }
-            item {
+            item(R.string.reduce_app_motion, contentType = "setting") {
                 val reduced = v(Settings.reduceAppMotion)
                 SwitchSegment(2, 6, stringResource(R.string.reduce_app_motion), reduced,
                     { set(Settings.reduceAppMotion, it) },
@@ -238,22 +239,22 @@ fun SettingsScreen() {
                     },
                 )
             }
-            item { Segment(3, 6, stringResource(R.string.startup_page), supporting = pageNames[start], onClick = { sheet = "start" }) }
-            item { Segment(4, 6, stringResource(R.string.live_monitor_start), supporting = tabNames[startTab], onClick = { sheet = "tab" }) }
-            item { Segment(5, 6, stringResource(R.string.refresh_interval), supporting = stringResource(R.string.refresh_interval_value, v(Settings.refreshMs)), onClick = { sheet = "refresh" }) }
+            item(R.string.startup_page, contentType = "setting") { Segment(3, 6, stringResource(R.string.startup_page), supporting = pageNames[start], onClick = { sheet = "start" }) }
+            item(R.string.live_monitor_start, contentType = "setting") { Segment(4, 6, stringResource(R.string.live_monitor_start), supporting = tabNames[startTab], onClick = { sheet = "tab" }) }
+            item(R.string.refresh_interval, contentType = "setting") { Segment(5, 6, stringResource(R.string.refresh_interval), supporting = stringResource(R.string.refresh_interval_value, v(Settings.refreshMs)), onClick = { sheet = "refresh" }) }
             section(R.string.cpu_temperature)
-            item { SwitchSegment(0, 2, stringResource(R.string.show_notification), v(Settings.tempNotification), { on ->
+            item(R.string.show_notification, contentType = "setting") { SwitchSegment(0, 2, stringResource(R.string.show_notification), v(Settings.tempNotification), { on ->
                 scope.launch { graph.settings.set(Settings.tempNotification, on); MonitorService.startIfEnabled(ctx) } }, supporting = stringResource(R.string.show_notification_summary)) }
-            item { val f = v(Settings.fahrenheit)
+            item(R.string.unit, contentType = "setting") { val f = v(Settings.fahrenheit)
                 Segment(1, 2, stringResource(R.string.unit), supporting = stringResource(if (f) R.string.fahrenheit else R.string.celsius), onClick = { set(Settings.fahrenheit, !f) }) }
             section(R.string.apply_on_boot)
             if (reason.isNotBlank() && !bootOn) item { Notice(Icons.Rounded.Info, reason, color = MaterialTheme.colorScheme.errorContainer) }
-            item { SwitchSegment(0, 4, stringResource(R.string.apply_on_boot_enabled), bootOn, { on ->
+            item(R.string.apply_on_boot_enabled, contentType = "setting") { SwitchSegment(0, 4, stringResource(R.string.apply_on_boot_enabled), bootOn, { on ->
                 scope.launch { graph.settings.set(Settings.bootEnabled, on); if (on) { graph.settings.set(Settings.bootDisabledReason, ""); graph.settings.set(Settings.bootStrikes, 0) } } },
                 supporting = stringResource(R.string.boot_saved_count, bootCount.values.size)) }
-            item { Segment(1, 4, stringResource(R.string.boot_delay), supporting = stringResource(R.string.seconds, delay), onClick = { sheet = "delay" }) }
-            item { Segment(2, 4, stringResource(R.string.clear_boot_settings), onClick = { scope.launch { graph.boot.update { it.copy(values = emptyMap()) }; snackbar.showSnackbar(res.getString(R.string.cleared)) } }) }
-            item { SwitchSegment(3, 4, stringResource(R.string.boot_recovery), v(Settings.bootProtection),
+            item(R.string.boot_delay, contentType = "setting") { Segment(1, 4, stringResource(R.string.boot_delay), supporting = stringResource(R.string.seconds, delay), onClick = { sheet = "delay" }) }
+            item(R.string.clear_boot_settings, contentType = "setting") { Segment(2, 4, stringResource(R.string.clear_boot_settings), onClick = { scope.launch { graph.boot.update { it.copy(values = emptyMap()) }; snackbar.showSnackbar(res.getString(R.string.cleared)) } }) }
+            item(R.string.boot_recovery, contentType = "setting") { SwitchSegment(3, 4, stringResource(R.string.boot_recovery), v(Settings.bootProtection),
                 onChange = { on -> scope.launch { graph.settings.setBootProtection(on) } },
                 supporting = stringResource(R.string.boot_recovery_summary)) }
         }
@@ -296,7 +297,7 @@ fun AboutScreen() {
         "AnyKernel3" to "osm0sis. Packages run their own update-binary and busybox; nothing is bundled.",
     )
     ScreenScaffold { pad ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {
+        SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(stringResource(R.string.app_name), style = MaterialTheme.typography.displaySmallEmphasized)
@@ -304,8 +305,7 @@ fun AboutScreen() {
                     Text(stringResource(R.string.about_summary), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Space.m))
                 }
             }
-            item {
-                Segment(0, 1, stringResource(R.string.about_telegram), supporting = "t.me/KernelPilot",
+            item(R.string.about_telegram, contentType = "about_row") { Segment(0, 1, stringResource(R.string.about_telegram), supporting = "t.me/KernelPilot",
                     trailing = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) }, onClick = {
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, "tg://resolve?domain=KernelPilot".toUri()))
@@ -319,9 +319,9 @@ fun AboutScreen() {
                     })
             }
             section(R.string.device)
-            item { Segment(0, 3, stringResource(R.string.model), supporting = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})") }
-            item { Segment(1, 3, stringResource(R.string.soc), supporting = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE) }
-            item { Segment(2, 3, "Android", supporting = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Linux ${System.getProperty("os.version")}") }
+            item(R.string.model, contentType = "about_row") { Segment(0, 3, stringResource(R.string.model), supporting = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})") }
+            item(R.string.soc, contentType = "about_row") { Segment(1, 3, stringResource(R.string.soc), supporting = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE) }
+            item("android", contentType = "about_row") { Segment(2, 3, "Android", supporting = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Linux ${System.getProperty("os.version")}") }
             section(R.string.licenses)
             itemsIndexed(licenses) { i, (n, l) -> Segment(i, licenses.size, n, supporting = l) }
         }

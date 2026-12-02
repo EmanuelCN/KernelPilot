@@ -87,6 +87,7 @@ import io.github.kernelpilot.ui.nav.ManualFlasher
 import io.github.kernelpilot.ui.nav.SchemaGenerator
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.searchAnchor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -220,7 +221,7 @@ fun FlasherScreen() {
             }
         }
         src.kernel?.let { k ->
-            FlashSection(R.string.flash_kernel_updates)
+            Box(Modifier.searchAnchor(R.string.flash_kernel_updates)) { FlashSection(R.string.flash_kernel_updates) }
             KernelUpdateCard(k, action, progress, operation?.running != true,
                 onCheck = {
                     action = KernelAction.CHECK
@@ -268,10 +269,10 @@ fun FlasherScreen() {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 275.dp || LocalDensity.current.fontScale > 1.4f
             if (stacked) Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                ConfigAction(R.string.flash_import_config, R.string.flash_import_summary, Icons.Rounded.Upload, Modifier.fillMaxWidth(), action == null, importConfig)
+                ConfigAction(R.string.flash_import_config, R.string.flash_import_summary, Icons.Rounded.Upload, Modifier.fillMaxWidth().searchAnchor(R.string.flash_import_config), action == null, importConfig)
                 ConfigAction(R.string.flash_generate_config, R.string.flash_generate_summary, Icons.Rounded.DataObject, Modifier.fillMaxWidth(), true) { navigate(SchemaGenerator) }
             } else Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                ConfigAction(R.string.flash_import_config, R.string.flash_import_summary, Icons.Rounded.Upload, Modifier.weight(1f), action == null, importConfig)
+                ConfigAction(R.string.flash_import_config, R.string.flash_import_summary, Icons.Rounded.Upload, Modifier.weight(1f).searchAnchor(R.string.flash_import_config), action == null, importConfig)
                 ConfigAction(R.string.flash_generate_config, R.string.flash_generate_summary, Icons.Rounded.DataObject, Modifier.weight(1f), true) { navigate(SchemaGenerator) }
             }
         }
@@ -284,13 +285,13 @@ fun FlasherScreen() {
                 horizontalPadding = 0.dp, onClick = { navigate(FlashStorage) },
                 leading = { Icon(Icons.Rounded.Folder, null) }, trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) })
             SwitchSegment(1, 4, stringResource(R.string.flash_show_live_log), showLogs, { scope.launch { graph.settings.set(Settings.flashShowLogs, it) } },
-                supporting = stringResource(R.string.flash_show_live_log_summary), horizontalPadding = 0.dp)
+                supporting = stringResource(R.string.flash_show_live_log_summary), horizontalPadding = 0.dp, modifier = Modifier.searchAnchor(R.string.flash_show_live_log))
             SwitchSegment(2, 4, stringResource(R.string.show_help), showHelp, { scope.launch { graph.settings.set(Settings.flashShowHelp, it) } },
-                supporting = stringResource(R.string.flash_show_help_summary), horizontalPadding = 0.dp)
+                supporting = stringResource(R.string.flash_show_help_summary), horizontalPadding = 0.dp, modifier = Modifier.searchAnchor(R.string.show_help))
             SwitchSegment(3, 4, stringResource(R.string.flash_daily_check), daily, { on ->
                 scope.launch { graph.settings.set(Settings.dailyKernelCheck, on); KernelUpdates.schedule(ctx, on) }
             }, supporting = stringResource(if (src.kernel == null) R.string.flash_daily_unavailable else R.string.flash_daily_summary),
-                enabled = src.kernel != null && action != KernelAction.REMOVE, horizontalPadding = 0.dp)
+                enabled = src.kernel != null && action != KernelAction.REMOVE, horizontalPadding = 0.dp, modifier = Modifier.searchAnchor(R.string.flash_daily_check))
         }
     }
     if (removeAsk) AppDialog(

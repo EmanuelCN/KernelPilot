@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -37,7 +36,6 @@ import io.github.kernelpilot.core.io.WriteOutcome
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.Cpu
-import io.github.kernelpilot.kernel.Gpu
 import io.github.kernelpilot.ui.TunablesViewModel
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.EmptyState
@@ -56,6 +54,8 @@ import io.github.kernelpilot.ui.nav.GovernorParams
 import io.github.kernelpilot.ui.nav.GovernorProfilesRoute
 import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.nav.PrefetchChildren
+import io.github.kernelpilot.ui.kernelSectionSpecs
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.launch
 
 private val arrow: @Composable () -> Unit = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) }
@@ -64,7 +64,7 @@ private val arrow: @Composable () -> Unit = { Icon(Icons.AutoMirrored.Rounded.Ke
 fun CpuSettingsTab(pad: PaddingValues) {
     val navigate = LocalNavigate.current
     val vm = viewModel(key = "cpu") {
-        TunablesViewModel("cpu") { graph.topology().clusters.flatMap(Cpu::freqSpecs) + Cgroups.specs(graph.io, Cgroups.Category.CPUSETS) }
+        TunablesViewModel("cpu") { graph.kernelSectionSpecs("cpu") }
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val topology by produceState(graph.cachedTopology()) { value = graph.topology() }
@@ -95,7 +95,7 @@ fun GovernorParamsScreen(clusterKey: String) {
     val vm = viewModel(key = "gov_$clusterKey") {
         suspend fun cluster() = graph.topology().clusters.firstOrNull { it.key == clusterKey }
         TunablesViewModel("gov_$clusterKey", deps = { cluster()?.let(Cpu::governorDependencies).orEmpty() }) {
-            cluster()?.let { Cpu.governorSpecs(graph.io, it) } ?: emptyList()
+            graph.kernelSectionSpecs("gov_$clusterKey")
         }
     }
     val topology by produceState<io.github.kernelpilot.kernel.CpuTopology?>(null) { value = graph.topology() }
@@ -109,7 +109,7 @@ fun GovernorParamsScreen(clusterKey: String) {
 
 @Composable
 fun CgroupsScreen() {
-    val vm = viewModel(key = "cgroups") { TunablesViewModel("cgroups") { Cgroups.specs(graph.io, Cgroups.Category.CPUSETS) } }
+    val vm = viewModel(key = "cgroups") { TunablesViewModel("cgroups") { graph.kernelSectionSpecs("cgroups") } }
     SubmenuScaffold { pad ->
         TunableList(vm, pad, title = stringResource(R.string.cpusets), emptyText = stringResource(R.string.no_cgroups))
     }
@@ -118,7 +118,7 @@ fun CgroupsScreen() {
 @Composable
 fun GpuSettingsTab(pad: PaddingValues) {
     val vm = viewModel(key = "gpu") {
-        TunablesViewModel("gpu") { Gpu.controlSpecs(graph.io, graph.monitor.gpuNodes()) }
+        TunablesViewModel("gpu") { graph.kernelSectionSpecs("gpu") }
     }
     TunableList(vm, pad, emptyText = stringResource(R.string.no_gpu))
 }
@@ -136,7 +136,7 @@ fun GovernorProfilesScreen() {
         ExtendedFloatingActionButton(onClick = { name = ""; naming = true }, icon = { Icon(Icons.Rounded.Add, null) }, text = { Text(stringResource(R.string.save_current)) })
     }) { pad ->
         val list = profiles.profiles.entries.toList()
-        LazyColumn(Modifier.fillMaxSize(),
+        SearchLazyColumn(Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.s, bottom = pad.calculateBottomPadding() + if (list.isEmpty()) 0.dp else 96.dp),
             verticalArrangement = if (list.isEmpty()) CenterEmptyListItem else Arrangement.Top) {
             item { SubmenuHeading(stringResource(R.string.governor_profiles)) }

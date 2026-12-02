@@ -72,6 +72,7 @@ import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.nav.ScriptEditor
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -138,7 +139,7 @@ fun ScriptsScreen() {
     }
 
     SubmenuScaffold { pad ->
-        LazyColumn(
+        SearchLazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.m, bottom = pad.calculateBottomPadding() + Space.l),
         ) {

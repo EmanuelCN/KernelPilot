@@ -41,6 +41,9 @@ import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.ResultTransition
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
+import io.github.kernelpilot.ui.search.RevealSearchPosition
+import io.github.kernelpilot.ui.search.SearchAnchoredCard
 import kotlinx.coroutines.flow.first
 
 private data class SensorView(val compact: Boolean, val category: Thermal.Category?, val order: TemperatureOrder)
@@ -61,6 +64,7 @@ internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: 
     var category by rememberSaveable { mutableStateOf<Thermal.Category?>(null) }
     var order by rememberSaveable { mutableStateOf(TemperatureOrder.DEFAULT) }
     val list = rememberLazyGridState()
+    val target = LocalSearchLanding.current?.anchor?.toIntOrNull()
     val byId = remember(readings) { readings.associateBy { it.zone.index } }
     val zones = remember(readings) { readings.map { it.zone } }
     val categories = remember(zones) {
@@ -103,9 +107,12 @@ internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: 
                     shown = ranked
                 }
             }
+            if (target != null) RevealSearchPosition(shown.indexOf(target)) { list.scrollToItem(it) }
             CompactCards(grid, list) {
                 itemsIndexed(shown, key = { _, id -> id }) { index, id ->
-                    byId[id]?.let { SensorItem(it, index, shown.size, grid, fahrenheit) }
+                    byId[id]?.let {
+                        SearchAnchoredCard(id.toString()) { SensorItem(it, index, shown.size, grid, fahrenheit) }
+                    }
                 }
             }
         }

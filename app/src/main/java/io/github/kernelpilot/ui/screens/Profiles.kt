@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -97,18 +96,21 @@ import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.ui.nav.ProfileEditor
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
+import io.github.kernelpilot.ui.search.SearchLazyColumn
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val profileTabs = listOf(R.string.tab_new, R.string.tab_apply, R.string.tab_editor, R.string.tab_options)
+internal val profileTabs = listOf(R.string.tab_new, R.string.tab_apply, R.string.tab_editor, R.string.tab_options)
 internal const val PROFILE_NAME_LIMIT = 40
 
 @Composable
 fun ProfilesScreen() {
-    val pager = rememberPagerState { profileTabs.size }
+    val pager = rememberPagerState(initialPage = LocalSearchLanding.current?.tab ?: 0) { profileTabs.size }
     val pageMotion = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val scope = rememberCoroutineScope()
     val editor = viewModel<ProfileEditorModel>(key = "profile:new") { ProfileEditorModel(null) }
@@ -223,7 +225,7 @@ private fun ApplyTab(model: ProfileAppsModel) {
     val bottom = LocalToolbarClearance.current + Space.l
     val colors = MaterialTheme.colorScheme
     val none = stringResource(R.string.profile_none)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = bottom)) {
+    SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = bottom)) {
         item("heading") {
             SubmenuHeading(stringResource(R.string.profile_assign_title), stringResource(R.string.profile_assigned_count, cfg.assignments.size))
         }
@@ -313,7 +315,7 @@ private fun EditorTab(onCreate: () -> Unit) {
     var target by rememberSaveable { mutableStateOf<String?>(null) }
     var input by rememberSaveable { mutableStateOf("") }
     val bottom = LocalToolbarClearance.current + Space.l
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = bottom)) {
+    SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = bottom)) {
         item("heading") {
             SubmenuHeading(stringResource(R.string.profile_saved_title), pluralStringResource(R.plurals.profile_count, cfg.profiles.size, cfg.profiles.size))
         }
@@ -460,11 +462,11 @@ private fun OptionsTab() {
         }
         onPauseOrDispose {}
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + Space.l)) {
+    SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + Space.l)) {
         item("heading") { SubmenuHeading(stringResource(R.string.tab_options)) }
         item("service") {
             val colors = MaterialTheme.colorScheme
-            Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh,
+            Surface(shape = MaterialTheme.shapes.large, color = searchCardColor(colors.surfaceContainerHigh),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
                 Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {

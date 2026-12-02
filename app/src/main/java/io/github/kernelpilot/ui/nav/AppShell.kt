@@ -139,7 +139,13 @@ private val topLevel = menuRoutes - LiveMonitor
 /** True for primary destinations listed in the destination panel. */
 fun isTopLevel(r: Route) = r in topLevel
 
-private fun NavKey.destination(): Route = if (this is ToolbarRoute) route else this as Route
+internal val LocalSearchLanding = staticCompositionLocalOf<SearchLanding?> { null }
+
+private fun NavKey.destination(): Route = when (this) {
+    is ToolbarRoute -> route
+    is SearchLanding -> route
+    else -> this as Route
+}
 
 private fun Route?.isBatteryDestination() = when (this) {
     BatteryMonitor, BatteryApps, BatteryDetails, BatteryPower, BatterySessions, BatterySettings -> true
@@ -217,7 +223,7 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
     }
     fun open(route: Route, fromToolbar: Boolean) {
         interruptedReturn.value = null
-        val existing = backStack.indexOfFirst { it.destination() == route }
+        val existing = backStack.indexOfFirst { it !is SearchLanding && it.destination() == route }
         val previous = backStack.lastOrNull()
         val keepThrough = when {
             existing >= 0 -> existing
@@ -261,7 +267,16 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
     val nav = NavActions(goBack)
     val entries = entryProvider<NavKey> {
         entry<Dashboard>(metadata = mapOf(Motion.KIND to Motion.DASHBOARD)) { DashboardScreen() }
-        entry<TweakSearch> { TweakSearchScreen() }
+        entry<TweakSearch> {
+            TweakSearchScreen { target ->
+                if (backStack.lastOrNull()?.destination() == TweakSearch) {
+                    graph.prefetch.navigationChanged()
+                    handoff.value = null
+                    if (target.route.isBatteryDestination()) BatterySelection.enter()
+                    backStack.add(target)
+                }
+            }
+        }
         entry<TweakTarget> { TweakTargetScreen(it) }
         entry<Flasher> { FlasherScreen() }
         entry<Backups> { BackupsScreen() }
@@ -367,6 +382,12 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
                         val entry = if (key is ToolbarRoute) {
                             NavEntry<NavKey>(key, metadata = mapOf(Motion.KIND to Motion.TOOLBAR, ToolbarOrigin to key)) {
                                 entries(key.route).Content()
+                            }
+                        } else if (key is SearchLanding) {
+                            NavEntry<NavKey>(key) {
+                                CompositionLocalProvider(LocalSearchLanding provides key) {
+                                    entries(key.route).Content()
+                                }
                             }
                         } else entries(key)
                         NavEntry(key, entry.contentKey, entry.metadata + (ToolbarEntryIdentity to key)) { entry.Content() }
