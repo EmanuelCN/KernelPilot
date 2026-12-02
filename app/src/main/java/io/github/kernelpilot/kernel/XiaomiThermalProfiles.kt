@@ -26,6 +26,19 @@ internal object XiaomiThermalProfiles {
     // Xiaomi Pad 8 Pro's documented second mi_thermald map format.
     private val alternateKey = "6bc1bee22e409f96e93d7e117393172a".hexToByteArray()
 
+    /** Automatic switches require a writable selector. The manual menu also supports mode quirks. */
+    suspend fun profileSpec(io: KernelIo): TunableSpec? =
+        if (!io.isXiaomiThermalProfileWritable()) null else spec(io)?.copy(
+            perAppOnly = true, requiresWritablePath = true,
+            writer = Writer { access, _, value -> writeProfile(access, value, allowModeWorkaround = false) },
+        )
+
+    /** The ROM may be running a valid scene that its user-facing map does not advertise. */
+    fun restoreSpec(spec: TunableSpec): TunableSpec =
+        if (spec.id == tunableId) spec.copy(
+            kind = ValueKind.INT, staticChoices = emptyList(), range = -1L..Int.MAX_VALUE.toLong(),
+        ) else spec
+
     suspend fun spec(io: KernelIo, device: String? = Build.DEVICE, hardwareVersion: String? = null): TunableSpec? =
         withContext(Dispatchers.IO) {
             val current = io.readMany(listOf(selector), bounded = true)[selector]?.toIntOrNull()
@@ -67,8 +80,8 @@ internal object XiaomiThermalProfiles {
             )
         }
 
-    private suspend fun writeProfile(io: KernelIo, value: String): WriteOutcome {
-        when (val outcome = io.writeXiaomiThermalProfile(value)) {
+    private suspend fun writeProfile(io: KernelIo, value: String, allowModeWorkaround: Boolean = true): WriteOutcome {
+        when (val outcome = io.writeXiaomiThermalProfile(value, allowModeWorkaround)) {
             is WriteOutcome.Applied -> return if (outcome.effective == null)
                 WriteOutcome.Failed("The thermal selector accepted the write but its active profile could not be read back")
                 else outcome

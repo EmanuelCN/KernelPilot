@@ -666,9 +666,20 @@ class KernelIo(
         return writeAndRead(path, value, false, String::trim, script)
     }
 
+    internal suspend fun isXiaomiThermalProfileWritable(): Boolean {
+        if (!priv.isRoot) return false
+        val node = q(file(XIAOMI_THERMAL_SELECTOR).path)
+        val mode = priv.run("stat -L -c '%a' $node").takeIf { it.ok }?.text?.trim()?.toIntOrNull(8) ?: return false
+        return mode and 0b010_010_010 != 0 && XIAOMI_THERMAL_SELECTOR in writable(listOf(XIAOMI_THERMAL_SELECTOR))
+    }
+
     /** Selects a Xiaomi stock thermal profile through its kernel driver. */
-    internal suspend fun writeXiaomiThermalProfile(value: String): WriteOutcome {
+    internal suspend fun writeXiaomiThermalProfile(value: String, allowModeWorkaround: Boolean = true): WriteOutcome {
         val profileId = requireNotNull(value.toIntOrNull()?.takeIf { it >= -1 }).toString()
+        if (!allowModeWorkaround) {
+            if (!isXiaomiThermalProfileWritable()) return WriteOutcome.Failed("Thermal selector is read-only")
+            return write(XIAOMI_THERMAL_SELECTOR, profileId)
+        }
         val script = """
             (
                 node=${q(prefix + XIAOMI_THERMAL_SELECTOR)}

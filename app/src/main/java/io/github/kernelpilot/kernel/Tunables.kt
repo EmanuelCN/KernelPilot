@@ -86,6 +86,8 @@ data class TunableSpec(
     val writeOnly: Boolean = false,
     /** A custom writer uses the node's existing permissions. */
     val requiresWritablePath: Boolean = false,
+    /** Available to reversible per-app profiles while excluded from apply on boot. */
+    val perAppOnly: Boolean = false,
 ) {
     override fun equals(other: Any?) = other is TunableSpec && other.id == id && other.path == path
     override fun hashCode() = id.hashCode() * 31 + path.hashCode()
@@ -266,33 +268,50 @@ class TunableRepository(val io: KernelIo) {
     /** Validates against fresh kernel state, writes, and reports the effective value. */
     suspend fun apply(spec: TunableSpec, value: String): WriteOutcome = onLane(Lane.INTERACTIVE) { io.fresh { applyFresh(spec, value) } }
 
-    private suspend fun applyFresh(spec: TunableSpec, value: String): WriteOutcome {
+    private suspend fun applyFresh(spec: TunableSpec, value: String, perApp: Boolean = false): WriteOutcome {
         if (spec.deferred) return WriteOutcome.Failed("Read the current value first")
         val fresh = load(listOf(spec)).first()
         if (spec.readOnly) return WriteOutcome.Failed("Kernel interface is read-only")
         if (spec.writeOnly && fresh.availability != Availability.WRITABLE || fresh.raw == null && spec.writer == null)
             return WriteOutcome.Failed("Interface not present or writable on this kernel")
-        if (fresh.availability == Availability.READ_ONLY && spec.writer == null) return WriteOutcome.Failed("Kernel interface is read-only")
+        if (fresh.availability != Availability.WRITABLE && (spec.requiresWritablePath || perApp) ||
+            fresh.availability == Availability.READ_ONLY && spec.writer == null)
+            return WriteOutcome.Failed("Kernel interface is read-only or unavailable")
+        if (perApp && Block.isSchedulerId(spec.id) && fresh.choices.size < 2)
+            return WriteOutcome.Failed("No selectable I/O schedulers")
         when (val v = validate(fresh, value)) {
             is Validation.Invalid -> return WriteOutcome.Failed(v.reason)
             Validation.Ok -> {}
         }
-        spec.writer?.let { return it.write(io, spec, value.trim()) }
+        if (perApp && fresh.value == value.trim()) return WriteOutcome.Applied(fresh.value)
+        fun verified(outcome: WriteOutcome) =
+            if (perApp && outcome is WriteOutcome.Applied && outcome.effective == null)
+                WriteOutcome.Failed("Could not verify the effective value") else outcome
+        spec.writer?.let { return verified(it.write(io, spec, value.trim())) }
         val normalize: (String) -> String = when (spec.kind) {
             ValueKind.BRACKET -> { s -> Parse.bracketChoice(s).first ?: s.trim() }
             ValueKind.FREQ -> { s -> if (spec.bandwidthClock != null) s.trim() else s.trim().toLongOrNull()?.let { spec.khz(it).toString() } ?: s.trim() }
             ValueKind.CPULIST -> { s -> Parse.toCpuList(Parse.cpuList(s)) }
             else -> { s -> s.trim() }
         }
-        return io.write(spec.path, value.trim(), normalize = normalize)
+        return verified(io.write(spec.path, value.trim(), normalize = normalize))
     }
 
     /**
      * Applies many saved values in dependency order. Frequency pairs are ordered so the
      * kernel never sees min > max: when the new min exceeds the current max, max goes first.
      */
-    suspend fun applyAll(entries: List<Pair<TunableSpec, String>>, includeManual: Boolean = false, onResult: (TunableSpec, WriteOutcome) -> Unit = { _, _ -> }) {
-        val automatic = entries.filter { (spec, _) -> spec.allowBoot && !spec.readOnly && (!spec.deferred || includeManual) && NodePolicy.allowsBoot(spec.path) }
+    suspend fun applyAll(
+        entries: List<Pair<TunableSpec, String>>,
+        includeManual: Boolean = false,
+        perApp: Boolean = false,
+        onResult: (TunableSpec, WriteOutcome) -> Unit = { _, _ -> },
+    ) {
+        val automatic = entries.filter { (spec, _) -> (spec.allowBoot || perApp && spec.perAppOnly) &&
+            !spec.readOnly && (!spec.deferred || includeManual) && NodePolicy.allowsBoot(spec.path) }
+        suspend fun write(spec: TunableSpec, value: String) = if (perApp) onLane(Lane.INTERACTIVE) {
+            io.fresh { applyFresh(spec, value, perApp = true) }
+        } else apply(spec, value)
         val byId = automatic.associateBy { it.first.id }
         val done = HashSet<String>()
         for ((spec, value) in automatic.sortedBy { it.first.order }) {
@@ -307,13 +326,13 @@ class TunableRepository(val io: KernelIo) {
                 }?.toLongOrNull()?.let(maxSpec::khz)
                 val newMin = minE.second.toLongOrNull()?.let { minE.first.khz(it) }
                 val order = if (curMax != null && newMin != null && newMin > curMax) listOf(maxE, minE) else listOf(minE, maxE)
-                for ((s, v) in order) { onResult(s, apply(s, v)); done += s.id }
+                for ((s, v) in order) { onResult(s, write(s, v)); done += s.id }
             } else {
                 val output = if (spec.deferred) {
                     val verified = if (io.guard.quarantined(spec.path)) null else loadManual(spec).first
                     if (verified?.canApplyOnBoot == true) applyManual(verified, value)
                     else WriteOutcome.Failed("Could not verify a writable value")
-                } else apply(spec, value)
+                } else write(spec, value)
                 onResult(spec, output)
                 done += spec.id
             }

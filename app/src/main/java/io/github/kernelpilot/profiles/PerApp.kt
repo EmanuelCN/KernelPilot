@@ -15,8 +15,13 @@ import io.github.kernelpilot.data.SpecialParams
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.core.io.WriteOutcome
+import io.github.kernelpilot.kernel.Availability
+import io.github.kernelpilot.kernel.Block
+import io.github.kernelpilot.kernel.NodePolicy
 import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.TunableSpec
+import io.github.kernelpilot.kernel.Validation
+import io.github.kernelpilot.kernel.XiaomiThermalProfiles
 import io.github.kernelpilot.kernel.migrateSaved
 import android.database.ContentObserver
 import android.os.Handler
@@ -27,10 +32,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Reads and writes the Android-level "special parameters" through the root shell. */
@@ -146,10 +153,11 @@ class ProfileApplier(
     private val priv: Privileged,
     private val discover: suspend () -> List<TunableSpec>,
     private val sdk: Int = Build.VERSION.SDK_INT,
+    private val resolve: (suspend (Set<String>) -> List<TunableSpec>)? = null,
 ) {
     private var specs: Map<String, TunableSpec>? = null
     private var specsAt = 0L
-    private val baseKernel = LinkedHashMap<String, String>()
+    private val baseKernel = LinkedHashMap<String, Pair<TunableSpec, String>>()
     private val baseSpecial = LinkedHashMap<SpecialSettings.Field, List<String>>()
     var active: String? = null
         private set
@@ -163,42 +171,74 @@ class ProfileApplier(
         return specs!!
     }
 
-    suspend fun apply(p: AppProfile) {
-        val all = specs()
-        val entries = p.kernel.mapNotNull { (id, v) -> all[id]?.let { it to it.migrateSaved(v) } }
+    val needsRestore get() = baseKernel.isNotEmpty() || baseSpecial.isNotEmpty()
+
+    suspend fun apply(p: AppProfile): Boolean {
+        val all = when {
+            p.kernel.isEmpty() -> emptyMap()
+            resolve != null -> resolve.invoke(p.kernel.keys).associateBy { it.id }
+            else -> specs()
+        }
+        val selected = p.kernel.keys.mapNotNull(all::get).filter {
+            (it.allowBoot || it.perAppOnly) && !it.readOnly && !it.deferred && NodePolicy.allowsBoot(it.path)
+        }
+        val entries = tunables.load(selected).mapNotNull { t ->
+            val id = t.spec.id
+            val baseline = t.value ?: return@mapNotNull null
+            val target = t.spec.migrateSaved(p.kernel.getValue(id))
+            if (t.availability != Availability.WRITABLE || tunables.validate(t, target) != Validation.Ok ||
+                Block.isSchedulerId(id) && t.choices.size < 2) return@mapNotNull null
+            baseKernel.putIfAbsent(id, XiaomiThermalProfiles.restoreSpec(t.spec) to baseline)
+            t.spec to target
+        }
         val wanted = SpecialSettings.fields(p.special)
-        // Settings only the previous profile changed go back first, so they do not leak into this one.
-        restoreKernel(baseKernel.keys - entries.map { it.first.id }.toSet(), all)
+        val leaving = baseKernel.keys - entries.map { it.first.id }.toSet()
+        val failed = mutableSetOf<String>()
+        // Order new limits and restored limits together when a profile overrides only one side.
+        tunables.applyAll(entries + leaving.map(baseKernel::getValue), perApp = true) { spec, outcome ->
+            if (spec.id in leaving && outcome is WriteOutcome.Applied) baseKernel.remove(spec.id)
+            if (outcome !is WriteOutcome.Applied) failed += spec.id
+        }
+        // A failed overlapping override must not leave the outgoing profile's value in place.
+        restoreKernel(failed - leaving)
         restoreSpecial(baseSpecial.keys - wanted)
-        // Originals of what this profile changes for the first time.
-        val fresh = entries.map { it.first }.filter { it.id !in baseKernel }
-        if (fresh.isNotEmpty()) tunables.load(fresh).forEach { t -> t.value?.let { baseKernel[t.spec.id] = it } }
-        val newFields = wanted - baseSpecial.keys
-        if (newFields.isNotEmpty()) baseSpecial.putAll(SpecialSettings.restoreCommands(SpecialSettings.snapshot(priv), newFields, sdk))
-        // Never change something whose original could not be recorded.
-        tunables.applyAll(entries.filter { it.first.id in baseKernel })
-        SpecialSettings.apply(priv, SpecialSettings.only(p.special, baseSpecial.keys), sdk)
+        val current = if (wanted.isEmpty()) emptyMap()
+            else SpecialSettings.restoreCommands(SpecialSettings.snapshot(priv), wanted, sdk)
+        var specialApplied = true
+        for (field in wanted) {
+            val before = current[field]
+            if (before != null) baseSpecial.putIfAbsent(field, before)
+            val commands = SpecialSettings.commands(SpecialSettings.only(p.special, setOf(field)), sdk)
+            if (field !in baseSpecial || commands.isEmpty() ||
+                commands.sorted() != before?.sorted() && !runSettings(commands)) {
+                specialApplied = false
+                restoreSpecial(setOf(field))
+            }
+        }
         active = p.name
+        return failed.isEmpty() && entries.size == p.kernel.size && specialApplied && baseSpecial.keys.all { it in wanted }
     }
 
     suspend fun restore() {
-        if (baseKernel.isNotEmpty()) restoreKernel(baseKernel.keys.toSet(), specs())
+        restoreKernel(baseKernel.keys.toSet())
         restoreSpecial(baseSpecial.keys.toSet())
         active = null
     }
 
-    private suspend fun restoreKernel(ids: Set<String>, all: Map<String, TunableSpec>) {
+    private suspend fun restoreKernel(ids: Set<String>) {
         if (ids.isEmpty()) return
-        ids.filter { it !in all }.forEach { baseKernel.remove(it) } // no longer on this kernel: nothing to restore
-        tunables.applyAll(ids.mapNotNull { id -> all[id]?.let { s -> baseKernel[id]?.let { s to it } } }) { s, out ->
-            if (out is WriteOutcome.Applied || out is WriteOutcome.Overridden) baseKernel.remove(s.id)
+        tunables.applyAll(ids.mapNotNull(baseKernel::get), perApp = true) { s, out ->
+            if (out is WriteOutcome.Applied) baseKernel.remove(s.id)
         }
     }
+
+    private suspend fun runSettings(commands: List<String>) =
+        priv.run(commands.joinToString(" && "), timeoutMs = 15_000).ok
 
     private suspend fun restoreSpecial(fields: Set<SpecialSettings.Field>) {
         for (f in SpecialSettings.Field.entries.filter { it in fields }) {
             val cmds = baseSpecial[f] ?: continue
-            if (priv.run(cmds.joinToString("; "), timeoutMs = 15_000).ok) baseSpecial.remove(f)
+            if (runSettings(cmds)) baseSpecial.remove(f)
         }
     }
 }
@@ -207,12 +247,14 @@ class ProfileApplier(
  * Detects the foreground app from window-state events and applies its assigned profile.
  * Only the package name of the foreground window is used; nothing is stored or logged.
  */
+@OptIn(FlowPreview::class)
 class PerAppService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val applier by lazy { ProfileApplier(graph.tunables, graph.priv, { graph.discoverAll() }) }
-    private val lock = Mutex()
-    private var pending: Job? = null
-    private var lastPkg: String? = null
+    private val applier by lazy { ProfileApplier(graph.tunables, graph.priv, { graph.discoverAll() }, resolve = ::resolveControls) }
+    private var legacy: Map<String, TunableSpec>? = null
+    private val foreground = MutableStateFlow<String?>(null)
+    private var observer: Job? = null
+    private var activeProfile: AppProfile? = null
     /** Packages whose windows never switch profiles: system UI, this app and keyboards (cached, refreshed on IME changes). */
     @Volatile private var ignored: Set<String> = emptySet()
     private val imeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -223,37 +265,48 @@ class PerAppService : AccessibilityService() {
         initGraph(this)
         ignored = loadIgnored()
         contentResolver.registerContentObserver(AndroidSettings.Secure.getUriFor(AndroidSettings.Secure.ENABLED_INPUT_METHODS), false, imeObserver)
+        observer = scope.launch {
+            combine(foreground.debounce(400), graph.settings.flow(Settings.perAppService), graph.profiles.state) { pkg, enabled, config ->
+                config.assignments[pkg]?.takeIf { enabled }?.let { name -> config.profiles.firstOrNull { it.name == name } }
+            }.collect { profile ->
+                // Finish each transition before reacting to the newest foreground app.
+                withContext(NonCancellable) { switchTo(profile) }
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg == lastPkg || pkg in ignored) return
-        lastPkg = pkg
-        pending?.cancel()
-        pending = scope.launch {
-            delay(400) // debounce transient windows during app switches
-            lock.withLock { onForeground(pkg) }
-        }
+        if (pkg !in ignored) foreground.value = pkg
     }
 
     private fun loadIgnored(): Set<String> {
         val imes = runCatching { getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName } }.getOrDefault(emptyList())
-        return setOf("com.android.systemui", "android", packageName) + imes
+        return setOf("com.android.systemui", "android") + imes
     }
 
-    private suspend fun onForeground(pkg: String) {
-        if (!isAllowed(this) || !graph.settings.get(Settings.perAppService)) return
-        val cfg = graph.profiles.value
-        val name = cfg.assignments[pkg]
-        val profile = name?.let { n -> cfg.profiles.firstOrNull { it.name == n } }
-        val toast = graph.settings.get(Settings.perAppToasts)
-        if (profile != null && applier.active != profile.name) {
-            applier.apply(profile)
-            if (toast) toast(getString(R.string.profile_applied, profile.name))
-        } else if (profile == null && applier.active != null) {
+    private suspend fun resolveControls(ids: Set<String>): List<TunableSpec> {
+        val groups = ids.map { ProfileControls.forId(it) ?: ProfileControls.BUS }.distinct()
+        val specs = groups.flatMap { it.specs(graph) }
+        val missing = ids - specs.mapTo(HashSet()) { it.id }
+        val oldIds = missing.filter { ProfileControls.forId(it) !in listOf(ProfileControls.THERMAL, ProfileControls.IO) }
+        if (oldIds.isEmpty()) return specs
+        val fallback = legacy ?: graph.discoverAll().associateBy { it.id }.also { legacy = it }
+        return specs + oldIds.mapNotNull(fallback::get)
+    }
+
+    private suspend fun switchTo(profile: AppProfile?) {
+        if (profile != null && profile != activeProfile) {
+            val applied = graph.priv.ensure() && applier.apply(profile)
+            activeProfile = profile
+            if (graph.settings.get(Settings.perAppToasts))
+                toast(getString(if (applied) R.string.profile_applied else R.string.profile_partially_applied, profile.name))
+        } else if (profile == null && (activeProfile != null || applier.needsRestore)) {
             applier.restore()
-            if (toast) toast(getString(R.string.profile_restored))
+            activeProfile = null
+            if (graph.settings.get(Settings.perAppToasts))
+                toast(getString(if (applier.needsRestore) R.string.profile_restore_pending else R.string.profile_restored))
         }
     }
 
@@ -273,7 +326,11 @@ class PerAppService : AccessibilityService() {
 
     override fun onDestroy() {
         runCatching { contentResolver.unregisterContentObserver(imeObserver) }
-        scope.launch { lock.withLock { applier.restore() } }.invokeOnCompletion { scope.cancel() }
+        observer?.cancel()
+        scope.launch {
+            observer?.join()
+            applier.restore()
+        }.invokeOnCompletion { scope.cancel() }
         super.onDestroy()
     }
 }

@@ -44,6 +44,19 @@ object Block {
     fun schedulerSpec(dev: String) = TunableSpec("io.$dev.scheduler", schedulerPath(dev), "I/O scheduler",
         ValueKind.BRACKET, dev, order = 300)
 
+    internal fun isSchedulerId(id: String) = id.startsWith("io.") && id.endsWith(".scheduler")
+
+    internal fun hasActiveScheduler(tunable: Tunable) =
+        tunable.value != null && tunable.value != "none" && tunable.choices.size > 1
+
+    internal suspend fun profileSchedulerSpecs(io: KernelIo): List<TunableSpec> {
+        val specs = schedulerSpecs(io).filterNot { it.readOnly }
+        val canonical = io.canonicalPaths(specs.map { it.path })
+        return specs.sortedWith(compareBy<TunableSpec> {
+            canonical[it.path]?.substringBeforeLast("/queue/scheduler")?.substringAfterLast('/') != it.group
+        }.thenBy { it.group }).distinctBy { canonical[it.path] ?: it.path }
+    }
+
     suspend fun schedulerIfPresent(io: KernelIo, dev: String): List<TunableSpec> {
         val (active, choices) = Parse.bracketChoice(io.read(schedulerPath(dev)))
         return if (active == null) emptyList() else listOf(schedulerSpec(dev).copy(readOnly = choices.size <= 1))
