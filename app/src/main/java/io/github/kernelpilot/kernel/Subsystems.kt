@@ -556,6 +556,8 @@ object Bus {
         private val ddr get() = qualcomm.firstOrNull { it.name == "DDR" && it.paths.isNotEmpty() }
         val isVote: Boolean get() = ddr != null
         val currentPaths get() = ddr?.paths ?: listOfNotNull(cur.takeUnless { isDvfsrc || it == dataRatePath }, liveMif)
+        val hasPrimaryReading: Boolean get() = dataRatePath != null || currentPaths.isNotEmpty()
+        val hasReadings: Boolean get() = hasPrimaryReading || clocks.isNotEmpty()
 
         // The devfreq profile exports its driver's OPP unit. Generic sysfs writes and
         // the Exynos driver's independent PM QoS votes have separate ABIs.

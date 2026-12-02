@@ -341,7 +341,7 @@ private fun OverlayComponents(
                 capabilities == null || capabilities.gpu != null),
             OverlayComponent(Settings.perfmonRam, R.string.comp_ram, Icons.Rounded.Memory),
             OverlayComponent(Settings.perfmonBus, R.string.perfmon_memory_hw, Icons.Rounded.Layers,
-                capabilities == null || PerfMonService.hasOverlayClocks(capabilities.bus)),
+                capabilities == null || capabilities.bus?.hasReadings == true),
         ))),
         OverlayComponentGroup(stringResource(R.string.perfmon_battery_performance), listOf(listOf(
             OverlayComponent(Settings.perfmonBatteryTemp, R.string.perfmon_battery_temp, Icons.Rounded.Thermostat),

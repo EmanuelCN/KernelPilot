@@ -11,6 +11,9 @@ import io.github.kernelpilot.monitor.ThermalReading
 import io.github.kernelpilot.monitor.ThermalSample
 import io.github.kernelpilot.monitor.cpuTemperature
 import io.github.kernelpilot.ui.components.ChartMath
+import io.github.kernelpilot.ui.components.ChartUnit
+import io.github.kernelpilot.ui.screens.HardwareCategory
+import io.github.kernelpilot.ui.screens.hardwarePlots
 import io.github.kernelpilot.monitor.recording.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -104,6 +107,21 @@ class RecordingTest {
         assertEquals(mapOf("freq.memory" to listOf(200_000L, 600_000L), "freq.bus.LLCC" to listOf(200_000L, 600_000L)),
             recordingClockSteps(null, bus = ddr))
         assertFalse("freq.memory" in recordingClockSteps(null, bus = ddr.copy(isBandwidth = true)))
+    }
+
+    @Test fun memoryRecordingPlotsShowOnlyAvailableMetricsInTheirNativeUnits() {
+        val keys = setOf("rate.memory", "freq.bus.CCI", "freq.bus.INT", "bandwidth.memory", "bandwidth.bus.LLCC")
+        val plots = hardwarePlots(keys, emptyMap()).getValue(HardwareCategory.MEMORY)
+        val units = plots.flatMap { plot -> plot.metrics.map { (key, _) -> key to plot.unit } }.toMap()
+        assertEquals(mapOf(
+            "rate.memory" to ChartUnit.MTS,
+            "freq.bus.CCI" to ChartUnit.KHZ,
+            "freq.bus.INT" to ChartUnit.KHZ,
+            "bandwidth.memory" to ChartUnit.MBPS,
+            "bandwidth.bus.LLCC" to ChartUnit.MBPS,
+        ), units)
+        assertTrue(keys.all(::hasRecordingAverage))
+        assertFalse(hasRecordingAverage("memory.ram"))
     }
 
     @Test fun temperatureAxisAlwaysLabelsTheMeasuredSessionPeak() {

@@ -25,6 +25,8 @@ import io.github.kernelpilot.monitor.recording.MILLI_NS
 import io.github.kernelpilot.monitor.recording.RecordingEnd
 import io.github.kernelpilot.monitor.recording.RecordingStore
 import io.github.kernelpilot.monitor.recording.RecordingSummary
+import io.github.kernelpilot.ui.components.ChartMath
+import io.github.kernelpilot.ui.components.ChartUnit
 import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.SubmenuHeading
@@ -125,7 +127,7 @@ internal fun PerformanceResultScreen(id: Long) {
                     item("window") { TimelineCard(timeline, overviewSeries, compact = page == AnalysisPage.HARDWARE) }
                     if (page == AnalysisPage.HARDWARE && currentCategory != null) {
                         item("hardware_summary_${currentCategory.name}") {
-                            HardwareSummary(currentCategory, session, clusterNames)
+                            HardwareSummary(currentCategory, session, clusterNames, hardware.getValue(currentCategory))
                         }
                     }
                     val plots = when (page) {
@@ -423,7 +425,9 @@ internal fun sensorLabel(value: String): String =
     value.replace('_', ' ').replaceFirstChar { it.uppercase() }
 
 @Composable
-private fun HardwareSummary(category: HardwareCategory, session: RecordingSummary, clusters: Map<String, String>) {
+private fun HardwareSummary(
+    category: HardwareCategory, session: RecordingSummary, clusters: Map<String, String>, plots: List<RecordingPlotSpec>,
+) {
     val average = session.averages
     fun mhz(key: String) = recordingMeasure(average[key]?.div(1_000), "MHz", 0)
     when (category) {
@@ -441,8 +445,13 @@ private fun HardwareSummary(category: HardwareCategory, session: RecordingSummar
         HardwareCategory.GPU -> AnalysisPanel("GPU frequencies", "Full session") {
             MetricPairs(listOf("Average frequency" to mhz("freq.gpu"), "Thermal limit average" to mhz("freq.gpuThermalCeiling")))
         }
-        HardwareCategory.MEMORY -> if ("freq.memory" in average) AnalysisPanel("DDR / MIF average", "Full session") {
-            Text(mhz("freq.memory"), style = MaterialTheme.typography.headlineSmall)
+        HardwareCategory.MEMORY -> {
+            val readings = plots.filter { it.unit != ChartUnit.BYTES }.flatMap { plot ->
+                plot.metrics.mapNotNull { (key, label) -> average[key]?.let { label to ChartMath.format(plot.unit, it) } }
+            }
+            if (readings.isNotEmpty()) AnalysisPanel("Average memory hardware", "Full session") {
+                MetricPairs(readings)
+            }
         }
         HardwareCategory.THERMALS -> TemperatureSummary(session, colored = true)
     }

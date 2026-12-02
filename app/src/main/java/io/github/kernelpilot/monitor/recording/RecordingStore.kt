@@ -257,7 +257,7 @@ internal class RecordingStore(
                 batteryEnd = time to level
             }
             if ("battery.level" in values || "battery.missing" in values) integration.add(time, values["battery.power"])
-            values.filterKeys { it.startsWith("freq.") || it.startsWith("temp.") }.forEach { (key, value) ->
+            values.filterKeys(::hasRecordingAverage).forEach { (key, value) ->
                 seconds.getOrPut(key) { MetricAverage() }.add(time, value)
                 peaks[key] = maxOf(peaks[key] ?: value, value)
             }
@@ -325,6 +325,9 @@ internal class RecordingStore(
         }
     }
 }
+
+internal fun hasRecordingAverage(key: String): Boolean =
+    key.startsWith("freq.") || key.startsWith("temp.") || key == "rate.memory" || key.startsWith("bandwidth.")
 
 private class MetricAverage {
     private var previousTime = -1L

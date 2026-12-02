@@ -120,7 +120,7 @@ data class SwapSample(
 )
 data class ZswapSample(val poolBytes: Long?, val storedBytes: Long?, val history: Series)
 data class SwapSnapshot(val devices: List<SwapSample>, val zswapEnabled: Boolean)
-/** [history] holds the current frequency in kHz or bandwidth vote in MiB/s. */
+/** [history] holds the transfer rate in MT/s, frequency in kHz, or bandwidth vote in MiB/s. */
 data class BusSample(
     val name: String, val curKhz: Long?, val maxKhz: Long?, val minKhz: Long?, val bandwidth: Boolean,
     val history: Series, val dataRate: Long? = null, val clocks: Map<Bus.ClockDomain, Long> = emptyMap(),
@@ -128,6 +128,7 @@ data class BusSample(
     val clockHistories: Map<Bus.ClockDomain, Series> = emptyMap(),
     val bandwidthDomains: Set<Bus.ClockDomain> = emptySet(),
     val reportedVote: Boolean = false,
+    internal val nodes: Bus.Nodes? = null,
 )
 data class IoSample(val busy: Float?, val readBps: Double?, val writeBps: Double?, val readHistory: Series, val writeHistory: Series)
 data class ThermalSample(val zones: List<ThermalReading>)
@@ -176,7 +177,6 @@ class Monitor(
         const val CPU_TOTAL = 32
         const val CPU_CLOCK = 64
         const val CPU_FULL = READ or CPU_CORES or CPU_LOAD or CPU_TOTAL or CPU_CLOCK or DETAILS
-        const val ALL_CLOCKS = 8
         const val PROVIDER_RETRY_MS = 60_000L
     }
 
@@ -478,69 +478,57 @@ class Monitor(
     private val busClockRings = Bus.ClockDomain.entries.associateWith { Ring(60) }
     private var busSeriesSource: String? = null
     private class BusPlan(val nodes: Bus.Nodes) {
-        val overlayClocks = nodes.clocks.filter {
-            !it.bandwidth && it.domain != Bus.ClockDomain.INT && it.domain != Bus.ClockDomain.CCI
-        }
         // These MIF getters form an ordered fallback. Legacy Qualcomm voters
         // are independent inputs to the peak vote and must all be sampled.
         val mifFallback = listOfNotNull(nodes.cur?.takeIf { nodes.isMif && nodes.liveMif != null && it != nodes.liveMif })
         val current = nodes.currentPaths - mifFallback.toSet()
-        val overlay = current.takeUnless { nodes.isBandwidth }.orEmpty() + overlayClocks.flatMap { it.paths }
-        val all = current + listOfNotNull(nodes.dataRatePath) + nodes.clocks.flatMap { it.paths }
-        val detailed = all + listOfNotNull(nodes.max, nodes.min)
+        val live = current + listOfNotNull(nodes.dataRatePath) + nodes.clocks.flatMap { it.paths }
+        val detailed = live + listOfNotNull(nodes.max, nodes.min)
         val bandwidth = nodes.clocks.filter { it.bandwidth }.mapTo(mutableSetOf()) { it.domain }
     }
     private var busPlan: BusPlan? = null
 
-    private val busStream = stream<BusSample?>(READ or DETAILS or ALL_CLOCKS, onResume = {
+    private val busStream = stream<BusSample?>(onResume = {
         busRing.clear()
         busClockRings.values.forEach(Ring::clear)
     }) { demand ->
         val n = busNodes() ?: return@stream null
         val graph = demand and HISTORY != 0
         val plan = busPlan?.takeIf { it.nodes === n } ?: BusPlan(n).also { busPlan = it }
-        val allClocks = demand and ALL_CLOCKS != 0
-        val v = reads.read(when {
-            demand and DETAILS != 0 -> plan.detailed
-            allClocks -> plan.all
-            else -> plan.overlay
-        })
-        val sampleDdr = allClocks || !n.isBandwidth
-        val cur = if (sampleDdr) n.current(v) ?: n.current(reads.read(plan.mifFallback)) else null
-        val dataRate = Bus.parseDataRate(v[n.dataRatePath])
+        val v = reads.read(if (demand and DETAILS != 0) plan.detailed else plan.live)
+        val cur = n.current(v) ?: n.current(reads.read(plan.mifFallback))
+        val ratePath = n.dataRatePath
+        val dataRate = Bus.parseDataRate(v[ratePath])
         val (reportedMin, reportedMax) = n.devfreqBounds(v)
         val min = if (n.isMif) n.hardwareMin else reportedMin ?: n.hardwareMin.takeUnless { n.isDvfsrc }
         val max = if (n.isMif) n.hardwareMax else reportedMax ?: n.hardwareMax.takeUnless { n.isDvfsrc }
         val now = SystemClock.elapsedRealtime()
-        val seriesSource = if (dataRate != null || n.isDvfsrc || n.cur == n.dataRatePath) n.dataRatePath else n.cur
-        if (allClocks || sampleDdr && n.dataRatePath == null) {
-            if (seriesSource != busSeriesSource) {
-                busSeriesSource = seriesSource
-                busRing.clear()
-            }
-            busRing.add(now, (dataRate ?: cur)?.toFloat() ?: Float.NaN, intervalMs.value)
+        val seriesSource = ratePath ?: n.liveMif ?: n.cur
+        if (seriesSource != busSeriesSource) {
+            busSeriesSource = seriesSource
+            busRing.clear()
         }
-        val selected = if (allClocks) n.clocks else plan.overlayClocks
+        val reading = if (ratePath != null) dataRate else cur
+        busRing.add(now, reading?.toFloat() ?: Float.NaN, intervalMs.value)
         val clocks = buildMap {
-            for (clock in selected) clock.current(v)?.let { put(clock.domain, it) }
+            for (clock in n.clocks) clock.current(v)?.let { put(clock.domain, it) }
         }
-        val missing = sampleDdr && plan.current.isNotEmpty() && cur == null && dataRate == null ||
-            selected.any { it.domain !in clocks }
+        val missingPrimary = if (ratePath != null) dataRate == null else plan.current.isNotEmpty() && cur == null
+        val missing = missingPrimary || n.clocks.any { it.domain !in clocks }
         busMisses = if (missing) (busMisses + 1).coerceAtMost(3) else 0
-        val histories = if (graph) LinkedHashMap<Bus.ClockDomain, Series>(selected.size) else null
-        for (clock in selected) {
+        val histories = if (graph) LinkedHashMap<Bus.ClockDomain, Series>(n.clocks.size) else null
+        for (clock in n.clocks) {
             val ring = busClockRings.getValue(clock.domain)
             ring.add(now, clocks[clock.domain]?.toFloat() ?: Float.NaN, intervalMs.value)
             if (histories != null) histories[clock.domain] = ring.snapshot()
         }
         BusSample(n.name, cur, max, min, n.isBandwidth, busRing.published(graph), dataRate, clocks, reportedMin, reportedMax,
-            histories.orEmpty(), plan.bandwidth, reportedVote = n.isVote)
+            histories.orEmpty(), plan.bandwidth, reportedVote = n.isVote, nodes = n)
     }
 
     val bus = busStream.graphs
     internal val busReadings = busStream.readings()
-    internal val overlayBus = busStream.readings(READ)
-    internal val recordingBus = busStream.readings(READ or ALL_CLOCKS)
+    internal val busCurrentReadings = busStream.readings(READ)
 
     // ---- I/O ----
     private var prevIo: Pair<Long, Map<String, Parse.BlockStat>>? = null

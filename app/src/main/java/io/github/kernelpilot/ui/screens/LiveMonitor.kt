@@ -853,55 +853,55 @@ private fun DramIoTab() {
     val busReading by monitor.bus.collectReading()
     val storage by monitor.blockIo.collectMonitorSample()
     val bus = busReading?.value
-    val nodes = monitor.cachedBusNodes()
+    val nodes = bus?.nodes
     val window = windowMs()
     val colors = MaterialTheme.colorScheme
     val frequency = stringResource(R.string.frequency)
     val read = stringResource(R.string.read_speed)
     val write = stringResource(R.string.write_speed)
     if (busReading == null && storage == null) { Loading(); return }
-    val hasBus = bus != null && (bus.dataRate != null || bus.curKhz != null || nodes?.isVote == true)
+    val hasBus = nodes?.hasPrimaryReading == true
+    val domains = bus?.clockHistories?.keys.orEmpty()
     val hasStorage = storage?.readBps != null || storage?.writeBps != null
     val target = LocalSearchLanding.current?.anchor
     val searchPosition = if (target == null) -1 else buildList {
         if (hasBus) add("bus")
-        bus?.clockHistories?.keys?.forEach { add(it.name) }
+        domains.forEach { add(it.name) }
         if (hasStorage) add("storage")
     }.indexOf(target)
     MonitorGrid(searchPosition = searchPosition) {
         if (bus != null) {
             if (hasBus) item("bus", contentType = "metric_chart") {
-                val rate = bus.dataRate
+                val isTransferRate = nodes.dataRatePath != null
                 val title = when {
-                    rate != null -> stringResource(R.string.dram_transfer_rate)
+                    isTransferRate -> stringResource(R.string.dram_transfer_rate)
                     bus.bandwidth -> stringResource(R.string.ddr_bandwidth_vote_title)
-                    nodes?.isMif == true -> stringResource(R.string.mif_clock_title)
-                    nodes?.isVote == true -> stringResource(R.string.ddr_clock_vote)
+                    nodes.isMif -> stringResource(R.string.mif_clock_title)
+                    nodes.isVote -> stringResource(R.string.ddr_clock_vote)
                     else -> stringResource(R.string.chart_bus_freq, bus.name)
                 }
                 val current = when {
-                    rate != null -> stringResource(R.string.megatransfers_per_second, rate)
+                    isTransferRate -> bus.dataRate?.let { stringResource(R.string.megatransfers_per_second, it) } ?: "—"
                     bus.bandwidth -> bus.curKhz?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                     else -> Format.mhzFromKhz(bus.curKhz, exact = true)
                 }
                 val unit = when {
-                    rate != null -> ChartUnit.MTS
+                    isTransferRate -> ChartUnit.MTS
                     bus.bandwidth -> ChartUnit.MBPS
                     else -> ChartUnit.KHZ
                 }
                 val details = when {
-                    rate != null -> emptyList()
+                    isTransferRate -> emptyList()
                     bus.bandwidth -> listOfNotNull(
                         bus.minKhz?.let { GraphDetail(stringResource(R.string.min_speed), stringResource(R.string.ddr_mbps, it)) },
                         bus.maxKhz?.let { GraphDetail(stringResource(R.string.max_speed), stringResource(R.string.ddr_mbps, it)) },
                     )
-                    else -> clockLimits(bus.minKhz, bus.maxKhz, nodes?.isMif == true)
+                    else -> clockLimits(bus.minKhz, bus.maxKhz, nodes.isMif)
                 }
                 MetricChartCard(title, current, listOf(line(title) { bus.history }), unit, window, details,
                     floor = 100.0, min = bus.minKhz.takeIf { unit == ChartUnit.KHZ },
                     max = bus.maxKhz.takeIf { unit == ChartUnit.KHZ }, anchor = "bus")
             }
-            val domains = bus.clockHistories.keys
             items(domains.toList(), key = { it.name }, contentType = { "metric_chart" }) { domain ->
                 val clock = nodes?.clocks?.firstOrNull { it.domain == domain }
                 val bandwidth = domain in bus.bandwidthDomains
@@ -936,8 +936,7 @@ private fun DramIoTab() {
                     GraphDetail(write, ChartMath.format(ChartUnit.BYTES_PER_SEC, storage?.writeBps ?: Double.NaN))),
                 floor = 64.0 * 1024, anchor = "storage")
         }
-        if (bus?.let { it.curKhz != null || it.dataRate != null || it.clocks.isNotEmpty() } != true &&
-            storage?.readBps == null && storage?.writeBps == null) item("empty", contentType = "notice") {
+        if (busReading != null && !hasBus && domains.isEmpty() && !hasStorage) item("empty", contentType = "notice") {
             Text(stringResource(R.string.not_available_device), Modifier.padding(Space.m))
         }
     }

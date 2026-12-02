@@ -263,7 +263,7 @@ fun DashboardScreen() {
     val graphics by remember(facts) { derivedStateOf { facts.value.gl } }
     val batteryFacts by remember(facts) { derivedStateOf { facts.value.battery } }
     val busNodes by produceState(graph.monitor.cachedBusNodes(), root) { value = graph.monitor.busNodes() }
-    val interconnect = busNodes?.takeIf { it.hasDashboardDdrReading || it.clocks.isNotEmpty() }
+    val interconnect = busNodes?.takeIf { it.hasReadings }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val cpuSettings = KernelSection(KernelPage.CPU)
@@ -584,9 +584,6 @@ private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier.fillM
     )
 }
 
-private val Bus.Nodes.hasDashboardDdrReading: Boolean
-    get() = dataRatePath != null || (cur != null && !isDvfsrc)
-
 private data class InterconnectReading(
     val name: Int,
     val liveHeading: Int,
@@ -599,7 +596,7 @@ private data class InterconnectReading(
 private fun InterconnectReadings(nodes: Bus.Nodes, bus: BusSample?) {
     // Discovery defines the rows and headings even when a sample temporarily lacks a reading.
     val rows = buildList {
-        if (nodes.hasDashboardDdrReading) {
+        if (nodes.hasPrimaryReading) {
             val liveHeading = when {
                 nodes.dataRatePath != null -> R.string.dram_transfer_rate
                 nodes.isBandwidth -> R.string.ddr_bandwidth_vote

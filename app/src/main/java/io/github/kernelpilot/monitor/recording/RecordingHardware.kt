@@ -3,6 +3,16 @@ package io.github.kernelpilot.monitor.recording
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.GpuNodes
+import io.github.kernelpilot.monitor.BusSample
+
+internal fun BusSample.recordingMetrics(): Map<String, Double> = buildMap {
+    curKhz?.let { put(if (bandwidth) "bandwidth.memory" else "freq.memory", it.toDouble()) }
+    dataRate?.let { put("rate.memory", it.toDouble()) }
+    for ((domain, value) in clocks) {
+        val unit = if (domain in bandwidthDomains) "bandwidth" else "freq"
+        put("$unit.bus.${domain.name}", value.toDouble())
+    }
+}
 
 /** Clock tables use the same units as the corresponding telemetry. */
 internal fun recordingClockSteps(

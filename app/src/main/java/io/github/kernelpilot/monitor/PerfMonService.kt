@@ -434,7 +434,7 @@ class PerfMonService : Service() {
         val memory = visibleConfig.map { it?.ram == true }.distinctUntilChanged()
             .flatMapLatest { if (it) graph.monitor.memoryReadings else flowOf(null) }
         val bus = visibleConfig.map { it?.bus == true }.distinctUntilChanged()
-            .flatMapLatest { if (it) graph.monitor.overlayBus else flowOf(null) }
+            .flatMapLatest { if (it) graph.monitor.busCurrentReadings else flowOf(null) }
         val hardware = combine(cpu, gpu, memory, ::Triple)
         val rows = combine(visibleConfig, hardware, extras, bus) { cfg, hw, extra, busSample ->
             if (cfg == null) emptyList() else render(this@PerfMonService, cfg, hw.first, hw.second, hw.third, extra, busSample,
@@ -756,15 +756,24 @@ class PerfMonService : Service() {
             if (cfg.bus && bus != null) {
                 val label = bus.name.takeIf { !bus.reportedVote && (it == "MIF" || it == "DRAM controller") }
                     ?: context.getString(R.string.tab_ddr)
-                bus.curKhz?.takeUnless { bus.bandwidth }?.let { out += label to Format.mhzFromKhz(it, exact = true) }
-                for ((domain, khz) in bus.clocks) {
+                val reading = when {
+                    bus.dataRate != null -> context.getString(R.string.megatransfers_per_second, bus.dataRate)
+                    bus.curKhz == null -> null
+                    bus.bandwidth -> context.getString(R.string.ddr_mbps, bus.curKhz)
+                    else -> Format.mhzFromKhz(bus.curKhz, exact = true)
+                }
+                if (reading != null) out += label to reading
+                for ((domain, value) in bus.clocks) {
                     val name = when (domain) {
                         Bus.ClockDomain.LLCC -> R.string.dashboard_llcc
                         Bus.ClockDomain.L3 -> R.string.dashboard_l3
                         Bus.ClockDomain.L3_1 -> R.string.dashboard_l3_secondary
-                        Bus.ClockDomain.INT, Bus.ClockDomain.CCI -> continue
+                        Bus.ClockDomain.INT -> R.string.internal_bus_clock
+                        Bus.ClockDomain.CCI -> R.string.cci_clock
                     }
-                    if (domain !in bus.bandwidthDomains) out += context.getString(name) to Format.mhzFromKhz(khz, exact = true)
+                    val clockReading = if (domain in bus.bandwidthDomains) context.getString(R.string.ddr_mbps, value)
+                        else Format.mhzFromKhz(value, exact = true)
+                    out += context.getString(name) to clockReading
                 }
             }
             if (cfg.ram && m?.totalKb != null && m.availKb != null) out += "RAM" to Format.percent((m.totalKb - m.availKb).toFloat() / m.totalKb * 100)
@@ -785,11 +794,6 @@ class PerfMonService : Service() {
 
         private fun fpsLine(rate: Float?) = "FPS" to (rate?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "—")
 
-        internal fun hasOverlayClocks(nodes: Bus.Nodes?): Boolean = nodes != null &&
-            ((!nodes.isBandwidth && nodes.currentPaths.isNotEmpty()) || nodes.clocks.any {
-                !it.bandwidth && it.domain in setOf(Bus.ClockDomain.LLCC, Bus.ClockDomain.L3, Bus.ClockDomain.L3_1)
-            })
-
         internal fun exampleRows(
             context: Context, prefs: Preferences, topology: CpuTopology?, gpu: GpuNodes?, bus: Bus.Nodes?,
             cpuTemperature: Boolean, hasRoot: Boolean,
@@ -803,10 +807,15 @@ class PerfMonService : Service() {
                 GpuSample(9f.takeIf { gpu.busy != null }, 220_000L, null, null, Series.EMPTY, null, null, Series.EMPTY)
             }
             val memory = MemSample(8000, 3400, null, null, Series.EMPTY)
-            val interconnect = bus?.takeIf(::hasOverlayClocks)?.let { nodes ->
-                BusSample(nodes.name, (nodes.hardwareMin ?: 800_000L).takeIf { nodes.currentPaths.isNotEmpty() },
+            val interconnect = bus?.takeIf { it.hasReadings }?.let { nodes ->
+                val current = nodes.hardwareMin ?: if (nodes.isBandwidth) 1024L else 800_000L
+                BusSample(nodes.name, current.takeIf { nodes.currentPaths.isNotEmpty() },
                     null, null, nodes.isBandwidth, Series.EMPTY,
-                    clocks = nodes.clocks.filterNot { it.bandwidth }.associate { it.domain to (it.minKhz ?: 600_000L) },
+                    dataRate = 3200L.takeIf { nodes.dataRatePath != null },
+                    clocks = nodes.clocks.associate { clock ->
+                        clock.domain to (clock.minKhz ?: if (clock.bandwidth) 1024L else 600_000L)
+                    },
+                    bandwidthDomains = nodes.clocks.filter { it.bandwidth }.mapTo(mutableSetOf()) { it.domain },
                     reportedVote = nodes.isVote)
             }
             val rows = render(context, cfg, CpuSample(cores, 16f, emptyList()), graphics, memory,
