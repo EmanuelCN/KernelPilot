@@ -73,6 +73,15 @@ class Settings(context: Context) {
         }
     }
 
+    internal suspend fun resetPerfMonAppearance() {
+        ds.edit {
+            it.remove(perfmonOpacity.key)
+            it.remove(perfmonWidthDp.key)
+            it.remove(perfmonHeightDp.key)
+            it.remove(refreshMs.key)
+        }
+    }
+
     internal suspend fun resetRecordingAppearance() {
         ds.edit {
             it.remove(recordingWidthDp.key)

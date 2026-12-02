@@ -1,11 +1,6 @@
 package io.github.kernelpilot.ui.screens
 
 import android.content.Intent
-import androidx.core.net.toUri
-import android.provider.Settings as AndroidSettings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -41,8 +36,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -78,7 +71,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -105,7 +97,6 @@ import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Processes
-import io.github.kernelpilot.monitor.PerfMonService
 import io.github.kernelpilot.ui.components.ChartLine
 import io.github.kernelpilot.ui.components.ChartMath
 import io.github.kernelpilot.ui.components.ChartUnit
@@ -163,16 +154,29 @@ internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
 
 /** Pages are composed only while visible, so each tab samples only while shown. */
 @Composable
-fun LiveMonitorScreen(modifier: Modifier = Modifier, onRecording: () -> Unit = {}) {
+fun LiveMonitorScreen(
+    modifier: Modifier = Modifier,
+    onPerfMonOpened: (() -> Unit)? = null,
+    onRecording: () -> Unit = {},
+) {
     // Read the saved tab from the warm in-memory copy for the first frame.
     val app = graph
-    val start = remember { app.liveMonitorStartTab.value }
+    val perfMonPage = MonitorPage.PERFMON.ordinal
+    val start = remember {
+        if (onPerfMonOpened != null) perfMonPage else MonitorPage.fromPreference(app.liveMonitorStartTab.value).ordinal
+    }
     fun toggleCompact(pref: Pref<Boolean>) {
         // A layout preference must survive leaving this destination as soon as it is tapped.
         app.scope.launch(start = CoroutineStart.UNDISPATCHED) { app.settings.toggle(pref) }
     }
     val pages = MonitorPage.entries
-    val pager = rememberPagerState(initialPage = MonitorPage.fromPreference(start).ordinal) { pages.size }
+    val pager = rememberPagerState(initialPage = start) { pages.size }
+    LaunchedEffect(onPerfMonOpened != null) {
+        if (onPerfMonOpened != null) {
+            pager.scrollToPage(perfMonPage)
+            onPerfMonOpened()
+        }
+    }
     val logPage = MonitorPage.LOG.ordinal
     val kernelLog = rememberKernelLogSession(pager.targetPage == logPage)
     ScreenScaffold(
@@ -211,143 +215,13 @@ private fun <T> pref(p: Pref<T>): T {
 }
 
 @Composable
-private fun PerfMonTab(onRecording: () -> Unit) {
-    val preferences by graph.settingsSnapshot.collectAsStateWithLifecycle()
-    val saved = preferences ?: return Loading(Modifier.fillMaxSize())
-    fun <T> value(pref: Pref<T>): T = saved[pref.key] ?: pref.default
-
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val enabled by PerfMonService.running.collectAsStateWithLifecycle()
-    val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (AndroidSettings.canDrawOverlays(ctx)) PerfMonService.start(ctx)
-    }
-    fun <T> set(p: Pref<T>, v: T) = scope.launch { graph.settings.set(p, v) }
-    val refresh = value(Settings.refreshMs)
-    val opacity = value(Settings.perfmonOpacity)
-    DisposableEffect(Unit) {
-        onDispose {
-            PerfMonService.endOpacityPreview()
-            PerfMonService.endSizePreview(true)
-            PerfMonService.endSizePreview(false)
-        }
-    }
-    val width = value(Settings.perfmonWidthDp).takeIf { it > 0 } ?: Settings.perfmonWidthDp.default
-    val height = value(Settings.perfmonHeightDp).takeIf { it > 0 } ?: Settings.perfmonHeightDp.default
-    var intervalSheet by remember { mutableStateOf(false) }
-    var slidersExpanded by rememberSaveable { mutableStateOf(false) }
-    val appearanceMotion = motion
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + Space.l)) {
-        section(R.string.perfmon_app_performance)
-        item("performance_recording") {
-            Segment(0, 1, stringResource(R.string.performance_recording),
-                supporting = stringResource(R.string.performance_recording_summary), onClick = onRecording,
-                trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) })
-        }
-        section(R.string.perfmon_window)
-        item {
-            SwitchSegment(0, 2, stringResource(R.string.perfmon_window), enabled, supporting = stringResource(R.string.perfmon_window_summary), onChange = { on ->
-                if (on && !AndroidSettings.canDrawOverlays(ctx)) {
-                    overlayLauncher.launch(Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${ctx.packageName}".toUri()))
-                } else {
-                    if (on) PerfMonService.start(ctx) else PerfMonService.stop(ctx)
-                }
-            })
-        }
-        item { Segment(1, 2, stringResource(R.string.refresh_interval), supporting = stringResource(R.string.refresh_interval_value, refresh), onClick = { intervalSheet = true }) }
-        section(R.string.appearance)
-        item("perfmon_appearance") {
-            val state = stringResource(if (slidersExpanded) R.string.appearance_expanded else R.string.appearance_collapsed)
-            Column {
-                Segment(0, 1, stringResource(R.string.appearance_sliders),
-                    modifier = Modifier.semantics { stateDescription = state },
-                    onClick = { slidersExpanded = !slidersExpanded },
-                    trailing = { Icon(if (slidersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null) },
-                )
-                Spacer(Modifier.height(Space.xs))
-                AnimatedVisibility(
-                    visible = slidersExpanded,
-                    enter = appearanceMotion.enterExpand(Alignment.Top),
-                    exit = appearanceMotion.exitCollapse(Alignment.Top),
-                ) {
-                    Surface(
-                        // Collapse the gap below the sliders as part of the same animation.
-                        modifier = Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, bottom = Space.xs),
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Column {
-                            SliderRow(stringResource(R.string.window_opacity), opacity, 0.2f..1f, { "${(it * 100).roundToInt()}%" },
-                                onChange = PerfMonService::previewOpacity, horizontalPadding = Space.l) { value ->
-                                scope.launch {
-                                    try {
-                                        graph.settings.set(Settings.perfmonOpacity, PerfMonService.windowOpacity(value))
-                                    } finally {
-                                        PerfMonService.endOpacityPreview(value)
-                                    }
-                                }
-                            }
-                            for (horizontal in listOf(true, false)) {
-                                val label = if (horizontal) R.string.width else R.string.height
-                                val size = if (horizontal) width else height
-                                val range = if (horizontal) 80f..360f else 120f..600f
-                                SliderRow(stringResource(label), size.toFloat(), range, { "${it.roundToInt()} dp" },
-                                    onChange = { PerfMonService.previewSize(horizontal, it.roundToInt()) }, horizontalPadding = Space.l) { value ->
-                                    val dp = value.roundToInt()
-                                    scope.launch {
-                                        try {
-                                            graph.settings.set(if (horizontal) Settings.perfmonWidthDp else Settings.perfmonHeightDp, dp)
-                                        } finally {
-                                            PerfMonService.endSizePreview(horizontal, dp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Segment(0, 1, stringResource(R.string.restore_defaults), onClick = {
-                    scope.launch {
-                        graph.settings.set(Settings.perfmonOpacity, Settings.perfmonOpacity.default)
-                        graph.settings.set(Settings.perfmonWidthDp, Settings.perfmonWidthDp.default)
-                        graph.settings.set(Settings.perfmonHeightDp, Settings.perfmonHeightDp.default)
-                        graph.settings.set(Settings.refreshMs, Settings.refreshMs.default)
-                    }
-                })
-            }
-        }
-        section(R.string.components_visibility)
-        val comps = listOf(
-            Settings.perfmonCpus to R.string.comp_cpus, Settings.perfmonClusters to R.string.comp_clusters, Settings.perfmonFreq to R.string.comp_freq,
-            Settings.perfmonLoad to R.string.comp_load, Settings.perfmonTemp to R.string.comp_temp,
-            Settings.perfmonBatteryTemp to R.string.battery_temperature,
-            Settings.perfmonGpu to R.string.comp_gpu, Settings.perfmonRam to R.string.comp_ram,
-            Settings.perfmonBus to R.string.memory_interconnect,
-            Settings.perfmonFps to R.string.comp_fps,
-            Settings.perfmonPower to R.string.perfmon_power,
-        )
-        itemsIndexed(comps) { i, (p, label) ->
-            val v = value(p)
-            SwitchSegment(i, comps.size, stringResource(label), v, onChange = { set(p, it) },
-                supporting = when (p) {
-                    Settings.perfmonFps -> stringResource(R.string.fps_hint)
-                    Settings.perfmonPower -> stringResource(R.string.perfmon_power_hint)
-                    else -> null
-                })
-        }
-    }
-    if (intervalSheet) ChoiceSheet(stringResource(R.string.refresh_interval), listOf(500L, 1000L, 2000L, 3000L, 5000L), refresh, { "$it ms" },
-        { v -> scope.launch { graph.settings.set(Settings.refreshMs, v) }; intervalSheet = false }, { intervalSheet = false })
-}
-
-@Composable
 fun SliderRow(label: String, current: Float, range: ClosedFloatingPointRange<Float>,
     format: (Float) -> String, onChange: (Float) -> Unit = {},
-    horizontalPadding: Dp = Space.gutter + Space.l, onDone: (Float) -> Unit,
+    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s, onDone: (Float) -> Unit,
 ) {
     val state = remember(range) { SliderState(current, trackRange = range) }
     SideEffect(state, current) { state.value = current }
-    Column(Modifier.padding(horizontal = horizontalPadding, vertical = Space.s)) {
+    Column(Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
         Row {
             Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             SliderReadout(state, format)

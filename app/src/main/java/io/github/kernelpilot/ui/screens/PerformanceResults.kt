@@ -1,12 +1,12 @@
 package io.github.kernelpilot.ui.screens
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.kernelpilot.R
@@ -24,21 +25,14 @@ import io.github.kernelpilot.monitor.recording.MILLI_NS
 import io.github.kernelpilot.monitor.recording.RecordingEnd
 import io.github.kernelpilot.monitor.recording.RecordingStore
 import io.github.kernelpilot.monitor.recording.RecordingSummary
-import io.github.kernelpilot.monitor.recording.recordingClockSteps
-import io.github.kernelpilot.ui.components.ChartLine
-import io.github.kernelpilot.ui.components.ChartMath
-import io.github.kernelpilot.ui.components.ChartUnit
 import io.github.kernelpilot.ui.components.ExpressiveTabs
-import io.github.kernelpilot.ui.components.LineChart
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.SubmenuScaffold
-import io.github.kernelpilot.ui.theme.AppTheme
-import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToLong
+import java.text.NumberFormat
 
 private enum class AnalysisPage(val label: Int) {
     SUMMARY(R.string.recording_summary_tab),
@@ -47,7 +41,9 @@ private enum class AnalysisPage(val label: Int) {
     POWER(R.string.recording_power_tab),
 }
 
-private val temperatureSensors = listOf("CPU" to "cpu", "GPU" to "gpu", "Battery" to "battery")
+internal val temperatureSensors = listOf("CPU" to "cpu", "GPU" to "gpu", "Battery" to "battery")
+
+private data class ChartWindow(val range: LongRange, val series: Map<String, Series>)
 
 @Composable
 internal fun PerformanceResultScreen(id: Long) {
@@ -55,117 +51,122 @@ internal fun PerformanceResultScreen(id: Long) {
     val session = history?.firstOrNull { it.id == id }
     val pages = AnalysisPage.entries
     val pager = rememberPagerState { pages.size }
-    SubmenuScaffold { padding ->
-        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding() + Space.s)) {
-            SubmenuHeading("Recording results")
-            if (session != null) ExpressiveTabs(pager, pages.map { it.label })
-            if (session == null) Box(Modifier.weight(1f).fillMaxWidth().padding(bottom = padding.calculateBottomPadding())) {
+    RecordingScaffold(
+        title = "Recording results",
+        tabs = { if (session != null) ExpressiveTabs(pager, pages.map { it.label }) },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+            if (session == null) {
                 if (history == null) Loading(Modifier.fillMaxSize()) else RecordingNote("This recording is unavailable.")
-            } else {
-                val store = graph.recorder.store
-                val clusterIds = remember(session.id) {
-                    session.averages.keys.filter { it.startsWith("freq.cluster.") }.map { it.substringAfter("freq.cluster.") }
-                        .sortedBy { it.substringBefore(',').toIntOrNull() }
-                }
-                val fallbackClusterNames = remember(clusterIds) {
-                    clusterIds.mapIndexed { index, id -> id to "Cluster ${index + 1}" }.toMap()
-                }
-                val clusterNames by produceState(fallbackClusterNames + session.cpuClusterNames, session.id) {
-                    if (clusterIds.isNotEmpty() && session.cpuClusterNames.isEmpty()) {
-                        val local = graph.topology().clusters.associate { it.cpus.joinToString(",") to it.name }
-                        value = fallbackClusterNames + local
+                return@Column
+            }
+            val store = graph.recorder.store
+            val duration = ((session.durationNs.coerceAtLeast(1) - 1) / MILLI_NS) + 1
+            val timeline = rememberRecordingTimeline(id, duration)
+            val fullRange = remember(duration) { 0L..duration }
+            val selectedRange = timeline.range
+            val overview by produceState(store.cachedOverview(session, 0, duration), id, duration) {
+                if (value == null) value = withContext(Dispatchers.IO) { store.overview(session, 0, duration) }
+            }
+            val fullOverview = overview.takeIf { selectedRange == fullRange }
+            val displayedWindow by produceState<ChartWindow?>(null, id, selectedRange, fullOverview) {
+                if (value?.range != selectedRange) {
+                    val data = if (selectedRange == fullRange) fullOverview else withContext(Dispatchers.IO) {
+                        store.overview(session, selectedRange.first, selectedRange.last)
                     }
+                    if (data != null) value = ChartWindow(selectedRange, data)
                 }
-                val hardwareSelected = pager.targetPage == AnalysisPage.HARDWARE.ordinal
-                val clockKeys = remember(session.id) { session.averages.keys.filter { it.startsWith("freq.") && it != "freq.cpu" }.toSet() }
-                val clockSteps by produceState(session.clockStepsKhz, session.id, hardwareSelected) {
-                    if (hardwareSelected && !value.keys.containsAll(clockKeys)) {
-                        value = withContext(Dispatchers.IO) {
-                            val cpu = if (clockKeys.any { it.startsWith("freq.cluster.") && it !in session.clockStepsKhz }) graph.topology() else null
-                            val gpu = if (clockKeys.any { it.startsWith("freq.gpu") && it !in session.clockStepsKhz }) graph.monitor.gpuNodes() else null
-                            val bus = if (clockKeys.any {
-                                (it == "freq.memory" || it.startsWith("freq.bus.")) && it !in session.clockStepsKhz
-                            }) graph.monitor.busNodes() else null
-                            recordingClockSteps(cpu, gpu, bus) + session.clockStepsKhz
+            }
+            val shown = displayedWindow ?: overview?.let { ChartWindow(fullRange, it) }
+            val overviewSeries = overview?.get("fps") ?: overview?.get("battery.power") ?: overview?.get("load.cpu")
+            val allKeys = remember(overview, session) {
+                val keys = overview.orEmpty().keys + session.averages.keys
+                if (session.frames.p50Ms != null) keys + "ft" else keys
+            }
+            val clusterNames = remember(allKeys, session.cpuClusterNames) { clusterLabels(allKeys, session.cpuClusterNames) }
+            val hardware = remember(allKeys, clusterNames) { hardwarePlots(allKeys, clusterNames) }
+            var category by rememberSaveable(id) { mutableStateOf(HardwareCategory.CPU) }
+            val currentCategory = category.takeIf { it in hardware } ?: hardware.keys.firstOrNull()
+            val active = pager.targetPage == AnalysisPage.FRAMES.ordinal
+            val hasFrameTimes = "ft" in allKeys
+            val frameTimes by produceState<Pair<LongRange, Series>?>(null, id, selectedRange, active, hasFrameTimes) {
+                if (active && hasFrameTimes && value?.first != selectedRange) {
+                    val frames = withContext(Dispatchers.IO) { store.frameTimes(session, selectedRange.first, selectedRange.last) }
+                    value = selectedRange to frames
+                }
+            }
+            val distribution by produceState<RecordingStore.Distribution?>(null, id, active) {
+                if (active && value == null) value = withContext(Dispatchers.IO) { store.distribution(session.id) }
+            }
+            var targetFps by rememberSaveable(id) { mutableStateOf<Double?>(null) }
+
+            HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 0) { index ->
+                val page = pages[index]
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.m,
+                        bottom = padding.calculateBottomPadding() + Space.xl),
+                    verticalArrangement = Arrangement.spacedBy(Space.m),
+                ) {
+                    if (page == AnalysisPage.SUMMARY) {
+                        item("session") { SessionHeading(session) }
+                        item("metrics") { SessionMetrics(session, overview, fullRange) }
+                        item("temperature") { TemperatureSummary(session) }
+                        item("clocks") { AverageClocks(session, clusterNames) }
+                        return@LazyColumn
+                    }
+                    if (page == AnalysisPage.POWER) item("power") { PowerSummary(session) }
+                    if (page == AnalysisPage.HARDWARE && currentCategory != null && hardware.size > 1) {
+                        item("categories") {
+                            RecordingChoices(hardware.keys.toList(), currentCategory, { it.label },
+                                modifier = Modifier.fillMaxWidth(), compact = true) { category = it }
                         }
                     }
-                }
-                var zoom by rememberSaveable { mutableStateOf(false) }
-                var seek by rememberSaveable { mutableFloatStateOf(0f) }
-                var applied by rememberSaveable { mutableFloatStateOf(0f) }
-                val duration = (session.durationNs / MILLI_NS).coerceAtLeast(1)
-                val viewport = if (zoom) minOf(60_000L, duration) else duration
-                val start = ((duration - viewport) * applied).roundToLong()
-                val range = start..(start + viewport)
-                val needsCharts = pager.targetPage != AnalysisPage.SUMMARY.ordinal
-                val graphs by produceState<Pair<LongRange, Map<String, Series>>?>(null, session.id, range, needsCharts) {
-                    if (needsCharts && value?.first != range) {
-                        value = range to withContext(Dispatchers.IO) { store.details(session, range.first, range.last) }
+                    item("window") { TimelineCard(timeline, overviewSeries, compact = page == AnalysisPage.HARDWARE) }
+                    if (page == AnalysisPage.HARDWARE && currentCategory != null) {
+                        item("hardware_summary_${currentCategory.name}") {
+                            HardwareSummary(currentCategory, session, clusterNames)
+                        }
                     }
-                }
-                // Keep the last complete page in place while the new window is read from disk.
-                // The plot and its time axis are swapped together once that read finishes.
-                val displayed = graphs
-                val data = displayed?.second
-
-                HorizontalPager(pager, Modifier.weight(1f)) { index ->
-                    val page = pages[index]
-                    LazyColumn(
-                        Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = padding.calculateBottomPadding() + Space.xl),
-                        verticalArrangement = Arrangement.spacedBy(Space.m),
-                    ) {
-                        if (page == AnalysisPage.SUMMARY) {
-                            item("session") { SessionHeading(session) }
-                            item("frame_rate") { FrameRateSummary(session) }
-                            item("temperatures") { TemperatureSummary(session) }
-                            item("power_summary") { PowerSummary(session) }
-                            item("average_clocks") { AverageClocks(session, clusterNames) }
-                        } else {
-                            if (page == AnalysisPage.POWER) item("power_summary") { PowerSummary(session) }
-                            if (duration > 60_000L) item("window") {
-                                Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Elapsed time", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                        TextButton(onClick = { zoom = !zoom; applied = if (zoom) seek else 0f }) {
-                                            Text(if (zoom) "Full session" else "Zoom to 60 s")
-                                        }
-                                    }
-                                    if (zoom) {
-                                        val previewStart = ((duration - viewport) * seek).roundToLong()
-                                        Text("${recordingElapsed(previewStart)} to ${recordingElapsed(previewStart + viewport)}",
-                                            style = MaterialTheme.typography.bodySmall)
-                                        val slider = remember { SliderState(seek) }
-                                        Slider(state = slider, onValueChange = { slider.value = it; seek = it },
-                                            onValueChangeFinished = { applied = seek })
-                                    }
-                                }
+                    val plots = when (page) {
+                        AnalysisPage.FRAMES -> framePlots
+                        AnalysisPage.HARDWARE -> hardware[currentCategory].orEmpty()
+                        AnalysisPage.POWER -> powerPlots
+                        AnalysisPage.SUMMARY -> emptyList()
+                    }.filter { plot -> plot.metrics.any { it.first in allKeys } }
+                    if (shown == null) {
+                        item("plot_loading") { Loading(Modifier.fillMaxWidth().height(100.dp)) }
+                    } else if (plots.isEmpty()) {
+                        item("plot_unavailable") {
+                            RecordingSurface {
+                                Text(when (page) {
+                                    AnalysisPage.FRAMES -> "No frame history was recorded."
+                                    AnalysisPage.HARDWARE -> "No hardware samples were recorded."
+                                    else -> "No battery discharge samples were recorded."
+                                }, style = MaterialTheme.typography.bodyMedium)
                             }
-                            if (data == null) item("loading_charts") { Loading(Modifier.fillMaxWidth().height(140.dp)) }
-                            else {
-                                val plots = plotsFor(page, data, clusterNames).filter { plot -> plot.metrics.any { it.first in data } }
-                                val noData = when (page) {
-                                    AnalysisPage.FRAMES -> "No frame history in this range. FPS history requires full one-second windows."
-                                    AnalysisPage.HARDWARE -> "No hardware samples in this range."
-                                    AnalysisPage.POWER -> "No discharge readings in this range.".takeIf { session.power.peakWatts != null }
-                                    AnalysisPage.SUMMARY -> null
-                                }
-                                if (plots.isEmpty() && noData != null) item("unavailable") {
-                                    Text(noData, style = MaterialTheme.typography.bodyMedium)
-                                }
-                                plots.forEach { plot ->
-                                    item(plot.title) { RecordingPlot(plot, data, displayed.first, session, clockSteps) }
-                                }
+                        }
+                    } else {
+                        plots.forEach { plot ->
+                            item("plot_${plot.title}") {
+                                val readsFrameTimes = plot == framePlots.last()
+                                val framesInWindow = frameTimes?.second
+                                val plotRange = if (readsFrameTimes) frameTimes?.first ?: shown.range else shown.range
+                                val series = if (readsFrameTimes) remember(framesInWindow) {
+                                    framesInWindow?.takeIf { data -> data.values.any(Float::isFinite) }
+                                        ?.let { mapOf("ft" to it) }.orEmpty()
+                                } else shown.series
+                                RecordingPlot(plot, series, plotRange, session, clusterNames, timeline,
+                                    targetFps, onTargetFps = { targetFps = it },
+                                    loading = plotRange != selectedRange || (readsFrameTimes && framesInWindow == null))
                             }
-                            if (page == AnalysisPage.FRAMES) {
-                                item("frame_intervals") { FrameTimeSummary(session) }
-                                item("distribution") {
-                                    val distribution by produceState<RecordingStore.Distribution?>(null, session.id) {
-                                        value = withContext(Dispatchers.IO) { store.distribution(session.id) }
-                                    }
-                                    distribution?.takeIf { it.counts.any { count -> count > 0 } }?.let { FrameDistribution(it) }
-                                }
-                            }
+                        }
+                    }
+                    if (page == AnalysisPage.FRAMES) {
+                        item("percentiles") { FramePercentiles(session) }
+                        item("long_intervals") { LongIntervals(session) }
+                        distribution?.takeIf { it.counts.any { count -> count > 0 } }?.let {
+                            item("distribution") { FrameDistribution(it) }
                         }
                     }
                 }
@@ -195,104 +196,174 @@ private fun SessionHeading(session: RecordingSummary) {
 }
 
 @Composable
-private fun FrameRateSummary(session: RecordingSummary) {
+private fun SessionMetrics(session: RecordingSummary, data: Map<String, Series>?, range: LongRange) {
     val frames = session.frames
-    val colors = MaterialTheme.colorScheme
-    Surface(shape = MaterialTheme.shapes.extraLarge, color = colors.primaryContainer) {
-        Column(Modifier.fillMaxWidth().padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.m)) {
-            Column {
-                Text("Average FPS", style = MaterialTheme.typography.titleMedium)
-                Text(recordingNumber(frames.averageFps), style = MaterialTheme.typography.displayMedium)
+    RecordingSurface(tonal = true, spacing = Space.m) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+            HeadlineMetric("Average FPS", recordingNumber(frames.averageFps), Modifier.weight(1f)) {
+                RecordingSparkline(data?.get("fps"), range, Modifier.fillMaxWidth().height(25.dp))
             }
-            HorizontalDivider(color = colors.onPrimaryContainer.copy(alpha = 0.20f))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                MetricValue("1% low", recordingNumber(frames.low1), Modifier.weight(1f))
-                MetricValue("0.1% low", recordingNumber(frames.low01), Modifier.weight(1f))
-                MetricValue("Min / max FPS", frames.minFps?.let { "$it / ${frames.maxFps}" } ?: "—", Modifier.weight(1.15f))
+            HeadlineMetric("Average power", recordingMeasure(session.power.averageWatts, "W", 2), Modifier.weight(1f)) {
+                RecordingSparkline(data?.get("battery.power"), range, Modifier.fillMaxWidth().height(25.dp))
             }
-            if (frames.measuredNs == 0L) {
-                Text("No presentation timestamps were available.", style = MaterialTheme.typography.bodySmall)
-            } else {
-                val coverage = if (session.durationNs > 0) " · ${(100.0 * frames.measuredNs / session.durationNs).toInt()}% time covered" else ""
-                Text("${String.format("%,d", frames.count)} frames$coverage", style = MaterialTheme.typography.bodySmall)
-            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            RecordingMetric("1% low (P99)", recordingNumber(frames.low1), Modifier.weight(1f))
+            RecordingMetric("0.1% low (P99.9)", recordingNumber(frames.low01), Modifier.weight(1f))
+            RecordingMetric("Min / max FPS", frames.minFps?.let { "$it / ${frames.maxFps}" } ?: "—", Modifier.weight(1f))
+        }
+        if (frames.low1 != null || frames.low01 != null) {
+            Text("FPS lows are the inverse of the frame-time percentiles.", style = MaterialTheme.typography.labelSmall)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            val coverage = if (session.durationNs > 0) " · ${(100.0 * frames.measuredNs / session.durationNs).toInt()}% coverage" else ""
+            val frameNote = if (frames.measuredNs > 0) "${recordingCount(frames.count)} frames$coverage"
+                else "Frame data unavailable"
+            Text(frameNote, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Text("Peak ${recordingMeasure(session.power.peakWatts, "W", 2)}",
+                style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End)
         }
     }
 }
 
 @Composable
-private fun TemperatureSummary(session: RecordingSummary) {
+private fun HeadlineMetric(label: String, value: String, modifier: Modifier = Modifier, detail: @Composable () -> Unit = {}) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+        Text(label, style = MaterialTheme.typography.titleSmall)
+        Text(value, style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"))
+        detail()
+    }
+}
+
+@Composable
+private fun TemperatureSummary(session: RecordingSummary, colored: Boolean = false) {
+    val standard = temperatureSensors.map { (label, key) -> "temp.$key" to label }
+    val extra = (session.averages.keys + session.peaks.keys).asSequence()
+        .filter { it.startsWith("temp.") && standard.none { sensor -> sensor.first == it } }.distinct().sorted()
+        .map { it to sensorLabel(it.substringAfter("temp.")) }.toList()
     AnalysisPanel("Temperatures") {
-        ReadingRow("", "Average", "Peak", header = true)
-        temperatureSensors.forEach { (label, key) ->
-            ReadingRow(label, recordingMeasure(session.averages["temp.$key"], "°C"), recordingMeasure(session.peaks["temp.$key"], "°C"))
+        (standard + extra).chunked(3).forEach { metrics ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                metrics.forEach { (key, label) ->
+                    val color = if (colored) recordingSeriesColor(key, emptyMap()) else LocalContentColor.current
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        RecordingMetric(label, recordingMeasure(session.averages[key], "°C"), valueColor = color, large = true)
+                        Text("Peak ${recordingMeasure(session.peaks[key], "°C")}", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun PowerSummary(session: RecordingSummary) {
-    AnalysisPanel("Power usage") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-            MetricValue("Average", recordingMeasure(session.power.averageWatts, "W", 2), Modifier.weight(1f))
-            MetricValue("Peak", recordingMeasure(session.power.peakWatts, "W", 2), Modifier.weight(1f))
+    val power = session.power
+    RecordingSurface(tonal = true, spacing = Space.m) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            HeadlineMetric("Average power", recordingMeasure(power.averageWatts, "W", 2), Modifier.weight(1f))
+            Icon(Icons.Rounded.Bolt, null)
         }
-        Text(
-            if (session.power.peakWatts == null) "Discharge power is unavailable while charging or when the device provides no reading."
-            else "Whole-device power measured during battery discharge.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+            RecordingMetric("Peak power", recordingMeasure(power.peakWatts, "W", 2), Modifier.weight(1f), large = true)
+            val energy = power.joules ?: power.observedJoules
+            RecordingMetric(if (power.joules == null && energy != null) "Measured periods" else "Estimated energy",
+                energy?.let { "≈${recordingMeasure(it / 3600, "Wh", 3)}" } ?: "—", Modifier.weight(1f), large = true)
+        }
+        Text("Whole-device battery discharge", style = MaterialTheme.typography.bodySmall)
+        if (power.joules == null) {
+            Text(if (power.observedJoules != null) "Energy covers ${recordingElapsed(power.observedNs / MILLI_NS)} of valid discharge readings."
+                else "Discharge energy is unavailable without consecutive valid readings.",
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
 @Composable
-private fun FrameTimeSummary(session: RecordingSummary) {
-    val stats = session.frames
-    AnalysisPanel("Frame time statistics") {
-        ReadingRow("Median", recordingMeasure(stats.p50Ms, "ms", 2))
-        ReadingRow("P95", recordingMeasure(stats.p95Ms, "ms", 2))
-        ReadingRow("P99", recordingMeasure(stats.p99Ms, "ms", 2))
-        ReadingRow("P99.9", recordingMeasure(stats.p999Ms, "ms", 2))
-        HorizontalDivider()
-        ReadingRow("Frame-time spread (P95 − median)", frameTimeSpread(stats.spreadMs))
-        ReadingRow("Longest interval", recordingMeasure(stats.longestMs, "ms", 2))
-        ReadingRow("Long intervals", stats.longFrames?.toString() ?: "—")
-        if (stats.longFrames != null && stats.measuredNs > 0) {
-            ReadingRow("Long intervals per minute", recordingNumber(stats.longFrames * 60_000_000_000.0 / stats.measuredNs))
-            ReadingRow("Combined duration", recordingMeasure(stats.longFrameMs, "ms"))
+private fun FramePercentiles(session: RecordingSummary) {
+    val frames = session.frames
+    AnalysisPanel("Frame-time statistics", "Full session") {
+        MetricPairs(listOf(
+            "Median" to recordingMeasure(frames.p50Ms, "ms", 2),
+            "P95" to recordingMeasure(frames.p95Ms, "ms", 2),
+            "P99" to recordingMeasure(frames.p99Ms, "ms", 2),
+            "P99.9" to recordingMeasure(frames.p999Ms, "ms", 2),
+        ))
+    }
+}
+
+@Composable
+private fun LongIntervals(session: RecordingSummary) {
+    val frames = session.frames
+    val perMinute = frames.longFrames?.takeIf { frames.measuredNs > 0 }?.let { it * 60_000_000_000.0 / frames.measuredNs }
+    AnalysisPanel("Long frame intervals", "Full session") {
+        MetricPairs(listOf(
+            "Long intervals" to (frames.longFrames?.let(::recordingCount) ?: "—"),
+            "Per covered minute" to recordingNumber(perMinute),
+            "Longest interval" to recordingMeasure(frames.longestMs, "ms", 2),
+            "Combined duration" to recordingMeasure(frames.longFrameMs, "ms"),
+        ))
+        ReadingRow("Frame-time spread (P95 − median)", frameTimeSpread(frames.spreadMs))
+    }
+}
+
+@Composable
+private fun MetricPairs(values: List<Pair<String, String>>) {
+    values.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+            pair.forEach { (label, value) -> RecordingMetric(label, value, Modifier.weight(1f)) }
         }
     }
 }
 
 @Composable
 private fun AverageClocks(session: RecordingSummary, clusterNames: Map<String, String>) {
-    val averages = session.averages
-    val clocks = buildList {
-        fun addClock(label: String, key: String) { averages[key]?.let { add(label to it) } }
-        addClock("CPU average", "freq.cpu")
-        val ids = averages.keys.filter { it.startsWith("freq.cluster.") }.map { it.substringAfter("freq.cluster.") }
-            .sortedBy { it.substringBefore(',').toIntOrNull() }
-        ids.forEachIndexed { index, id ->
-            addClock(clusterNames[id] ?: "Cluster ${index + 1}", "freq.cluster.$id")
-        }
-        addClock("GPU", "freq.gpu")
-        addClock("GPU stack", "freq.gpuStack")
-        addClock("DDR / MIF", "freq.memory")
-        averages.keys.filter { it.startsWith("freq.bus.") }.sorted().forEach { addClock(it.substringAfterLast('.'), it) }
+    fun clockLabel(key: String) = when (key) {
+        "freq.cpu" -> "CPU average"
+        "freq.gpu" -> "GPU"
+        "freq.gpuStack" -> "GPU stack"
+        "freq.memory" -> "DDR / MIF"
+        else -> clusterNames[key.substringAfter("freq.cluster.")] ?: sensorLabel(key.substringAfterLast('.'))
     }
-    if (clocks.isNotEmpty()) AnalysisPanel("Average frequencies") {
-        clocks.forEach { (label, value) -> ReadingRow(label, recordingMeasure(value / 1000, "MHz", 0)) }
+    val clocks = remember(session, clusterNames) {
+        val keys = listOf("freq.cpu") + clusterNames.keys.map { "freq.cluster.$it" } +
+            listOf("freq.gpu", "freq.gpuStack", "freq.memory") + session.averages.keys.filter { it.startsWith("freq.bus.") }.sorted()
+        keys.mapNotNull { key -> session.averages[key]?.let { Triple(key, clockLabel(key), it) } }
+    }
+    if (clocks.isEmpty()) return
+    AnalysisPanel("Average frequencies", "MHz") {
+        clocks.forEach { (key, label, value) ->
+            val max = session.clockStepsKhz[key]?.maxOrNull()?.toDouble()?.takeIf { it >= value }
+                ?: session.peaks[key]?.takeIf { it > 0 && it >= value }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                Text(label, Modifier.weight(1.3f), style = MaterialTheme.typography.bodyMedium)
+                val color = MaterialTheme.colorScheme.primary
+                val track = MaterialTheme.colorScheme.surfaceContainerHighest
+                Canvas(Modifier.weight(1.6f).height(7.dp)) {
+                    if (max != null && max > 0) {
+                        val radius = CornerRadius(size.height / 2)
+                        drawRoundRect(track, cornerRadius = radius)
+                        drawRoundRect(color, size = Size((size.width * value / max).toFloat().coerceIn(0f, size.width), size.height),
+                            cornerRadius = radius)
+                    }
+                }
+                Text(recordingNumber(value / 1000, 0), Modifier.weight(.65f), style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.End)
+            }
+        }
     }
 }
 
 @Composable
-private fun AnalysisPanel(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
+internal fun AnalysisPanel(title: String, trailing: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    RecordingSurface {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            trailing?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        content()
     }
 }
 
@@ -309,128 +380,71 @@ private fun ReadingRow(label: String, first: String, second: String? = null, hea
 
 private fun frameTimeSpread(value: Double?) = recordingMeasure(value, "ms", if ((value ?: 0.0) < 1) 3 else 1)
 
-private data class Plot(val title: String, val unit: ChartUnit, val metrics: List<Pair<String, String>>) {
-    constructor(title: String, unit: ChartUnit, vararg metrics: Pair<String, String>) : this(title, unit, metrics.toList())
-}
-
-private fun plotsFor(page: AnalysisPage, data: Map<String, Series>, clusterNames: Map<String, String>): List<Plot> = when (page) {
-    AnalysisPage.SUMMARY -> emptyList()
-    AnalysisPage.FRAMES -> listOf(
-        Plot("FPS", ChartUnit.FPS, "fps" to "FPS"),
-        Plot("Frame times", ChartUnit.MS, "ft" to "Frame time"),
-    )
-    AnalysisPage.HARDWARE -> {
-        fun labels(prefix: String, names: Map<String, String> = emptyMap()): List<Pair<String, String>> {
-            val ids = data.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
-            val ordered = if (prefix.endsWith(".cluster.")) ids.sortedBy { it.substringBefore(',').toIntOrNull() } else ids.sorted()
-            return ordered.mapIndexed { index, id ->
-                "$prefix$id" to (names[id] ?: if (prefix.endsWith(".cluster.")) "Cluster ${index + 1}" else id)
-            }
-        }
-        listOf(
-            Plot("Temperatures", ChartUnit.CELSIUS, temperatureSensors.map { (name, key) -> "temp.$key" to name }),
-            Plot("CPU clocks", ChartUnit.KHZ, labels("freq.cluster.", clusterNames).ifEmpty { listOf("freq.cpu" to "CPU") }),
-            Plot("CPU utilization", ChartUnit.PERCENT, listOf("load.cpu" to "Total") + labels("load.cluster.", clusterNames)),
-            Plot("GPU frequency", ChartUnit.KHZ, "freq.gpu" to "Current",
-                "freq.gpuFloor" to "Min freq", "freq.gpuCeiling" to "Max freq",
-                "freq.gpuThermalCeiling" to "Thermal max freq"),
-            Plot("GPU stack frequency", ChartUnit.KHZ, "freq.gpuStack" to "GPU stack"),
-            Plot("GPU utilization", ChartUnit.PERCENT, "load.gpu" to "GPU"),
-            Plot("Memory usage", ChartUnit.BYTES, "memory.ram" to "RAM", "memory.swap" to "Swap", "memory.zram" to "ZRAM"),
-            Plot("DDR / MIF frequency", ChartUnit.KHZ, "freq.memory" to "DDR / MIF"),
-            Plot("Interconnect frequencies", ChartUnit.KHZ, labels("freq.bus.")),
-            Plot("Memory transfer rate", ChartUnit.MTS, "rate.memory" to "DDR"),
-            Plot("Memory bandwidth", ChartUnit.MBPS, "bandwidth.memory" to "DDR"),
-            Plot("Cache bandwidth votes", ChartUnit.MBPS, labels("bandwidth.bus.")),
-        )
-    }
-    AnalysisPage.POWER -> listOf(Plot("Power usage over time", ChartUnit.WATTS, "battery.power" to "Power usage"))
-}
-
-@Composable
-private fun RecordingPlot(
-    plot: Plot, data: Map<String, Series>, range: LongRange, session: RecordingSummary, clockSteps: Map<String, List<Long>>,
-) {
-    val colors = MaterialTheme.colorScheme
-    val palette = listOf(colors.primary, AppTheme.ext.success, AppTheme.ext.warning, colors.error, colors.tertiary, colors.outline)
-    val reduced = LocalReducedMotion.current
-    val peakFps = session.frames.maxFps
-    var zoomFrameTimes by rememberSaveable { mutableStateOf(false) }
-    val ceiling = if (plot.unit == ChartUnit.MS) with(session.frames) {
-        ChartMath.frameTimeZoomCeiling(p50Ms, p95Ms, longestMs)
-    } else null
-    val activeCeiling = ceiling.takeIf { zoomFrameTimes }
-    val peakTemp = if (plot.unit == ChartUnit.CELSIUS) plot.metrics.mapNotNull { (key, _) -> session.peaks[key] }.maxOrNull() else null
-    val visibleSeries = remember(plot, data) {
-        plot.metrics.mapNotNull { (key, label) -> data[key]?.let { Triple(key, label, it) } }
-    }
-    Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(plot.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (plot.unit == ChartUnit.FPS && peakFps != null) {
-                    Text("Peak $peakFps FPS", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                }
-            }
-            if (ceiling != null) {
-                FilterChip(
-                    selected = zoomFrameTimes,
-                    onClick = { zoomFrameTimes = !zoomFrameTimes },
-                    label = { Text("Zoom frame times") },
-                )
-                if (activeCeiling != null) {
-                    Text(
-                        "Spikes above ${recordingMeasure(activeCeiling, "ms", 0)} are marked at the top.",
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    )
-                }
-            }
-            Crossfade(
-                targetState = Triple(range, visibleSeries, activeCeiling),
-                modifier = Modifier.fillMaxWidth().height(190.dp),
-                animationSpec = if (reduced) MaterialTheme.motionScheme.fastEffectsSpec() else tween(180),
-                label = "Recording chart interval",
-            ) { (chartRange, series, frameTimeCeiling) ->
-                val lines = series.mapIndexed { i, (_, label, points) -> ChartLine(label, palette[i % palette.size]) { points } }
-                LineChart(plot.title, lines, plot.unit, chartRange.last - chartRange.first,
-                    Modifier.fillMaxSize(), showSummary = false, elapsedRange = chartRange,
-                    sessionPeakFps = peakFps, frameTimeBudgets = plot.unit == ChartUnit.MS,
-                    frameTimeCeilingMs = frameTimeCeiling,
-                    supportedClockSteps = series.flatMap { (key, _, _) -> clockSteps[key].orEmpty() },
-                    sessionPeakCelsius = peakTemp)
-            }
-        }
-    }
-}
-
 @Composable
 private fun FrameDistribution(distribution: RecordingStore.Distribution) {
     val colors = MaterialTheme.colorScheme
     val counts = distribution.counts
     val largest = counts.maxOrNull()?.coerceAtLeast(1) ?: 1
-    Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Text("Frame-time distribution", style = MaterialTheme.typography.titleMedium)
-            Text("Number of intervals in each range", style = MaterialTheme.typography.bodySmall)
-            counts.forEachIndexed { i, count ->
-                val lower = distribution.limits.getOrNull(i - 1)
-                val upper = distribution.limits.getOrNull(i)
-                val label = when {
-                    lower == null -> "≤$upper ms"
-                    upper == null -> ">$lower ms"
-                    else -> ">$lower–$upper ms"
+    val dominant = counts.indexOf(largest)
+    val ratio = largest.toDouble() / counts.sum()
+    fun label(index: Int): String {
+        val lower = distribution.limits.getOrNull(index - 1)
+        val upper = distribution.limits.getOrNull(index)
+        return when {
+            lower == null -> "≤$upper ms"
+            upper == null -> ">$lower ms"
+            else -> ">$lower–$upper ms"
+        }
+    }
+    AnalysisPanel("Frame-time distribution", "Full session") {
+        LinearProgressIndicator(progress = { ratio.toFloat() }, modifier = Modifier.fillMaxWidth())
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Text("${recordingNumber(ratio * 100, 2)}%", style = MaterialTheme.typography.headlineSmall)
+            Text("of intervals in ${label(dominant)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        counts.forEachIndexed { index, count ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                Text(label(index), Modifier.weight(1.25f), style = MaterialTheme.typography.labelMedium)
+                Canvas(Modifier.weight(2f).height(7.dp)) {
+                    val radius = CornerRadius(size.height / 2)
+                    drawRoundRect(colors.surfaceContainerHighest, cornerRadius = radius)
+                    if (count > 0) drawRoundRect(colors.primary, Offset.Zero,
+                        Size((size.width * count / largest).coerceAtLeast(1.dp.toPx()), size.height), radius)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Text(label, Modifier.weight(1.25f), style = MaterialTheme.typography.labelSmall)
-                    Canvas(Modifier.weight(2f).height(8.dp)) {
-                        val radius = CornerRadius(size.height / 2)
-                        drawRoundRect(colors.surfaceContainerHighest, cornerRadius = radius)
-                        if (count > 0) drawRoundRect(colors.primary, Offset.Zero, Size(size.width * count / largest, size.height), radius)
+                Text(recordingCount(count), Modifier.weight(.8f), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End)
+            }
+        }
+    }
+}
+
+private fun recordingCount(value: Long) = NumberFormat.getIntegerInstance().format(value)
+
+internal fun sensorLabel(value: String): String =
+    value.replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+@Composable
+private fun HardwareSummary(category: HardwareCategory, session: RecordingSummary, clusters: Map<String, String>) {
+    val average = session.averages
+    fun mhz(key: String) = recordingMeasure(average[key]?.div(1_000), "MHz", 0)
+    when (category) {
+        HardwareCategory.CPU -> AnalysisPanel("Average frequencies", "Full session") {
+            val metrics = clusters.map { (id, label) -> "freq.cluster.$id" to label }
+                .filter { (key, _) -> key in average }.ifEmpty { listOf("freq.cpu" to "CPU average") }
+            metrics.chunked(3).forEach { group ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    group.forEach { (key, label) ->
+                        RecordingMetric(label, mhz(key), Modifier.weight(1f), recordingSeriesColor(key, clusters))
                     }
-                    Text(count.toString(), Modifier.weight(.8f), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
+        HardwareCategory.GPU -> AnalysisPanel("GPU frequencies", "Full session") {
+            MetricPairs(listOf("Average frequency" to mhz("freq.gpu"), "Thermal limit average" to mhz("freq.gpuThermalCeiling")))
+        }
+        HardwareCategory.MEMORY -> if ("freq.memory" in average) AnalysisPanel("DDR / MIF average", "Full session") {
+            Text(mhz("freq.memory"), style = MaterialTheme.typography.headlineSmall)
+        }
+        HardwareCategory.THERMALS -> TemperatureSummary(session, colored = true)
     }
 }
 
@@ -474,8 +488,8 @@ internal fun PerformanceComparisonScreen(first: Long, second: Long) {
                 AnalysisPanel("Frame performance") {
                     ReadingRow("", "First", "Second", header = true)
                     ReadingRow("Average FPS", recordingNumber(a.frames.averageFps), recordingNumber(b.frames.averageFps))
-                    ReadingRow("1% low", recordingNumber(a.frames.low1), recordingNumber(b.frames.low1))
-                    ReadingRow("0.1% low", recordingNumber(a.frames.low01), recordingNumber(b.frames.low01))
+                    ReadingRow("1% low (P99)", recordingNumber(a.frames.low1), recordingNumber(b.frames.low1))
+                    ReadingRow("0.1% low (P99.9)", recordingNumber(a.frames.low01), recordingNumber(b.frames.low01))
                     ReadingRow("Frame-time spread", frameTimeSpread(a.frames.spreadMs), frameTimeSpread(b.frames.spreadMs))
                     ReadingRow("Longest interval", recordingMeasure(a.frames.longestMs, "ms"), recordingMeasure(b.frames.longestMs, "ms"))
                 }
@@ -497,13 +511,5 @@ internal fun PerformanceComparisonScreen(first: Long, second: Long) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MetricValue(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        Text(value, style = MaterialTheme.typography.titleMedium)
-        Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }

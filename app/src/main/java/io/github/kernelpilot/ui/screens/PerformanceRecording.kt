@@ -6,15 +6,18 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
@@ -24,52 +27,43 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
-import io.github.kernelpilot.data.Pref
-import io.github.kernelpilot.data.RecordingOverlayAppearance
-import io.github.kernelpilot.data.Settings as AppSettings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.PerfMonService
 import io.github.kernelpilot.monitor.recording.MILLI_NS
-import io.github.kernelpilot.monitor.recording.RecorderStatus
 import io.github.kernelpilot.monitor.recording.RecordingEnd
-import io.github.kernelpilot.monitor.recording.RecordingPhase
 import io.github.kernelpilot.monitor.recording.RecordingSummary
-import io.github.kernelpilot.ui.components.AppSwitch
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.SubmenuHeading
-import io.github.kernelpilot.ui.components.SubmenuScaffold
-import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.theme.Space
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
+import java.text.SimpleDateFormat
+import android.util.LruCache
 import java.util.Date
 import java.util.Locale
-import kotlin.math.roundToInt
 
 @Composable
 internal fun PerformanceRecordingScreen(onResult: (Long) -> Unit, onCompare: (Long, Long) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by graph.recorder.status.collectAsStateWithLifecycle()
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val sessions = recordingHistory()
     val pager = rememberPagerState { 2 }
@@ -103,34 +97,26 @@ internal fun PerformanceRecordingScreen(onResult: (Long) -> Unit, onCompare: (Lo
         }
     }
 
-    SubmenuScaffold { padding ->
-        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding() + Space.s)) {
-            SubmenuHeading(stringResource(R.string.performance_recording))
-            ExpressiveTabs(pager, listOf(R.string.recording_setup_tab, R.string.recording_history_tab))
+    RecordingScaffold(
+        title = stringResource(R.string.performance_recording),
+        tabs = { ExpressiveTabs(pager, listOf(R.string.recording_setup_tab, R.string.recording_history_tab)) },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             HorizontalPager(pager, Modifier.weight(1f)) { page ->
                 if (page == 0) {
                     LazyColumn(
                         Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = Space.l, bottom = LocalToolbarClearance.current + Space.xl),
-                        verticalArrangement = Arrangement.spacedBy(Space.l),
+                        contentPadding = PaddingValues(
+                            start = Space.gutter, end = Space.gutter, top = Space.s,
+                            bottom = padding.calculateBottomPadding() + Space.s,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(Space.m),
                     ) {
-                        item("target") {
-                            RecordingSetup(
-                                state, root, error, onEnable = ::openOverlay,
-                                onDismiss = { PerfMonService.dismissRecorder(context) },
-                            )
+                        item("overlay") {
+                            RecordingOverlayCard(root, error, onEnable = ::openOverlay,
+                                onDismiss = { PerfMonService.dismissRecorder(context) })
                         }
-                        sessions?.firstOrNull()?.let { latest ->
-                            item("latest") {
-                                Segment(
-                                    0, 1, "Latest recording",
-                                    supporting = "${latest.target.label} · ${recordingElapsed(latest.durationNs / MILLI_NS)} · ${recordingDate(latest.createdAt)}",
-                                    trailing = { Icon(Icons.Rounded.ChevronRight, null) },
-                                    onClick = { onResult(latest.id) },
-                                )
-                            }
-                        }
-                        item("appearance") { RecordingAppearanceSettings() }
+                        item("appearance") { RecordingAppearanceCard() }
                     }
                 } else {
                     RecordingHistoryList(sessions, onResult, onCompare) { deleteId = it }
@@ -155,124 +141,65 @@ internal fun PerformanceRecordingScreen(onResult: (Long) -> Unit, onCompare: (Lo
 }
 
 @Composable
-private fun RecordingSetup(state: RecorderStatus, root: RootState, error: String?, onEnable: () -> Unit, onDismiss: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colors.primaryContainer,
-    ) {
-        Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.m)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                RecordingIcon(state.target?.packageName.takeIf { state.enabled }, 44)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (state.phase == RecordingPhase.RECORDING) state.target?.label ?: "Recording overlay"
-                        else "Recording overlay",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(when (state.phase) {
-                        RecordingPhase.STARTING -> "Finding the foreground app"
-                        RecordingPhase.RECORDING -> "Recording · ${recordingElapsed(state.elapsedMs)}"
-                        RecordingPhase.SAVING -> "Saving recording"
-                        RecordingPhase.IDLE -> if (state.enabled) {
-                            state.lastEnd?.let { "${recordingEndLabel(it)} · Overlay ready" } ?: "Overlay ready"
-                        } else "Open an app or game, then tap Play to record it."
-                    }, style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Button(
-                onClick = if (state.enabled) onDismiss else onEnable,
-                enabled = state.phase != RecordingPhase.SAVING && (state.enabled || root != RootState.CHECKING),
-            ) {
-                Text(if (state.enabled) stringResource(R.string.recording_close_overlay) else "Enable overlay")
-            }
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+internal fun RecordingScaffold(
+    title: String,
+    tabs: @Composable () -> Unit,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    ScreenScaffold(belowBar = {
+        Column(Modifier.fillMaxWidth().padding(top = Space.s)) {
+            SubmenuHeading(title)
+            tabs()
+        }
+    }) { padding ->
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            content(padding)
         }
     }
 }
 
 @Composable
-private fun RecordingAppearanceSettings() {
-    val prefs by graph.settingsSnapshot.collectAsStateWithLifecycle()
-    val saved = RecordingOverlayAppearance.from(prefs)
-    val dynamic = prefs?.get(AppSettings.dynamicColor.key) ?: AppSettings.dynamicColor.default
-    val theme = prefs?.get(AppSettings.theme.key) ?: AppSettings.theme.default
-    var width by remember(saved.widthDp) { mutableIntStateOf(saved.widthDp) }
-    var height by remember(saved.heightDp) { mutableIntStateOf(saved.heightDp) }
-    var opacity by remember(saved.opacity) { mutableFloatStateOf(saved.opacity) }
-    fun <T> save(pref: Pref<T>, value: T) {
-        graph.scope.launch(start = CoroutineStart.UNDISPATCHED) { graph.settings.set(pref, value) }
+internal fun RecordingSection(title: String, trailing: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary)
+        trailing()
     }
+}
 
+@Composable
+internal fun RecordingSurface(
+    modifier: Modifier = Modifier,
+    tonal: Boolean = false,
+    spacing: androidx.compose.ui.unit.Dp = Space.s,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Recording overlay", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = {
-                width = AppSettings.recordingWidthDp.default
-                height = AppSettings.recordingHeightDp.default
-                opacity = AppSettings.recordingOpacity.default
-                graph.scope.launch { graph.settings.resetRecordingAppearance() }
-            }) { Text("Reset") }
-        }
-        Surface(shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainer) {
-            Column(Modifier.fillMaxWidth().padding(Space.m)) {
-                Text("Preview", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(Space.s))
-                Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh) {
-                    BoxWithConstraints(
-                        Modifier.fillMaxWidth().height(112.dp).background(
-                            Brush.horizontalGradient(listOf(colors.secondaryContainer, colors.tertiaryContainer)),
-                        ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AndroidView(
-                            modifier = Modifier.size(width.dp.coerceAtMost(maxWidth), height.dp),
-                            factory = { ctx ->
-                                PerfMonService.OverlayView(ctx).apply {
-                                    importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                                    recording = RecorderStatus(phase = RecordingPhase.RECORDING, elapsedMs = 12_000, fps = 120f)
-                                    contentDescription = null
-                                }
-                            },
-                            update = { view ->
-                                view.setPalette(dynamic, theme)
-                                view.recordingBackgroundOpacity = opacity
-                                view.fpsOnly = saved.fpsOnly
-                            },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(Space.m))
-                Row(
-                    Modifier.fillMaxWidth().toggleable(
-                        value = saved.fpsOnly, role = Role.Switch, onValueChange = { save(AppSettings.recordingFpsOnly, it) },
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.m),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("FPS only", style = MaterialTheme.typography.titleMedium)
-                        Text("Hide the timer and keep Play / Stop", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    AppSwitch(checked = saved.fpsOnly, onCheckedChange = null)
-                }
-                Spacer(Modifier.height(Space.m))
-                val widths = RecordingOverlayAppearance.widthRange
-                val heights = RecordingOverlayAppearance.heightRange
-                SliderRow("Width", saved.widthDp.toFloat(), widths.first.toFloat()..widths.last.toFloat(),
-                    { "${it.roundToInt()} dp" }, onChange = { width = it.roundToInt() }, horizontalPadding = 0.dp) {
-                    save(AppSettings.recordingWidthDp, it.roundToInt())
-                }
-                SliderRow("Height", saved.heightDp.toFloat(), heights.first.toFloat()..heights.last.toFloat(),
-                    { "${it.roundToInt()} dp" }, onChange = { height = it.roundToInt() }, horizontalPadding = 0.dp) {
-                    save(AppSettings.recordingHeightDp, it.roundToInt())
-                }
-                SliderRow("Background opacity", saved.opacity, RecordingOverlayAppearance.opacityRange,
-                    { "${(it * 100).roundToInt()}%" }, onChange = { opacity = it }, horizontalPadding = 0.dp) {
-                    save(AppSettings.recordingOpacity, (it * 100).roundToInt() / 100f)
-                }
+    Surface(modifier.fillMaxWidth(), shape = if (tonal) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.large,
+        color = if (tonal) colors.primaryContainer else colors.surfaceContainer,
+        contentColor = if (tonal) colors.onPrimaryContainer else colors.onSurface) {
+        Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+    }
+}
+
+@Composable
+internal fun <T> RecordingChoices(
+    values: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier,
+    compact: Boolean = false, onPick: (T) -> Unit,
+) {
+    Row(modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        values.forEachIndexed { index, value ->
+            val shapes = when (index) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                values.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            ToggleButton(checked = value == selected, onCheckedChange = { if (value != selected) onPick(value) },
+                modifier = Modifier.weight(1f), shapes = shapes,
+                contentPadding = PaddingValues(horizontal = if (compact) Space.xxs else Space.xs, vertical = Space.xs)) {
+                Text(label(value), style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }
@@ -294,21 +221,31 @@ private fun RecordingHistoryList(
         EmptyState(Icons.Rounded.History, "Saved recordings appear here.")
         return
     }
-    val apps = sessions.distinctBy { it.target.packageName }.map { it.target }.sortedBy { it.label.lowercase() }
+    val apps = remember(sessions) {
+        sessions.distinctBy { it.target.packageName }.map { it.target }.sortedBy { it.label.lowercase() }
+    }
     val currentFilter = filter?.takeIf { pkg -> apps.any { it.packageName == pkg } }
-    val shown = order.apply(sessions.filter {
-        it.target.packageName == reference?.target?.packageName || reference == null &&
-            (currentFilter == null || it.target.packageName == currentFilter)
-    })
-    val counts = sessions.groupingBy { it.target.packageName }.eachCount()
+    val shown = remember(sessions, order, reference, currentFilter) {
+        order.apply(sessions.filter {
+            it.target.packageName == reference?.target?.packageName || reference == null &&
+                (currentFilter == null || it.target.packageName == currentFilter)
+        })
+    }
+    val counts = remember(sessions) { sessions.groupingBy { it.target.packageName }.eachCount() }
+    val groups = remember(shown, order) {
+        if (order == RecordingOrder.NEWEST) {
+            val month = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+            shown.groupBy { month.format(Date(it.createdAt)) }
+        } else mapOf("Recordings" to shown)
+    }
     LazyColumn(
-        Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + Space.xl),
-        verticalArrangement = Arrangement.spacedBy(Space.xs),
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter,
+            top = Space.m, bottom = LocalToolbarClearance.current + Space.xl),
+        verticalArrangement = Arrangement.spacedBy(Space.xxs),
     ) {
         item("filters") {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (reference == null) {
@@ -323,29 +260,75 @@ private fun RecordingHistoryList(
                 }
             }
         }
-        items(shown, key = { it.id }) { session ->
-            Segment(0, 1, session.target.label,
-                supporting = buildString {
-                    append("${recordingDate(session.createdAt)} · ${recordingElapsed(session.durationNs / MILLI_NS)}")
-                    append("\n${recordingNumber(session.frames.averageFps)} FPS · 1% low ${recordingNumber(session.frames.low1)}")
-                    session.power.averageWatts?.let { append(" · ${recordingMeasure(it, "W", 2)}") }
-                    if (session.end != RecordingEnd.SAVED) session.end?.let { append("\n${recordingEndLabel(it)}") }
-                },
-                leading = { RecordingIcon(session.target.packageName, 36) },
-                enabled = reference?.id != session.id,
-                trailing = {
+        groups.forEach { (name, records) ->
+            item("month_$name") {
+                Box(Modifier.padding(vertical = Space.s)) {
+                    RecordingSection(name) {
+                        Text(if (records.size == 1) "1 recording" else "${records.size} recordings",
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            items(records.size, key = { records[it].id }) { index ->
+                val session = records[index]
+                RecordingHistoryCard(session, index, records.size, enabled = reference?.id != session.id,
+                    onOpen = {
+                        if (reference == null) onResult(session.id)
+                        else if (reference.id != session.id) { baseline = null; onCompare(reference.id, session.id) }
+                    }) {
                     if (reference == null) RecordingActions(
                         canCompare = (counts[session.target.packageName] ?: 0) > 1,
                         onCompare = { baseline = session.id },
                         onDelete = { onDelete(session.id) },
                     ) else if (reference.id != session.id) Icon(Icons.Rounded.ChevronRight, null)
-                },
-                onClick = {
-                    if (reference == null) onResult(session.id)
-                    else if (reference.id != session.id) { baseline = null; onCompare(reference.id, session.id) }
-                },
-            )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun RecordingHistoryCard(
+    session: RecordingSummary, index: Int, count: Int, latest: Boolean = false, enabled: Boolean = true,
+    onOpen: () -> Unit, trailing: @Composable () -> Unit,
+) {
+    val top = if (index == 0) 20.dp else 5.dp
+    val bottom = if (index == count - 1) 20.dp else 5.dp
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = onOpen, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(top, top, bottom, bottom), color = colors.surfaceContainer) {
+        Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                RecordingIcon(session.target.packageName, 40)
+                Column(Modifier.weight(1f)) {
+                    Text(session.target.label, style = MaterialTheme.typography.titleMedium)
+                    Text("${recordingShortDate(session.createdAt)} · ${recordingElapsed(session.durationNs / MILLI_NS)}",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    session.end?.takeIf { it != RecordingEnd.SAVED }?.let {
+                        Text(recordingEndLabel(it), style = MaterialTheme.typography.labelSmall, color = colors.error)
+                    }
+                }
+                trailing()
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                RecordingMetric("Average FPS", recordingNumber(session.frames.averageFps), Modifier.weight(1f))
+                if (!latest) RecordingMetric("1% low (P99)", recordingNumber(session.frames.low1), Modifier.weight(1f))
+                RecordingMetric("Average power", recordingMeasure(session.power.averageWatts, "W", 2), Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RecordingMetric(
+    label: String, value: String, modifier: Modifier = Modifier,
+    valueColor: androidx.compose.ui.graphics.Color = LocalContentColor.current,
+    large: Boolean = false,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(value, style = (if (large) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium)
+            .copy(fontFeatureSettings = "tnum"), color = valueColor)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = LocalContentColor.current.copy(alpha = .8f))
     }
 }
 
@@ -365,7 +348,7 @@ private fun RecordingActions(canCompare: Boolean, onCompare: () -> Unit, onDelet
 }
 
 private enum class RecordingOrder(val label: String) {
-    NEWEST("Newest"), LONGEST("Longest"), FPS("Highest FPS"), LOWS("Best 1% low");
+    NEWEST("Newest"), LONGEST("Longest"), FPS("Highest FPS"), LOWS("Best 1% low (P99)");
 
     fun apply(values: List<RecordingSummary>) = when (this) {
         NEWEST -> values.sortedByDescending { it.createdAt }
@@ -375,17 +358,23 @@ private enum class RecordingOrder(val label: String) {
     }
 }
 
+private val recordingIcons = LruCache<String, ImageBitmap>(32)
+
 @Composable
 internal fun RecordingIcon(pkg: String?, size: Int) {
     val ctx = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(null, pkg) {
-        value = withContext(Dispatchers.IO) {
-            pkg?.let { runCatching { ctx.packageManager.getApplicationIcon(it).toBitmap(96, 96).asImageBitmap() }.getOrNull() }
+    val bitmap by produceState(pkg?.let(recordingIcons::get), pkg) {
+        value = pkg?.let { name ->
+            recordingIcons.get(name) ?: withContext(Dispatchers.IO) {
+                runCatching { ctx.packageManager.getApplicationIcon(name).toBitmap(96, 96).asImageBitmap() }
+                    .getOrNull()?.also { recordingIcons.put(name, it) }
+            }
         }
     }
     val modifier = Modifier.size(size.dp)
-    bitmap?.let { Image(it, null, modifier) } ?: Surface(modifier, MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Apps, null, Modifier.size((size / 2).dp)) }
+    bitmap?.let { Image(it, null, modifier.clip(CircleShape)) } ?: Surface(modifier, MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.MonitorHeart, null, Modifier.size((size / 2).dp)) }
     }
 }
 
@@ -399,10 +388,13 @@ internal fun recordingHistory(): List<RecordingSummary>? {
 }
 
 @Composable
-private fun <T> RecordingMenu(label: String, choices: List<Pair<String, T>>, onSelect: (T) -> Unit) {
+internal fun <T> RecordingMenu(label: String, choices: List<Pair<String, T>>, onSelect: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { expanded = true }) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        FilledTonalButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = Space.m)) {
+            Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
+        }
         DropdownMenu(expanded, { expanded = false }) {
             choices.forEach { (name, value) -> DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; onSelect(value) }) }
         }
@@ -425,6 +417,9 @@ internal fun recordingEndLabel(end: RecordingEnd): String = when (end) {
     RecordingEnd.PROCESS_ENDED -> "Interrupted · KernelPilot stopped"
     RecordingEnd.ERROR -> "Interrupted · recording error"
 }
+
+private fun recordingShortDate(millis: Long): String =
+    SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(millis))
 
 internal fun recordingDate(millis: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(millis))
 internal fun recordingNumber(value: Double?, decimals: Int = 1) = value?.let { String.format(Locale.getDefault(), "%.${decimals}f", it) } ?: "—"

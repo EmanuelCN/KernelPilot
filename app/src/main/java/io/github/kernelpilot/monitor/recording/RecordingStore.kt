@@ -3,6 +3,7 @@ package io.github.kernelpilot.monitor.recording
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.util.LruCache
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import io.github.kernelpilot.data.AppJson
@@ -124,14 +125,61 @@ internal class RecordingStore(
 
     fun delete(id: Long) {
         db.delete("sessions", "id=? AND active=0", args(id))
+        savedDetails.snapshot().keys.filter { it.id == id }.forEach { savedDetails.remove(it) }
+        savedFrameTimes.snapshot().keys.filter { it.id == id }.forEach { savedFrameTimes.remove(it) }
+        savedDistributions.remove(id)
         changeCounter.update { it + 1 }
     }
 
-    fun history(): List<RecordingSummary> = db.rawQuery(
-        "SELECT summary FROM sessions WHERE active=0 ORDER BY id DESC", null,
-    ).use { cursor -> buildList { while (cursor.moveToNext()) add(AppJson.decodeFromString(cursor.getString(0))) } }
+    private val savedSessions = LruCache<Long, List<RecordingSummary>>(2)
+    private data class DetailKey(val id: Long, val duration: Long, val start: Long, val end: Long)
+    private val savedDetails = LruCache<DetailKey, Map<String, Series>>(6)
+    private val savedFrameTimes = LruCache<DetailKey, Series>(6)
+    private val savedDistributions = LruCache<Long, Distribution>(8)
+
+    fun history(): List<RecordingSummary> {
+        val revision = changeCounter.value
+        return savedSessions[revision] ?: db.rawQuery(
+            "SELECT summary FROM sessions WHERE active=0 ORDER BY id DESC", null,
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(AppJson.decodeFromString<RecordingSummary>(cursor.getString(0))) }
+        }.also { savedSessions.put(revision, it) }
+    }
+
+    fun cachedOverview(summary: RecordingSummary, fromMs: Long, toMs: Long): Map<String, Series>? =
+        savedDetails[DetailKey(summary.id, summary.durationNs, fromMs, toMs)]
+
+    fun overview(summary: RecordingSummary, fromMs: Long, toMs: Long): Map<String, Series> =
+        cachedOverview(summary, fromMs, toMs) ?: readDetails(summary, fromMs, toMs).also {
+            savedDetails.put(DetailKey(summary.id, summary.durationNs, fromMs, toMs), it)
+        }
+
+    fun cachedFrameTimes(summary: RecordingSummary, fromMs: Long, toMs: Long): Series? =
+        savedFrameTimes[DetailKey(summary.id, summary.durationNs, fromMs, toMs)]
+
+    fun frameTimes(summary: RecordingSummary, fromMs: Long, toMs: Long): Series =
+        cachedFrameTimes(summary, fromMs, toMs) ?: readFrameTimes(summary.id, fromMs, toMs).also {
+            savedFrameTimes.put(DetailKey(summary.id, summary.durationNs, fromMs, toMs), it)
+        }
 
     fun details(summary: RecordingSummary, fromMs: Long, toMs: Long): Map<String, Series> {
+        val graphs = overview(summary, fromMs, toMs)
+        val frames = frameTimes(summary, fromMs, toMs)
+        return if (frames.values.any(Float::isFinite)) graphs + ("ft" to frames) else graphs
+    }
+
+    private fun readFrameTimes(id: Long, fromMs: Long, toMs: Long): Series {
+        val plot = PlotSamples(fromMs, toMs, null)
+        db.rawQuery("SELECT t,dt FROM frames WHERE session=? AND t BETWEEN ? AND ? ORDER BY t",
+            args(id, fromMs * MILLI_NS, toMs * MILLI_NS)).use {
+            while (it.moveToNext()) {
+                plot.add(it.getLong(0) / MILLI_NS, if (it.isNull(1)) Double.NaN else it.getLong(1).toDouble() / MILLI_NS)
+            }
+        }
+        return plot.series()
+    }
+
+    private fun readDetails(summary: RecordingSummary, fromMs: Long, toMs: Long): Map<String, Series> {
         val end = toMs * MILLI_NS
         val start = fromMs * MILLI_NS
         val graphs = linkedMapOf<String, PlotSamples>()
@@ -140,9 +188,6 @@ internal class RecordingStore(
         }
         fpsWindows(db, summary.id, summary.durationNs, start / SECOND_NS, (end + SECOND_NS - 1) / SECOND_NS) { time, rate ->
             add("fps", time, rate?.toDouble() ?: Double.NaN)
-        }
-        db.rawQuery("SELECT t,dt FROM frames WHERE session=? AND t BETWEEN ? AND ? ORDER BY t", args(summary.id, start, end)).use {
-            while (it.moveToNext()) add("ft", it.getLong(0), if (it.isNull(1)) Double.NaN else it.getLong(1).toDouble() / MILLI_NS)
         }
         readTelemetry(db, summary.id, start, end) { time, values ->
             values.forEach { (key, value) ->
@@ -155,7 +200,11 @@ internal class RecordingStore(
 
     data class Distribution(val limits: List<Int>, val counts: LongArray)
 
-    fun distribution(id: Long): Distribution {
+    fun distribution(id: Long): Distribution = savedDistributions[id] ?: readDistribution(id).also {
+        savedDistributions.put(id, it)
+    }
+
+    private fun readDistribution(id: Long): Distribution {
         val limits = listOf(8, 12, 17, 25, 34, 50, 100)
         val clauses = limits.mapIndexed { index, ms -> "WHEN dt<=${ms * MILLI_NS} THEN $index" }.joinToString(" ")
         val counts = LongArray(limits.size + 1)
@@ -300,11 +349,11 @@ private class MetricAverage {
     }
 }
 
-private fun gapLimitMs(metric: String): Long? = if (metric == "ft") null else if (metric == "fps") 1500 else 3000
+private fun gapLimitMs(metric: String): Long = if (metric == "fps") 1500 else 3000
 
 /** Retain extrema and their original positions in each bucket. Raw timestamps stay in SQLite. */
 internal class PlotSamples(from: Long, to: Long, private val gapLimit: Long?) {
-    private data class Sample(val time: Long, val value: Float, val gap: Boolean)
+    private data class Sample(val time: Long, val value: Float, val gap: Boolean, val order: Int)
     private val width = ((to - from) / 400L).coerceAtLeast(1)
     private val values = ArrayList<Sample>()
     private var bucket = Long.MIN_VALUE
@@ -312,32 +361,35 @@ internal class PlotSamples(from: Long, to: Long, private val gapLimit: Long?) {
     private var last: Sample? = null
     private var min: Sample? = null
     private var max: Sample? = null
-    private var missing: Sample? = null
+    private var wasFinite: Boolean? = null
     private var previous = Long.MIN_VALUE / 2
+    private var sequence = 0
 
     fun add(time: Long, value: Double, gap: Boolean = false) {
-        val sample = Sample(time, value.toFloat(), gap || gapLimit?.let { time - previous > it } == true)
+        val sample = Sample(time, value.toFloat(), gap || gapLimit?.let { time - previous > it } == true, sequence++)
         val key = time / width
-        if (key != bucket) {
+        val finite = sample.value.isFinite()
+        // Flush at every real discontinuity, even when both sides land in one bucket.
+        if (key != bucket || sample.gap || wasFinite != finite) {
             flush()
             bucket = key
         }
         if (first == null) first = sample
         last = sample
-        if (sample.value.isFinite()) {
+        if (finite) {
             if (min?.let { it.value <= sample.value } != true) min = sample
             if (max?.let { it.value >= sample.value } != true) max = sample
-        } else if (missing == null) missing = sample
+        }
+        wasFinite = finite
         previous = time
     }
 
     private fun flush() {
-        listOfNotNull(first, last, min, max, missing).distinctBy { it.time }.sortedBy { it.time }.forEach { values.add(it) }
+        listOfNotNull(first, last, min, max).distinctBy { it.order }.sortedBy { it.order }.forEach { values.add(it) }
         first = null
         last = null
         min = null
         max = null
-        missing = null
     }
 
     fun series(): Series {

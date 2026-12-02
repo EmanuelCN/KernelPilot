@@ -108,7 +108,9 @@ object ChartMath {
     internal fun valueAt(series: Series, sample: Int, time: Double): Double {
         val value = series.values[sample].toDouble()
         if (!value.isFinite() || !continuesAfter(series, sample)) return value
-        val fraction = (time - series.times[sample]) / (series.times[sample + 1] - series.times[sample])
+        val interval = series.times[sample + 1] - series.times[sample]
+        if (interval <= 0) return value
+        val fraction = (time - series.times[sample]) / interval
         return value + (series.values[sample + 1] - value) * fraction
     }
 
