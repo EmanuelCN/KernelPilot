@@ -154,6 +154,10 @@ import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
+import io.github.kernelpilot.ui.search.SearchLazyColumn
+import io.github.kernelpilot.ui.search.searchDetail
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -323,12 +327,12 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
     val visit by BatterySelection.visit.collectAsStateWithLifecycle()
     var point by rememberSaveable(visit.id) { mutableStateOf<Long?>(null) }
     val scope = rememberCoroutineScope()
-    LazyColumn(modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding(),
+    SearchLazyColumn(modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding(),
         verticalArrangement = Arrangement.spacedBy(Space.s)) {
         item("heading") { SubmenuHeading(stringResource(R.string.battery_monitor)) }
         item("graph") {
             Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
-                color = MaterialTheme.colorScheme.surfaceContainer) {
+                color = searchCardColor(MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally)) {
@@ -425,12 +429,12 @@ private fun OverviewMetrics(view: BatteryView?) {
         color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             MetricPair {
-                Metric(R.string.battery_consumed, stats?.let { Format.percent(it.drained, 1) } ?: "—", Modifier.weight(1f), waiting)
-                Metric(R.string.battery_average_power, average ?: "—", Modifier.weight(1f), waiting && average == null)
+                Metric(R.string.battery_consumed, stats?.let { Format.percent(it.drained, 1) } ?: "—", Modifier.weight(1f).searchDetail(R.string.battery_consumed), waiting)
+                Metric(R.string.battery_average_power, average ?: "—", Modifier.weight(1f).searchDetail(R.string.battery_average_power), waiting && average == null)
             }
             MetricPair {
-                Metric(R.string.active_drain, drainRate(stats?.screenOnRate?.toDouble()), Modifier.weight(1f), waiting)
-                Metric(R.string.idle_drain, drainRate(stats?.screenOffRate?.toDouble()), Modifier.weight(1f), waiting)
+                Metric(R.string.active_drain, drainRate(stats?.screenOnRate?.toDouble()), Modifier.weight(1f).searchDetail(R.string.active_drain), waiting)
+                Metric(R.string.idle_drain, drainRate(stats?.screenOffRate?.toDouble()), Modifier.weight(1f).searchDetail(R.string.idle_drain), waiting)
             }
         }
     }
@@ -492,7 +496,7 @@ internal fun BatteryAppsScreen() {
     var showCoverage by rememberSaveable { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
     val names = remember(ctx, configuration) { AppNames(ctx) }
-    val pager = rememberPagerState { AppSort.entries.size }
+    val pager = rememberPagerState(initialPage = LocalSearchLanding.current?.tab ?: 0) { AppSort.entries.size }
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedMotion.current
     val requesters = remember { List(AppSort.entries.size) { BringIntoViewRequester() } }

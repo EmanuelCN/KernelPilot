@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +60,7 @@ import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -96,7 +96,7 @@ fun BatteryDetailsDestination() {
     }
     val raw = (view?.data?.live as? BatteryUsage.Load.Ok)?.result
 
-    LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
+    SearchLazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
         item("heading") { SubmenuHeading(stringResource(R.string.detailed_stats), period) }
         section(R.string.monitor_session, topPadding = 0.dp)
         refreshRate?.let { hz -> item("refresh") { Notice(Icons.Rounded.Info, stringResource(R.string.display_refresh_rate, hz)) } }
@@ -213,13 +213,13 @@ private fun BatteryOptionsTab(visible: Boolean) {
         }
     }
     val level = v(Settings.resetLevel); val idle = v(Settings.idleDrainThreshold); val bf = v(Settings.batteryFahrenheit)
-    LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
+    SearchLazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
         item("heading") { SubmenuHeading(stringResource(R.string.settings)) }
-        item { SwitchSegment(0, if (showPowerSettings) 2 else 1, stringResource(R.string.battery_service),
+        item(R.string.battery_service, contentType = "setting") { SwitchSegment(0, if (showPowerSettings) 2 else 1, stringResource(R.string.battery_service),
             batteryMonitoring, { set(Settings.batteryService, it, restart = true) },
             supporting = stringResource(R.string.battery_service_summary)) }
         if (showPowerSettings) {
-            item {
+            item(R.string.battery_background_settings, contentType = "setting") {
                 Segment(1, 2, stringResource(R.string.battery_background_settings),
                     supporting = stringResource(R.string.battery_background_settings_summary),
                     onClick = {
@@ -230,24 +230,24 @@ private fun BatteryOptionsTab(visible: Boolean) {
         }
         advancedStatsSection(ctx, onSetup = { adbSheet = true })
         section(R.string.reset_stats)
-        item {
+        item(R.string.battery_reset_action, contentType = "setting") {
             Segment(0, 5, stringResource(R.string.battery_reset_action),
                 supporting = stringResource(if (batteryMonitoring) R.string.battery_reset_summary else R.string.battery_reset_unavailable),
                 enabled = batteryMonitoring,
                 onClick = { confirmBatteryReset = true })
         }
-        item { SwitchSegment(1, 5, stringResource(R.string.reset_at_level), v(Settings.resetAtLevelEnabled), { set(Settings.resetAtLevelEnabled, it) }) }
-        item { Segment(2, 5, stringResource(R.string.reset_level), supporting = "$level%", onClick = { levelSheet = true }) }
-        item { SwitchSegment(3, 5, stringResource(R.string.reset_on_plug), v(Settings.resetOnPlug), { set(Settings.resetOnPlug, it) }) }
-        item { SwitchSegment(4, 5, stringResource(R.string.reset_on_reboot), v(Settings.resetOnReboot), { set(Settings.resetOnReboot, it) }) }
+        item(R.string.reset_at_level, contentType = "setting") { SwitchSegment(1, 5, stringResource(R.string.reset_at_level), v(Settings.resetAtLevelEnabled), { set(Settings.resetAtLevelEnabled, it) }) }
+        item(R.string.reset_level, contentType = "setting") { Segment(2, 5, stringResource(R.string.reset_level), supporting = "$level%", onClick = { levelSheet = true }) }
+        item(R.string.reset_on_plug, contentType = "setting") { SwitchSegment(3, 5, stringResource(R.string.reset_on_plug), v(Settings.resetOnPlug), { set(Settings.resetOnPlug, it) }) }
+        item(R.string.reset_on_reboot, contentType = "setting") { SwitchSegment(4, 5, stringResource(R.string.reset_on_reboot), v(Settings.resetOnReboot), { set(Settings.resetOnReboot, it) }) }
         section(R.string.alerts)
-        item { SwitchSegment(0, 2, stringResource(R.string.idle_drain_alert), v(Settings.idleDrainAlert), { set(Settings.idleDrainAlert, it) }) }
-        item { Segment(1, 2, stringResource(R.string.idle_drain_threshold), supporting = String.format(Locale.US, "%.1f%%", idle), onClick = { idleSheet = true }) }
+        item(R.string.idle_drain_alert, contentType = "setting") { SwitchSegment(0, 2, stringResource(R.string.idle_drain_alert), v(Settings.idleDrainAlert), { set(Settings.idleDrainAlert, it) }) }
+        item(R.string.idle_drain_threshold, contentType = "setting") { Segment(1, 2, stringResource(R.string.idle_drain_threshold), supporting = String.format(Locale.US, "%.1f%%", idle), onClick = { idleSheet = true }) }
         section(R.string.notification)
-        item { Segment(0, 3, stringResource(R.string.battery_temp_unit), supporting = stringResource(if (bf) R.string.fahrenheit else R.string.celsius),
+        item(R.string.battery_temp_unit, contentType = "setting") { Segment(0, 3, stringResource(R.string.battery_temp_unit), supporting = stringResource(if (bf) R.string.fahrenheit else R.string.celsius),
             onClick = { set(Settings.batteryFahrenheit, !bf) }) }
-        item { SwitchSegment(1, 3, stringResource(R.string.battery_icon), v(Settings.batteryIcon), { set(Settings.batteryIcon, it, restart = true) }) }
-        item { SwitchSegment(2, 3, stringResource(R.string.charging_watts), v(Settings.chargingWatts), { set(Settings.chargingWatts, it) },
+        item(R.string.battery_icon, contentType = "setting") { SwitchSegment(1, 3, stringResource(R.string.battery_icon), v(Settings.batteryIcon), { set(Settings.batteryIcon, it, restart = true) }) }
+        item(R.string.charging_watts, contentType = "setting") { SwitchSegment(2, 3, stringResource(R.string.charging_watts), v(Settings.chargingWatts), { set(Settings.chargingWatts, it) },
             supporting = stringResource(R.string.charging_watts_summary)) }
     }
     if (visible && showPowerSettings && showBatteryPowerHelp) {

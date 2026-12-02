@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.text.TextStyle
+import io.github.kernelpilot.ui.search.searchCardColor
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.updateTransition
@@ -234,7 +235,7 @@ fun Segment(
         { Text(it, style = if (supportingMono) AppTheme.ext.monoSmall else MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis) }
     }
     val over: (@Composable () -> Unit)? = overline?.let { { Text(it) } }
-    val colors = ListItemDefaults.segmentedColors(containerColor = containerColor)
+    val colors = ListItemDefaults.segmentedColors(containerColor = searchCardColor(containerColor))
     val m = modifier.padding(horizontal = horizontalPadding).padding(bottom = if (index < count - 1) Space.segment else 0.dp)
     if (onClick != null) {
         SegmentedListItem(onClick = onClick, shapes = shapes, modifier = m, enabled = enabled, leadingContent = leading, trailingContent = trailing,

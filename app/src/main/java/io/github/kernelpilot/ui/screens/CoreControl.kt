@@ -64,6 +64,7 @@ import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.TunableList
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motionFrameRate
+import io.github.kernelpilot.ui.kernelSectionSpecs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,10 +92,7 @@ private data class CoreStates(
 private class CoreControlViewModel : TunablesViewModel(
     "corectl",
     deps = { graph.topology().possible.map(Cpu::onlinePath) },
-    source = {
-        val topology = graph.topology()
-        Cpu.hotplugSpecs(graph.io, topology) + Cpu.coreCtlSpecs(graph.io, topology)
-    },
+    source = { graph.kernelSectionSpecs("corectl") },
 ) {
     private val reads = Mutex()
     private val _cores = MutableStateFlow(CoreStates())

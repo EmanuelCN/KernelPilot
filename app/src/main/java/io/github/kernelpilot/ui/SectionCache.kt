@@ -19,6 +19,9 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -52,6 +55,18 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
 
     private val live = ConcurrentHashMap<String, Entry>()
     private val memoryLock = Any()
+    internal data class SearchChange(val revision: Long, val invalidated: Boolean)
+    private val _searchChanges = MutableStateFlow<Map<String, SearchChange>>(emptyMap())
+    internal val searchChanges = _searchChanges.asStateFlow()
+    private val _searchGeneration = MutableStateFlow(0L)
+    internal val searchGeneration = _searchGeneration.asStateFlow()
+
+    private fun searchChanged(key: String, invalidated: Boolean = false) {
+        if (!isKernelSearchSection(key)) return
+        _searchChanges.update {
+            it + (key to SearchChange((it[key]?.revision ?: 0L) + 1, invalidated))
+        }
+    }
     private data class Prefetch(val items: List<Tunable>, val at: Long, val rooted: Boolean)
     private val prefetched = LinkedHashMap<String, Prefetch>()
     @Volatile var generation: Long = 0
@@ -123,7 +138,8 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
             if (generation != expectedGeneration) return
             prefetched.remove(key)
             if (live.size >= MAX_SECTIONS && key !in live.keys) live.keys.firstOrNull()?.let(live::remove)
-            live[key] = entry
+            val previous = live.put(key, entry)
+            if (isKernelSearchSection(key) && (previous == null || !previous.hasSameSearchMetadata(entry))) searchChanged(key)
         }
         if (!discovered || key == "custom") return
         scope.launch(Dispatchers.Default) {
@@ -250,17 +266,37 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
         return value
     }
 
-    suspend fun searchable(rooted: Boolean): Map<String, List<TunableSpec>> {
-        val current = identity()
+    private fun Tunable.isSearchable(): Boolean =
+        availability != Availability.UNREADABLE &&
+            (availability != Availability.NEEDS_ROOT || raw != null)
+
+    private fun Entry.hasSameSearchMetadata(other: Entry): Boolean =
+        rooted == other.rooted && identity == other.identity && deps == other.deps &&
+            items.size == other.items.size && items.indices.all {
+                val before = items[it]
+                val after = other.items[it]
+                before.spec.id == after.spec.id && before.spec.path == after.spec.path &&
+                    before.spec.label == after.spec.label && before.spec.group == after.spec.group &&
+                    before.spec.note == after.spec.note && before.isSearchable() == after.isSearchable()
+            }
+
+    internal fun searchableLive(key: String, rooted: Boolean, identity: String): List<TunableSpec>? =
+        live[key]?.takeIf { isKernelSearchSection(key) && it.rooted == rooted && it.identity == identity && it.checkedAt >= 0L }
+            ?.items?.filter { it.isSearchable() }?.map { it.spec }
+
+    internal suspend fun searchableSnapshots(rooted: Boolean, identity: String): Map<String, List<TunableSpec>> {
         val saved = snapshots.await()
         val prefix = if (rooted) "root:" else "public:"
-        val indexed = snapshotsLock.withLock {
-            saved.entries.filter { (key, snapshot) -> key.startsWith(prefix) && snapshot.identity == current && snapshot.revision == revision(key.removePrefix(prefix)) && snapshot.specs.isNotEmpty() }
-                .associate { (key, snapshot) -> key.removePrefix(prefix) to snapshot.specs }
+        val now = System.currentTimeMillis()
+        return snapshotsLock.withLock {
+            saved.entries.mapNotNull { (storage, snapshot) ->
+                val key = storage.removePrefix(prefix)
+                if (key == storage || !isKernelSearchSection(key) || tracksDependencies(key) ||
+                    snapshot.identity != identity || snapshot.revision != revision(key) ||
+                    now - snapshot.capturedAt !in 0 until MAX_AGE_MS) null
+                else key to snapshot.specs
+            }.toMap()
         }
-        return indexed + live.filter { (key, entry) ->
-            !key.startsWith("profile:") && entry.rooted == rooted && entry.identity == current
-        }.mapValues { it.value.specs }
     }
 
     fun expire(key: String) {
@@ -269,6 +305,8 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
             live.computeIfPresent(key) { _, entry -> entry.copy(checkedAt = -MAX_AGE_MS) }
         }
     }
+
+    internal fun invalidateSearch(key: String) = searchChanged(key, invalidated = true)
 
     suspend fun invalidate(key: String) {
         synchronized(memoryLock) {
@@ -281,12 +319,15 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
             val rootRemoved = saved.remove(storageKey(key, true)) != null
             if (publicRemoved || rootRemoved) changes.trySend(Unit)
         }
+        searchChanged(key, invalidated = true)
     }
 
     fun clear() = synchronized(memoryLock) {
         generation++
         live.clear()
         prefetched.clear()
+        _searchChanges.value = emptyMap()
+        _searchGeneration.value = generation
     }
 
     suspend fun modulesChanged() {

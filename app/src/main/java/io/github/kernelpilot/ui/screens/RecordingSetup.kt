@@ -38,6 +38,8 @@ import io.github.kernelpilot.monitor.recording.RecordingPhase
 import io.github.kernelpilot.ui.components.AppSwitch
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motionFrameRate
+import io.github.kernelpilot.ui.search.searchDetail
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -48,7 +50,7 @@ internal fun RecordingOverlayCard(root: RootState, error: String?, onEnable: () 
     val state by graph.recorder.status.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     val title = stringResource(R.string.recording_overlay_label)
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = searchCardColor(colors.surfaceContainer)) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 Column(Modifier.weight(1f)) {
@@ -98,7 +100,7 @@ internal fun RecordingAppearanceCard() {
         graph.scope.launch(start = CoroutineStart.UNDISPATCHED) { graph.settings.set(pref, value) }
     }
 
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = searchCardColor(MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(start = Space.m, end = Space.m, bottom = Space.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 Text("Overlay appearance", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
@@ -116,11 +118,11 @@ internal fun RecordingAppearanceCard() {
             }
             RecordingOverlayPreview(appearance.widthDp, appearance.heightDp, appearance.opacity, fpsOnly, dynamic, theme)
             Row(
-                Modifier.fillMaxWidth().padding(top = Space.xs),
+                Modifier.fillMaxWidth().padding(top = Space.xs).searchDetail(R.string.recording_display_mode),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
             ) {
-                Text("Display mode", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.recording_display_mode), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                     RecordingModeButton("FPS only", fpsOnly, ButtonGroupDefaults.connectedLeadingButtonShapes()) {
                         fpsOnly = true
@@ -134,20 +136,20 @@ internal fun RecordingAppearanceCard() {
             }
             val widths = RecordingOverlayAppearance.widthRange
             val heights = RecordingOverlayAppearance.heightRange
-            SliderRow("Width", width, widths.first.toFloat()..widths.last.toFloat(), { "${it.roundToInt()} dp" },
-                onChange = { width = it }, horizontalPadding = 0.dp, verticalPadding = Space.xs) {
+            SliderRow(stringResource(R.string.width), width, widths.first.toFloat()..widths.last.toFloat(), { "${it.roundToInt()} dp" },
+                onChange = { width = it }, horizontalPadding = 0.dp, modifier = Modifier.searchDetail(R.string.width), verticalPadding = Space.xs) {
                 val value = it.roundToInt()
                 width = value.toFloat()
                 save(Settings.recordingWidthDp, value)
             }
-            SliderRow("Height", height, heights.first.toFloat()..heights.last.toFloat(), { "${it.roundToInt()} dp" },
-                onChange = { height = it }, horizontalPadding = 0.dp, verticalPadding = Space.xs) {
+            SliderRow(stringResource(R.string.height), height, heights.first.toFloat()..heights.last.toFloat(), { "${it.roundToInt()} dp" },
+                onChange = { height = it }, horizontalPadding = 0.dp, modifier = Modifier.searchDetail(R.string.height), verticalPadding = Space.xs) {
                 val value = it.roundToInt()
                 height = value.toFloat()
                 save(Settings.recordingHeightDp, value)
             }
-            SliderRow("Background opacity", opacity, RecordingOverlayAppearance.opacityRange, { "${(it * 100).roundToInt()}%" },
-                onChange = { opacity = it }, horizontalPadding = 0.dp, verticalPadding = Space.xs) {
+            SliderRow(stringResource(R.string.recording_background_opacity), opacity, RecordingOverlayAppearance.opacityRange, { "${(it * 100).roundToInt()}%" },
+                onChange = { opacity = it }, horizontalPadding = 0.dp, modifier = Modifier.searchDetail(R.string.recording_background_opacity), verticalPadding = Space.xs) {
                 val value = (it * 100).roundToInt() / 100f
                 opacity = value
                 save(Settings.recordingOpacity, value)

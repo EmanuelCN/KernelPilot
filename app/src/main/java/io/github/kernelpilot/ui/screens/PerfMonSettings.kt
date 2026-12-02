@@ -13,7 +13,6 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,6 +72,9 @@ import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motion
 import io.github.kernelpilot.ui.theme.motionFrameRate
+import io.github.kernelpilot.ui.search.SearchLazyColumn
+import io.github.kernelpilot.ui.search.searchDetail
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,7 +86,7 @@ private data class OverlayCapabilities(
 )
 
 private data class OverlayComponent(
-    val pref: Pref<Boolean>, val label: String, val icon: ImageVector, val available: Boolean = true,
+    val pref: Pref<Boolean>, val label: Int, val icon: ImageVector, val available: Boolean = true,
 )
 
 private data class OverlayComponentGroup(val title: String, val rows: List<List<OverlayComponent>>)
@@ -129,7 +131,7 @@ internal fun PerfMonTab(onRecording: () -> Unit) {
         }
     }
 
-    LazyColumn(
+    SearchLazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.m, end = Space.m, top = Space.m,
             bottom = LocalToolbarClearance.current + Space.l),
@@ -215,7 +217,7 @@ private fun PerfMonRecordingEntry(onClick: () -> Unit) {
 private fun PerfMonCard(content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
-        color = colors.surfaceContainer, contentColor = colors.onSurface, content = content)
+        color = searchCardColor(colors.surfaceContainer), contentColor = colors.onSurface, content = content)
 }
 
 @Composable
@@ -290,7 +292,7 @@ private fun RefreshInterval(refresh: Long, onClick: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val fitsOnOneRow = maxWidth >= labelWidth + 26.dp + Space.s + selectorWidth
         FlowRow(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().searchDetail(R.string.refresh_interval),
             horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
             itemVerticalAlignment = Alignment.CenterVertically,
             maxItemsInEachRow = if (fitsOnOneRow) 2 else 1,
@@ -323,28 +325,28 @@ private fun OverlayComponents(
     val groups = listOf(
         OverlayComponentGroup(stringResource(R.string.cpu), listOf(
             listOf(
-                OverlayComponent(Settings.perfmonCpus, stringResource(R.string.comp_cpus), Icons.Rounded.Memory),
-                OverlayComponent(Settings.perfmonClusters, stringResource(R.string.perfmon_group_by_cluster), Icons.Rounded.Dashboard,
+                OverlayComponent(Settings.perfmonCpus, R.string.comp_cpus, Icons.Rounded.Memory),
+                OverlayComponent(Settings.perfmonClusters, R.string.perfmon_group_by_cluster, Icons.Rounded.Dashboard,
                     cpu && perCore && (capabilities?.topology?.clusters?.isNotEmpty() != false)),
             ),
             listOf(
-                OverlayComponent(Settings.perfmonFreq, stringResource(R.string.perfmon_frequency), Icons.Rounded.Timeline, cpu),
-                OverlayComponent(Settings.perfmonLoad, stringResource(R.string.perfmon_core_load), Icons.Rounded.GraphicEq, cpu),
-                OverlayComponent(Settings.perfmonTemp, stringResource(R.string.perfmon_cpu_temp), Icons.Rounded.Thermostat,
+                OverlayComponent(Settings.perfmonFreq, R.string.perfmon_frequency, Icons.Rounded.Timeline, cpu),
+                OverlayComponent(Settings.perfmonLoad, R.string.perfmon_core_load, Icons.Rounded.GraphicEq, cpu),
+                OverlayComponent(Settings.perfmonTemp, R.string.perfmon_cpu_temp, Icons.Rounded.Thermostat,
                     capabilities?.cpuTemperature != false),
             ),
         )),
         OverlayComponentGroup(stringResource(R.string.perfmon_graphics_memory), listOf(listOf(
-            OverlayComponent(Settings.perfmonGpu, stringResource(R.string.comp_gpu), Icons.Rounded.VideogameAsset,
+            OverlayComponent(Settings.perfmonGpu, R.string.comp_gpu, Icons.Rounded.VideogameAsset,
                 capabilities == null || capabilities.gpu != null),
-            OverlayComponent(Settings.perfmonRam, stringResource(R.string.comp_ram), Icons.Rounded.Memory),
-            OverlayComponent(Settings.perfmonBus, stringResource(R.string.perfmon_memory_hw), Icons.Rounded.Layers,
+            OverlayComponent(Settings.perfmonRam, R.string.comp_ram, Icons.Rounded.Memory),
+            OverlayComponent(Settings.perfmonBus, R.string.perfmon_memory_hw, Icons.Rounded.Layers,
                 capabilities == null || PerfMonService.hasOverlayClocks(capabilities.bus)),
         ))),
         OverlayComponentGroup(stringResource(R.string.perfmon_battery_performance), listOf(listOf(
-            OverlayComponent(Settings.perfmonBatteryTemp, stringResource(R.string.perfmon_battery_temp), Icons.Rounded.Thermostat),
-            OverlayComponent(Settings.perfmonPower, stringResource(R.string.perfmon_power), Icons.Rounded.ElectricBolt),
-            OverlayComponent(Settings.perfmonFps, stringResource(R.string.comp_fps), Icons.Rounded.Speed, hasRoot),
+            OverlayComponent(Settings.perfmonBatteryTemp, R.string.perfmon_battery_temp, Icons.Rounded.Thermostat),
+            OverlayComponent(Settings.perfmonPower, R.string.perfmon_power, Icons.Rounded.ElectricBolt),
+            OverlayComponent(Settings.perfmonFps, R.string.comp_fps, Icons.Rounded.Speed, hasRoot),
         ))),
     )
     val count = groups.sumOf { group -> group.rows.sumOf { row -> row.count { it.available && saved.value(it.pref) } } }
@@ -386,15 +388,16 @@ private fun OverlayComponentRow(
     components: List<OverlayComponent>, saved: Preferences, onToggle: (Pref<Boolean>) -> Unit,
 ) {
     val style = MaterialTheme.typography.labelMedium
+    val resources = androidx.compose.ui.platform.LocalResources.current
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val spacing = ButtonGroupDefaults.ConnectedSpaceBetween
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val rows = remember(components, maxWidth, density, measure, style, spacing) {
+        val rows = remember(components, maxWidth, density, measure, style, spacing, resources) {
             // Reserve room for both icons so checking a button cannot change its text wrapping.
             val minWidths = components.map { component ->
                 with(density) {
-                    component.label.split(' ').maxOf { measure.measure(it, style, softWrap = false).size.width }.toDp() + 46.dp
+                    resources.getString(component.label).split(' ').maxOf { measure.measure(it, style, softWrap = false).size.width }.toDp() + 46.dp
                 }
             }
             val result = mutableListOf<List<OverlayComponent>>()
@@ -440,7 +443,7 @@ private fun OverlayComponentButton(
     val checked = component.available && selected
     val checkAlpha = animateFloatAsState(if (checked) 1f else 0f,
         MaterialTheme.motionScheme.fastEffectsSpec(), label = "Component check")
-    ToggleButton(checked = checked, onCheckedChange = { onToggle(component.pref) }, modifier = modifier,
+    ToggleButton(checked = checked, onCheckedChange = { onToggle(component.pref) }, modifier = modifier.searchDetail(component.label),
         enabled = component.available, shapes = shapes,
         colors = ToggleButtonDefaults.colors(
             containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant,
@@ -449,7 +452,7 @@ private fun OverlayComponentButton(
         contentPadding = PaddingValues(horizontal = 6.dp, vertical = Space.xs)) {
         Icon(component.icon, null, Modifier.size(14.dp))
         Spacer(Modifier.width(Space.xs))
-        Text(component.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(component.label), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.width(Space.xs))
         Icon(Icons.Rounded.Check, null, Modifier.size(12.dp).graphicsLayer { alpha = checkAlpha.value })
     }
@@ -489,7 +492,7 @@ private fun OverlayAppearance(opacity: SliderState, width: SliderState, height: 
                     Text(stringResource(R.string.reset), style = MaterialTheme.typography.labelMedium)
                 }
             }
-            PerfMonSlider(stringResource(R.string.perfmon_opacity), opacity,
+            PerfMonSlider(stringResource(R.string.perfmon_opacity), opacity, Modifier.searchDetail(R.string.perfmon_opacity),
                 format = { "${(it * 100).roundToInt()}%" }, onChange = PerfMonService::previewOpacity) { value ->
                 app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
@@ -515,7 +518,7 @@ private fun OverlayDimension(label: String, state: SliderState, horizontal: Bool
     val app = graph
     val context = LocalContext.current
     val pref = if (horizontal) Settings.perfmonWidthDp else Settings.perfmonHeightDp
-    PerfMonSlider(label, state, modifier, { context.getString(R.string.perfmon_dimension_dp, it.roundToInt()) },
+    PerfMonSlider(label, state, modifier.searchDetail(if (horizontal) R.string.width else R.string.height), { context.getString(R.string.perfmon_dimension_dp, it.roundToInt()) },
         onChange = { PerfMonService.previewSize(horizontal, it.roundToInt()) }) { value ->
         val dp = value.roundToInt()
         app.scope.launch(start = CoroutineStart.UNDISPATCHED) {

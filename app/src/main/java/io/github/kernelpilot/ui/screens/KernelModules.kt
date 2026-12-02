@@ -74,6 +74,8 @@ import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
+import io.github.kernelpilot.ui.search.searchAnchor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -112,8 +114,8 @@ internal class KernelModulesModel : ViewModel() {
                 if (name != null) inventory = try { repository.scan() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             } finally {
                 if (name != null) {
-                    graph.sections.modulesChanged()
                     graph.monitor.invalidate()
+                    graph.sections.modulesChanged()
                 }
                 progress = null
             }
@@ -139,7 +141,8 @@ fun KernelModulesScreen() {
     var dependencies by rememberSaveable { mutableStateOf(Presence.ANY) }
     var references by rememberSaveable { mutableStateOf(Presence.ANY) }
     var unloadableOnly by rememberSaveable { mutableStateOf(false) }
-    var filtersOpen by rememberSaveable { mutableStateOf(false) }
+    val openFilters = LocalSearchLanding.current?.anchor == "module_filters"
+    var filtersOpen by rememberSaveable { mutableStateOf(openFilters) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmationName by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmationUnload by rememberSaveable { mutableStateOf(false) }
@@ -163,7 +166,7 @@ fun KernelModulesScreen() {
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedTextField(query, { query = it }, Modifier.weight(1f),
+                OutlinedTextField(query, { query = it }, Modifier.weight(1f).searchAnchor("module_search"),
                     placeholder = { Text(stringResource(R.string.modules_search)) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     singleLine = true, shape = MaterialTheme.shapes.large)

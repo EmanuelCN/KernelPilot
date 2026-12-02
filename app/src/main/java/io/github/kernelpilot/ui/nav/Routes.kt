@@ -8,6 +8,15 @@ import kotlinx.serialization.Serializable
 /** Keeps toolbar origin with the saved back-stack entry, including after process recreation. */
 @Serializable internal data class ToolbarRoute(val route: Route) : NavKey
 
+/** A separate entry keeps Search and its saved state on the stack, even for primary destinations. */
+@Serializable
+internal data class SearchLanding(
+    val route: Route,
+    val tab: Int? = null,
+    val anchor: String? = null,
+    val detail: String? = null,
+) : NavKey
+
 // Top-level destinations (navigation rail)
 @Serializable data object Dashboard : Route
 @Serializable data object Flasher : Route

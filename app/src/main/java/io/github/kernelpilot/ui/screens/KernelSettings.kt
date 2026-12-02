@@ -38,11 +38,8 @@ import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Cgroups
-import io.github.kernelpilot.kernel.Bus
-import io.github.kernelpilot.kernel.KernelInfo
 import io.github.kernelpilot.kernel.MediaTek
 import io.github.kernelpilot.kernel.Memory
-import io.github.kernelpilot.kernel.Misc
 import io.github.kernelpilot.kernel.Sched
 import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.Eem
@@ -63,6 +60,7 @@ import io.github.kernelpilot.ui.nav.PpmTunables
 import io.github.kernelpilot.ui.nav.Route
 import io.github.kernelpilot.ui.nav.SchedulerTunables
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.kernelSectionSpecs
 
 private val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
@@ -99,7 +97,7 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
                         val vm = viewModel(key = "mem") {
                             TunablesViewModel("mem", restoreAdapters = { stored ->
                                 Memory.zramSpecs(graph.io) + stored.filter { it.id.startsWith("vm.") }
-                            }) { Memory.specs(graph.io) }
+                            }) { graph.kernelSectionSpecs("mem") }
                         }
                         TunableList(vm, inner)
                     }
@@ -125,7 +123,7 @@ private fun MiscTab(pad: PaddingValues) {
         }
     }
     val vm = viewModel(key = "misc") {
-        TunablesViewModel("misc") { Misc.specs(graph.io, KernelInfo.atLeast(5, 18)) }
+        TunablesViewModel("misc") { graph.kernelSectionSpecs("misc") }
     }
     TunableList(vm, pad, showEmpty = sections.isEmpty(), header = {
         itemsIndexed(sections, key = { _, (title, _) -> title }) { index, (title, route) ->
@@ -137,13 +135,13 @@ private fun MiscTab(pad: PaddingValues) {
 
 @Composable
 fun EemTunablesScreen() {
-    val vm = viewModel(key = "eem") { TunablesViewModel("eem") { Eem.specs(graph.io) } }
+    val vm = viewModel(key = "eem") { TunablesViewModel("eem") { graph.kernelSectionSpecs("eem") } }
     SubmenuScaffold { pad -> TunableList(vm, pad, title = stringResource(R.string.eem_settings)) }
 }
 
 @Composable
 fun PpmTunablesScreen() {
-    val vm = viewModel(key = "ppm") { TunablesViewModel("ppm") { MediaTek.ppmSpecs(graph.io) } }
+    val vm = viewModel(key = "ppm") { TunablesViewModel("ppm") { graph.kernelSectionSpecs("ppm") } }
     SubmenuScaffold { pad -> TunableList(vm, pad, title = stringResource(R.string.ppm_settings)) }
 }
 
@@ -207,7 +205,7 @@ private fun IoDeviceLink(index: Int, count: Int, name: String, modifier: Modifie
 @Composable
 private fun schedulerModel() =
     viewModel(key = "sched") {
-        TunablesViewModel("sched", restoreAdapters = { Sched.restore(it) }) { Sched.specs(graph.io) + Cgroups.schedulerSpecs(graph.io) }
+        TunablesViewModel("sched", restoreAdapters = { Sched.restore(it) }) { graph.kernelSectionSpecs("sched") }
     }
 
 @Composable
@@ -261,7 +259,7 @@ fun SchedulerTunablesScreen(group: String) {
 
 @Composable
 private fun DdrTab(padding: PaddingValues) {
-    val vm = viewModel(key = "ddr") { TunablesViewModel("ddr") { Bus.specs(graph.io, graph.monitor.busNodes()) } }
+    val vm = viewModel(key = "ddr") { TunablesViewModel("ddr") { graph.kernelSectionSpecs("ddr") } }
     TunableList(vm, padding)
 }
 
@@ -274,7 +272,7 @@ fun BusControlScreen(modifier: Modifier = Modifier) {
 fun IoTunablesScreen(device: String) {
     val vm = viewModel(key = "iotun_$device") {
         TunablesViewModel("iotun_$device", deps = { Block.dependencies(device) }) {
-            Block.deviceSpecs(graph.io, device)
+            graph.kernelSectionSpecs("iotun_$device")
         }
     }
     SubmenuScaffold { pad ->

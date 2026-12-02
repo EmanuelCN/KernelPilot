@@ -122,6 +122,12 @@ import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motionFrameRate
 import io.github.kernelpilot.ui.theme.motion
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
+import io.github.kernelpilot.ui.search.RevealSearchPosition
+import io.github.kernelpilot.ui.search.SearchAnchoredCard
+import io.github.kernelpilot.ui.search.searchAnchor
+import io.github.kernelpilot.ui.search.searchDetail
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -162,8 +168,9 @@ fun LiveMonitorScreen(
     // Read the saved tab from the warm in-memory copy for the first frame.
     val app = graph
     val perfMonPage = MonitorPage.PERFMON.ordinal
-    val start = remember {
-        if (onPerfMonOpened != null) perfMonPage else MonitorPage.fromPreference(app.liveMonitorStartTab.value).ordinal
+    val searchTab = LocalSearchLanding.current?.tab
+    val start = remember(searchTab) {
+        if (onPerfMonOpened != null) perfMonPage else MonitorPage.fromPreference(searchTab ?: app.liveMonitorStartTab.value).ordinal
     }
     fun toggleCompact(pref: Pref<Boolean>) {
         // A layout preference must survive leaving this destination as soon as it is tapped.
@@ -217,11 +224,11 @@ private fun <T> pref(p: Pref<T>): T {
 @Composable
 fun SliderRow(label: String, current: Float, range: ClosedFloatingPointRange<Float>,
     format: (Float) -> String, onChange: (Float) -> Unit = {},
-    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s, onDone: (Float) -> Unit,
+    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s, modifier: Modifier = Modifier, onDone: (Float) -> Unit,
 ) {
     val state = remember(range) { SliderState(current, trackRange = range) }
     SideEffect(state, current) { state.value = current }
-    Column(Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
+    Column(modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
         Row {
             Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             SliderReadout(state, format)
@@ -261,7 +268,8 @@ private fun ProcessesTab() {
     var confirmKill by remember { mutableStateOf<Processes.Row?>(null) }
     val data by graph.processes.collectMonitorSample()
     val root by graph.priv.state.collectAsStateWithLifecycle()
-    var sheet by remember { mutableStateOf(false) }
+    val openOptions = LocalSearchLanding.current?.anchor == "process_options"
+    var sheet by rememberSaveable { mutableStateOf(openOptions) }
     var selected by remember { mutableStateOf<Processes.Row?>(null) }
     var sort by rememberSaveable { mutableStateOf(Processes.Sort.CPU_HIGH) }
     var filter by rememberSaveable { mutableStateOf(Processes.Filter.ALL) }
@@ -319,8 +327,8 @@ private fun ProcessesTab() {
         val s = pref(Settings.procSampleMs); val m = pref(Settings.procMax)
         AppSheet(onDismiss = { sheet = false }, allowPartialExpansion = true) { _ ->
             Column(Modifier.navigationBarsPadding().padding(bottom = Space.l)) {
-                SliderRow(stringResource(R.string.sample_rate), s.toFloat(), 500f..10_000f, { "${(it / 500).toLong() * 500} ms" }) { v -> scope.launch { graph.settings.set(Settings.procSampleMs, (v / 500).toLong() * 500) } }
-                SliderRow(stringResource(R.string.max_processes), m.toFloat(), 5f..200f, { it.toInt().toString() }) { v -> scope.launch { graph.settings.set(Settings.procMax, v.toInt()) } }
+                SliderRow(stringResource(R.string.sample_rate), s.toFloat(), 500f..10_000f, { "${(it / 500).toLong() * 500} ms" }, modifier = Modifier.searchDetail(R.string.sample_rate)) { v -> scope.launch { graph.settings.set(Settings.procSampleMs, (v / 500).toLong() * 500) } }
+                SliderRow(stringResource(R.string.max_processes), m.toFloat(), 5f..200f, { it.toInt().toString() }, modifier = Modifier.searchDetail(R.string.max_processes)) { v -> scope.launch { graph.settings.set(Settings.procMax, v.toInt()) } }
             }
         }
     }
@@ -411,7 +419,8 @@ private fun CpuStatsTab() {
     val topo by produceState(graph.cachedTopology()) { value = graph.topology() }
     val showDeep = pref(Settings.statsShowDeepSleep)
     val showRare = pref(Settings.statsShowRare)
-    var sheet by remember { mutableStateOf(false) }
+    val openOptions = LocalSearchLanding.current?.anchor == "cpu_stats_options"
+    var sheet by rememberSaveable { mutableStateOf(openOptions) }
     var tick by remember { mutableIntStateOf(0) }
     val clusters = topo?.clusters.orEmpty()
     val pager = rememberPagerState { clusters.size.coerceAtLeast(1) }
@@ -441,7 +450,7 @@ private fun CpuStatsTab() {
     if (sheet) {
         AppSheet({ sheet = false }) { close ->
             Column(Modifier.navigationBarsPadding().padding(bottom = Space.l)) {
-                Segment(0, 3, stringResource(R.string.reset_cluster_stats), supporting = stringResource(R.string.reset_cluster_stats_hint), onClick = {
+                Segment(0, 3, stringResource(R.string.reset_cluster_stats), modifier = Modifier.searchDetail(R.string.reset_cluster_stats), supporting = stringResource(R.string.reset_cluster_stats_hint), onClick = {
                     close {}
                     scope.launch {
                         val c = clusters.getOrNull(pager.currentPage) ?: return@launch
@@ -450,8 +459,8 @@ private fun CpuStatsTab() {
                         tick++
                     }
                 })
-                SwitchSegment(1, 3, stringResource(R.string.show_deep_sleep), showDeep, { scope.launch { graph.settings.set(Settings.statsShowDeepSleep, it) } })
-                SwitchSegment(2, 3, stringResource(R.string.show_rare), showRare, { scope.launch { graph.settings.set(Settings.statsShowRare, it) } })
+                SwitchSegment(1, 3, stringResource(R.string.show_deep_sleep), showDeep, { scope.launch { graph.settings.set(Settings.statsShowDeepSleep, it) } }, modifier = Modifier.searchDetail(R.string.show_deep_sleep))
+                SwitchSegment(2, 3, stringResource(R.string.show_rare), showRare, { scope.launch { graph.settings.set(Settings.statsShowRare, it) } }, modifier = Modifier.searchDetail(R.string.show_rare))
             }
         }
     }
@@ -464,12 +473,16 @@ private fun windowMs(samples: Int = 60): Long = graph.monitor.intervalMs.collect
 private fun MonitorGrid(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    searchPosition: Int = -1,
     content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit,
 ) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val grid = rememberLazyGridState()
+    if (LocalSearchLanding.current?.anchor != null) RevealSearchPosition(searchPosition) { grid.scrollToItem(it) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(if (compact) 150.dp * fontScale else 310.dp),
         modifier = modifier.fillMaxSize(),
+        state = grid,
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter,
             top = if (compact) Space.xxs else Space.s, bottom = LocalToolbarClearance.current + Space.l),
         horizontalArrangement = Arrangement.spacedBy(if (compact) Space.s else Space.m),
@@ -487,16 +500,18 @@ private fun MonitorSection(title: String) {
 private data class GraphDetail(val name: String, val value: String)
 
 @Composable
-private fun MonitorPlotPanel(content: @Composable ColumnScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainer,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.44f)),
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(Space.xxs), content = content)
+private fun MonitorPlotPanel(anchor: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    SearchAnchoredCard(anchor) {
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = searchCardColor(colors.surfaceContainer),
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.44f)),
+        ) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(Space.xxs), content = content)
+        }
     }
 }
 
@@ -514,12 +529,12 @@ private fun MetricChartCard(
     title: String, value: String, lines: List<ChartLine>, unit: ChartUnit, window: Long,
     details: List<GraphDetail> = emptyList(),
     frequencyLine: ChartLine? = null,
-    floor: Double = 0.0, min: Long? = null, max: Long? = null, plotHeight: Dp = 112.dp,
+    floor: Double = 0.0, min: Long? = null, max: Long? = null, plotHeight: Dp = 112.dp, anchor: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val extraPlotHeight = 64.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
-    MonitorPlotPanel {
+    MonitorPlotPanel(anchor) {
         MonitorPlotHeading(title, value)
         if (details.isNotEmpty()) {
             FlowRow(
@@ -552,11 +567,12 @@ private fun CompactUtilizationPlot(
     window: Long,
     cluster: String? = null,
     plotHeight: Dp = 69.dp,
+    anchor: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val extraPlotHeight = 48.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
-    MonitorPlotPanel {
+    MonitorPlotPanel(anchor) {
         MonitorPlotHeading(title, utilization)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(frequency, style = type.labelLarge.copy(fontFeatureSettings = "tnum"), color = colors.onSurfaceVariant)
@@ -646,12 +662,41 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(if (compact) R.string.chart_utilization_history else R.string.monitor_utilization),
-                Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmallEmphasized)
+                Modifier.weight(1f).searchAnchor("cpu_monitor").semantics { heading() }, style = MaterialTheme.typography.titleSmallEmphasized)
             CompactModeButton(compact, stringResource(if (compact) R.string.chart_show_detailed else R.string.chart_show_compact),
                 onClick = onToggleCompact)
         }
         key(compact) {
-            MonitorGrid(Modifier.weight(1f), compact = compact) {
+            val target = LocalSearchLanding.current?.anchor
+            val searchPosition = if (target == null) -1 else {
+                val position by remember(target, cpu, compact, hasGpu, topology) {
+                    derivedStateOf {
+                        val cores = cpu.value?.cores.orEmpty()
+                        val hasNotice = cores.any { it.online } && cores.none { it.load != null }
+                        if (target == "gpu") {
+                            if (!hasGpu) -1 else if (compact) cores.size + if (hasNotice) 1 else 0 else 0
+                        } else {
+                            val coreId = target.removePrefix("cpu_").toIntOrNull()
+                            if (coreId == null) -1
+                            else if (compact) cores.sortedBy { it.cpu }.indexOfFirst { it.cpu == coreId }
+                                .takeIf { it >= 0 }?.plus(if (hasNotice) 1 else 0) ?: -1
+                            else {
+                                val orderedKeys = buildList {
+                                    if (hasGpu) add("gpu")
+                                    if (hasNotice) add("cpu_load")
+                                    for ((cluster, group) in cores.groupBy { topology?.clusterOf(it.cpu)?.name }) {
+                                        add("cluster_$cluster")
+                                        group.forEach { add("cpu_${it.cpu}") }
+                                    }
+                                }
+                                orderedKeys.indexOf(target)
+                            }
+                        }
+                    }
+                }
+                position
+            }
+            MonitorGrid(Modifier.weight(1f), compact = compact, searchPosition = searchPosition) {
                 val cores = cpu.value?.cores.orEmpty()
                 if (!compact && hasGpu) item("gpu", contentType = "metric_chart") {
                     val gpu = graphics.value?.value ?: return@item
@@ -674,7 +719,7 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                         listOf(line(usage) { gpu.history }), ChartUnit.PERCENT, window,
                         details,
                         frequencyLine = ChartLine(frequency, clockColor) { gpu.frequencyHistory },
-                        min = gpu.minKhz, max = gpu.maxKhz, plotHeight = 128.dp)
+                        min = gpu.minKhz, max = gpu.maxKhz, plotHeight = 128.dp, anchor = "gpu")
                 }
                 if (cores.any { it.online } && cores.none { it.load != null }) {
                     item("cpu_load", span = { GridItemSpan(maxLineSpan) }, contentType = "notice") {
@@ -691,14 +736,14 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                         CompactUtilizationPlot(
                             "CPU ${core.cpu}", Format.percent(core.load),
                             if (core.online) Format.mhzFromKhz(core.freqKhz) else stringResource(R.string.offline),
-                            core.history, window, cluster = topology?.clusterOf(core.cpu)?.name,
+                            core.history, window, cluster = topology?.clusterOf(core.cpu)?.name, anchor = "cpu_${core.cpu}",
                         )
                     }
                     if (hasGpu) item("gpu", span = { GridItemSpan(maxLineSpan) }, contentType = "compact_plot") {
                         val gpu = graphics.value?.value ?: return@item
                         CompactUtilizationPlot(
                             stringResource(R.string.chart_gpu), gpuMetric(Format.percent(gpu.load), gpu.utilizationIssue),
-                            gpuMetric(Format.gpuClock(gpu.freqKhz), gpu.frequencyIssue), gpu.history, window, plotHeight = 82.dp,
+                            gpuMetric(Format.gpuClock(gpu.freqKhz), gpu.frequencyIssue), gpu.history, window, plotHeight = 82.dp, anchor = "gpu",
                         )
                     }
                 } else {
@@ -712,7 +757,7 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                                 listOf(line(usage) { core.history }), ChartUnit.PERCENT, window,
                                 clockReadings(current, core.minKhz, core.maxKhz),
                                 frequencyLine = ChartLine(frequency, clockColor) { core.frequencyHistory },
-                                min = core.minKhz, max = core.maxKhz, plotHeight = 128.dp)
+                                min = core.minKhz, max = core.maxKhz, plotHeight = 128.dp, anchor = "cpu_${core.cpu}")
                         }
                     }
                 }
@@ -735,7 +780,15 @@ private fun MemoryMonitorTab() {
     val usedLabel = stringResource(R.string.used)
     val totalLabel = stringResource(R.string.total)
     if (mem == null && swap == null) { Loading(); return }
-    MonitorGrid {
+    val cache = mem?.zswap
+    val hasZswap = swap?.zswapEnabled == true || (cache?.poolBytes ?: 0) > 0 || (cache?.storedBytes ?: 0) > 0
+    val target = LocalSearchLanding.current?.anchor
+    val searchPosition = if (target == null) -1 else buildList {
+        add("ram")
+        swap?.devices.orEmpty().forEach { add(it.kind.name) }
+        if (hasZswap) add("zswap")
+    }.indexOf(target)
+    MonitorGrid(searchPosition = searchPosition) {
         item("ram", contentType = "metric_chart") {
             val utilization = Format.percent(used?.let { it * 100f / (total ?: 1L).coerceAtLeast(1) })
             MetricChartCard(stringResource(R.string.tab_ram), utilization,
@@ -744,7 +797,7 @@ private fun MemoryMonitorTab() {
                     GraphDetail(usedLabel, capacity(used?.times(1024))),
                     GraphDetail(totalLabel, capacity(total?.times(1024))),
                     GraphDetail(stringResource(R.string.available_memory), capacity(free?.times(1024))),
-                ), plotHeight = plotHeight)
+                ), plotHeight = plotHeight, anchor = "ram")
         }
         items(swap?.devices.orEmpty(), key = { it.kind.name }, contentType = { "metric_chart" }) { device ->
             val label = when (device.kind) {
@@ -758,19 +811,18 @@ private fun MemoryMonitorTab() {
                 device.residentBytes?.let { add(GraphDetail(stringResource(R.string.zram_physical_ram), capacity(it))) }
             }
             MetricChartCard(stringResource(label), Format.percent(device.usedKb * 100f / device.totalKb),
-                listOf(line(usedLabel) { device.history }), ChartUnit.PERCENT, window, details, plotHeight = plotHeight)
+                listOf(line(usedLabel) { device.history }), ChartUnit.PERCENT, window, details, plotHeight = plotHeight, anchor = device.kind.name)
         }
-        val cache = mem?.zswap
-        if (swap?.zswapEnabled == true || (cache?.poolBytes ?: 0) > 0 || (cache?.storedBytes ?: 0) > 0) item("zswap", contentType = if (cache?.poolBytes != null) "metric_chart" else "notice") {
+        if (hasZswap) item("zswap", contentType = if (cache?.poolBytes != null) "metric_chart" else "notice") {
             val title = stringResource(R.string.zswap_cache_title)
             val details = listOfNotNull(cache?.storedBytes?.let {
                 GraphDetail(stringResource(R.string.zswap_stored), capacity(it))
             })
             if (cache?.poolBytes != null) {
                 MetricChartCard(title, capacity(cache.poolBytes), listOf(line(title) { cache.history }),
-                    ChartUnit.BYTES, window, details, floor = 1024.0 * 1024, plotHeight = plotHeight)
+                    ChartUnit.BYTES, window, details, floor = 1024.0 * 1024, plotHeight = plotHeight, anchor = "zswap")
             } else {
-                MonitorPlotPanel {
+                MonitorPlotPanel("zswap") {
                     Text(title, style = MaterialTheme.typography.titleSmallEmphasized)
                     Text(stringResource(R.string.memory_cache_stats_unavailable), style = MaterialTheme.typography.bodyMedium)
                 }
@@ -808,9 +860,17 @@ private fun DramIoTab() {
     val read = stringResource(R.string.read_speed)
     val write = stringResource(R.string.write_speed)
     if (busReading == null && storage == null) { Loading(); return }
-    MonitorGrid {
+    val hasBus = bus != null && (bus.dataRate != null || bus.curKhz != null || nodes?.isVote == true)
+    val hasStorage = storage?.readBps != null || storage?.writeBps != null
+    val target = LocalSearchLanding.current?.anchor
+    val searchPosition = if (target == null) -1 else buildList {
+        if (hasBus) add("bus")
+        bus?.clockHistories?.keys?.forEach { add(it.name) }
+        if (hasStorage) add("storage")
+    }.indexOf(target)
+    MonitorGrid(searchPosition = searchPosition) {
         if (bus != null) {
-            if (bus.dataRate != null || bus.curKhz != null || nodes?.isVote == true) item("bus", contentType = "metric_chart") {
+            if (hasBus) item("bus", contentType = "metric_chart") {
                 val rate = bus.dataRate
                 val title = when {
                     rate != null -> stringResource(R.string.dram_transfer_rate)
@@ -839,7 +899,7 @@ private fun DramIoTab() {
                 }
                 MetricChartCard(title, current, listOf(line(title) { bus.history }), unit, window, details,
                     floor = 100.0, min = bus.minKhz.takeIf { unit == ChartUnit.KHZ },
-                    max = bus.maxKhz.takeIf { unit == ChartUnit.KHZ })
+                    max = bus.maxKhz.takeIf { unit == ChartUnit.KHZ }, anchor = "bus")
             }
             val domains = bus.clockHistories.keys
             items(domains.toList(), key = { it.name }, contentType = { "metric_chart" }) { domain ->
@@ -862,10 +922,10 @@ private fun DramIoTab() {
                 MetricChartCard(stringResource(label), reading,
                     listOf(line(if (bandwidth) stringResource(R.string.ddr_bandwidth_vote) else frequency) {
                         bus.clockHistories[domain] ?: Series.EMPTY
-                    }), unit, window, details, min = min.takeUnless { bandwidth }, max = max.takeUnless { bandwidth })
+                    }), unit, window, details, min = min.takeUnless { bandwidth }, max = max.takeUnless { bandwidth }, anchor = domain.name)
             }
         }
-        if (storage?.readBps != null || storage?.writeBps != null) item("storage", contentType = "metric_chart") {
+        if (hasStorage) item("storage", contentType = "metric_chart") {
             val rate = (storage?.readBps ?: 0.0) + (storage?.writeBps ?: 0.0)
             MetricChartCard(stringResource(R.string.chart_io), ChartMath.format(ChartUnit.BYTES_PER_SEC, rate),
                 listOf(ChartLine(read, colors.primary) { storage?.readHistory ?: Series.EMPTY },
@@ -874,7 +934,7 @@ private fun DramIoTab() {
                 listOf(GraphDetail(stringResource(R.string.storage_busy), Format.percent(storage?.busy)),
                     GraphDetail(read, ChartMath.format(ChartUnit.BYTES_PER_SEC, storage?.readBps ?: Double.NaN)),
                     GraphDetail(write, ChartMath.format(ChartUnit.BYTES_PER_SEC, storage?.writeBps ?: Double.NaN))),
-                floor = 64.0 * 1024)
+                floor = 64.0 * 1024, anchor = "storage")
         }
         if (bus?.let { it.curKhz != null || it.dataRate != null || it.clocks.isNotEmpty() } != true &&
             storage?.readBps == null && storage?.writeBps == null) item("empty", contentType = "notice") {

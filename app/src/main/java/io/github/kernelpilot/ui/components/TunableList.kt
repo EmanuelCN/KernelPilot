@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -37,6 +36,7 @@ import io.github.kernelpilot.kernel.Tunable
 import io.github.kernelpilot.kernel.khz
 import io.github.kernelpilot.ui.TunablesViewModel
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.search.SearchLazyColumn
 
 /** Shows the model's snackbar messages in the shared host. */
 @Composable
@@ -44,12 +44,6 @@ fun MessagesEffect(vm: TunablesViewModel) {
     val host = LocalSnackbar.current
     LaunchedEffect(vm) { vm.messages.collect { host.showSnackbar(it) } }
 }
-
-/**
- * A grouped, editable list of kernel settings. Groups follow discovery order; empty
- * results show why nothing is listed instead of an empty screen.
- */
-val LocalTunableTarget = staticCompositionLocalOf<String?> { null }
 
 data class TunableGroupAction(val label: String, val after: (Tunable) -> Boolean, val open: () -> Unit)
 
@@ -72,17 +66,6 @@ fun TunableList(
     val zramTransition by vm.zramTransition.collectAsStateWithLifecycle()
     val root by graph.priv.state.collectAsStateWithLifecycle()
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
-    val target = LocalTunableTarget.current
-    var openedTarget by rememberSaveable(target) { mutableStateOf(false) }
-    val targetReady = target != null && (visible ?: state.items).any {
-        it.spec.id == target && it.availability != Availability.REFRESHING
-    }
-    LaunchedEffect(targetReady) {
-        if (targetReady && !openedTarget) {
-            editing = target
-            openedTarget = true
-        }
-    }
     MessagesEffect(vm)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(vm, lifecycle) {
@@ -95,14 +78,14 @@ fun TunableList(
     }
     val items = visible ?: state.items
     val groups = remember(items) { items.groupBy { it.spec.group } }
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding() + Space.s, bottom = padding.calculateBottomPadding() + 24.dp)) {
+    SearchLazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding() + Space.s, bottom = padding.calculateBottomPadding() + 24.dp)) {
         if (title != null) item("heading", contentType = "heading") { SubmenuHeading(title, context) }
         header()
         if (state.loading) {
             item("loading", contentType = "loading") {
                 LinearProgressIndicator(Modifier.padding(horizontal = Space.gutter, vertical = Space.m).width(80.dp))
             }
-            return@LazyColumn
+            return@SearchLazyColumn
         }
         if (state.failed) item("load_error") {
             Segment(0, 1, stringResource(R.string.settings_load_failed), onClick = { vm.refresh() })

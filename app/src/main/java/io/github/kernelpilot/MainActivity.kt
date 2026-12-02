@@ -52,8 +52,14 @@ class KernelPilotApp : Application() {
 class MainActivity : ComponentActivity() {
     private var openPerfMon by mutableStateOf(false)
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        graph.search.configurationChanged(newConfig)
+    }
+
     override fun onStart() {
         super.onStart()
+        graph.search.configurationChanged(resources.configuration)
         graph.onForeground()
     }
 

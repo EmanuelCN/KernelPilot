@@ -152,7 +152,8 @@ private val destinationGroups = listOf(
 )
 
 private val destinations = destinationGroups.flatMap { it.second }
-internal val menuRoutes = destinations.mapTo(mutableSetOf()) { it.route }
+internal val menuLabels = destinations.associate { it.route to it.label }
+internal val menuRoutes = menuLabels.keys
 internal val floatingNavigationColor: Color
     @Composable get() = with(MaterialTheme.colorScheme) {
         lerp(surfaceContainerHigh, secondaryContainer, 0.6f)
@@ -380,7 +381,7 @@ internal fun FloatingNavigation(
                                 })
                         }
                         DockButton(onSearch, Modifier.width(actionWidth).height(48.dp), PaddingValues(0.dp), enabled = canSearch) {
-                            Icon(Icons.Rounded.Search, stringResource(R.string.tweak_search), Modifier.size(21.dp))
+                            Icon(Icons.Rounded.Search, stringResource(R.string.search_title), Modifier.size(21.dp))
                         }
                     }
                 }
