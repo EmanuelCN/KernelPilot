@@ -614,10 +614,29 @@
     <string name="script_failed">%1$s failed: %2$s</string>
 
     <!-- Props -->
-    <string name="add_entry">Add entry</string>
+    <string name="props_add">Add property</string>
+    <string name="props_name">Property name</string>
+    <string name="props_copy_name">Copy property name</string>
+    <string name="props_original">Original value: %1$s</string>
+    <string name="props_saved_boot_value">Saved boot value: %1$s</string>
+    <string name="props_boot_hint">Reapply this value automatically</string>
+    <string name="props_apply">Apply changes</string>
+    <string name="props_restore">Restore original</string>
+    <string name="props_delete_title">Delete property?</string>
+    <string name="props_delete_body">Delete %1$s from the running system and remove its saved boot override?</string>
+    <string name="props_all">All</string>
+    <string name="props_modified">Modified</string>
+    <string name="props_on_boot">On boot</string>
+    <string name="props_sort_asc">Sorted A to Z. Switch to Z to A</string>
+    <string name="props_sort_desc">Sorted Z to A. Switch to A to Z</string>
+    <string name="props_unset">Not set</string>
+    <string name="props_duplicate">This property already exists. Open it to edit its value.</string>
+    <string name="props_invalid_name">Enter a valid Android property name.</string>
+    <string name="props_invalid_value">Enter a single-line value.</string>
+    <string name="props_no_matches">No matching properties</string>
+    <string name="props_load_failed">Could not read system properties</string>
     <string name="edit_property">Edit property</string>
-    <string name="props_note">Changes are made at runtime with resetprop; the system partition is never modified. Use the switch to re-apply a value on every boot.</string>
-    <string name="no_resetprop">resetprop was not found (or root is unavailable): only non-read-only properties can be changed.</string>
+    <string name="props_note">Applied using resetprop without modifying the system partition.</string>
     <string name="prop_set">%1$s updated</string>
     <string name="prop_deleted">%1$s deleted</string>
     <string name="prop_failed">Failed: %1$s</string>

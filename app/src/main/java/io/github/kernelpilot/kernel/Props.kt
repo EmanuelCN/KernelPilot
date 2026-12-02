@@ -6,55 +6,58 @@ import io.github.kernelpilot.core.shell.Privileged
 import io.github.kernelpilot.core.shell.q
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
-/**
- * System property editor. The modern system partition is read-only (dm-verity), so the
- * build.prop file is never edited; values are changed at runtime with `resetprop` (shipped by
- * Magisk, KernelSU and APatch) and re-applied on boot when the user opts in. Without
- * resetprop only non-ro properties can change through `setprop`.
- */
-object Props {
-    private val nameRe = Regex("^[A-Za-z0-9_.\\-:@]{1,255}$")
+/** Runtime properties are read through getprop and changed through the existing root shell. */
+internal object Props {
+    private val nameRe = Regex("^[A-Za-z0-9_.:@][A-Za-z0-9_.\\-:@]{0,254}$")
 
-    fun validName(n: String) = nameRe.matches(n)
-    private fun safeValue(v: String) = !v.contains('\n') && !v.contains('\u0000')
+    fun validName(name: String) = nameRe.matches(name)
+    fun validNewName(name: String) =
+        validName(name) && !name.startsWith('.') && !name.endsWith('.') && ".." !in name
 
-    suspend fun list(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val p = ProcessBuilder("getprop").redirectErrorStream(true).start()
-            val text = p.inputStream.bufferedReader().readText()
-            p.waitFor()
-            Parse.getprop(text).sortedBy { it.first }
-        }.getOrDefault(emptyList())
+    fun validValue(value: String) = value.none { it == '\n' || it == '\r' || it == '\u0000' }
+
+    suspend fun list(): Map<String, String> = withContext(Dispatchers.IO) {
+        Parse.getprop(getprop()).toMap()
     }
 
-    suspend fun resetpropPath(priv: Privileged): String? {
-        val r = priv.run("for p in \$(command -v resetprop) /data/adb/magisk/resetprop /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop; do [ -x \"\$p\" ] && { echo \"\$p\"; break; }; done; true")
-        return r.out.firstOrNull { it.isNotBlank() }
+    /** Absent and present-but-empty properties both print a blank line for a single-key lookup. */
+    suspend fun read(name: String): String? = withContext(Dispatchers.IO) {
+        val value = getprop(name).removeSuffix("\n")
+        value.ifEmpty { Parse.getprop(getprop()).firstOrNull { it.first == name }?.second }
     }
 
-    sealed interface Result { data object Ok : Result; data class Error(val msg: String) : Result }
+    private fun getprop(vararg args: String): String {
+        val process = ProcessBuilder("getprop", *args).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        if (process.waitFor() != 0) throw IOException("Could not read system properties")
+        return output
+    }
 
-    suspend fun set(io: KernelIo, name: String, value: String): Result {
-        if (!validName(name)) return Result.Error("Invalid property name")
-        if (!safeValue(value)) return Result.Error("Value must be a single line")
+    private suspend fun resetpropPath(priv: Privileged): String? {
+        val result = priv.run("for p in \$(command -v resetprop) /data/adb/magisk/resetprop /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop; do [ -x \"\$p\" ] && { echo \"\$p\"; break; }; done; true")
+        return result.out.firstOrNull { it.isNotBlank() }
+    }
+
+    sealed interface Result {
+        data object Ok : Result
+        data class Error(val msg: String) : Result
+    }
+
+    /** A null value means delete. The caller verifies the exact resulting value or absence. */
+    suspend fun write(io: KernelIo, name: String, value: String?): Result {
+        if (value != null && !validValue(value)) return Result.Error("Value must be a single line")
         if (!io.priv.ensure()) return Result.Error("Root access unavailable")
         val tool = resetpropPath(io.priv)
-        val script = if (tool != null) "${q(tool)} ${q(name)} ${q(value)}"
-        else if (name.startsWith("ro.")) return Result.Error("resetprop not found; read-only properties cannot be changed")
-        else "setprop ${q(name)} ${q(value)}"
-        val r = io.priv.run(script)
-        if (!r.ok) return Result.Error(r.error)
-        val back = withContext(Dispatchers.IO) {
-            runCatching { ProcessBuilder("getprop", name).start().inputStream.bufferedReader().readText().trim() }.getOrNull()
+        val script = when {
+            tool != null && value == null -> "${q(tool)} -d ${q(name)}"
+            tool != null -> "${q(tool)} ${q(name)} ${q(checkNotNull(value))}"
+            value == null -> return Result.Error("resetprop is required to delete properties")
+            name.startsWith("ro.") -> return Result.Error("resetprop is required to change read-only properties")
+            else -> "setprop ${q(name)} ${q(value)}"
         }
-        return if (back == value) Result.Ok else Result.Error("Property reads back as \"${back ?: "?"}\"")
-    }
-
-    suspend fun delete(io: KernelIo, name: String): Result {
-        if (!validName(name)) return Result.Error("Invalid property name")
-        val tool = resetpropPath(io.priv) ?: return Result.Error("resetprop is required to delete properties")
-        val r = io.priv.run("${q(tool)} -d ${q(name)}")
-        return if (r.ok) Result.Ok else Result.Error(r.error)
+        val result = io.priv.run(script)
+        return if (result.ok) Result.Ok else Result.Error(result.error)
     }
 }

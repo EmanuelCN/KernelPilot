@@ -79,7 +79,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
             Backups -> "partition backup restore saved backups"
             ScriptsRoute -> "shell scripts"
             Profiles -> "per app performance profiles"
-            PropsRoute -> "system properties build.prop"
+            PropsRoute -> "system properties build.prop resetprop"
             KernelModules -> "loadable kernel modules lkm"
             else -> ""
         }

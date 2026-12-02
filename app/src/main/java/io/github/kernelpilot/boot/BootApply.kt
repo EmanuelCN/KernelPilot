@@ -210,7 +210,13 @@ class BootApplyService : Service() {
             }
         }
         graph.tunables.applyAll(entries, includeManual = true) { _, out -> count(out) }
-        props.forEach { (name, p) -> if (Props.set(graph.io, name, p.value) is Props.Result.Ok) applied++ else failed++ }
+        for (name in props.keys) {
+            when (graph.propertyEditor.applyOnBoot(name)) {
+                Props.Result.Ok -> applied++
+                is Props.Result.Error -> failed++
+                null -> Unit // Override was removed during the countdown.
+            }
+        }
         val eemSpecs = if (eemReady) Eem.bootSpecs(graph.io, eemIds).filterNot { it.readOnly } else emptyList()
         graph.tunables.applyAll(eemSpecs.map { it to boot.getValue(it.id) }) { _, out -> count(out) }
 

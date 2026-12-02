@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,11 +44,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.BatteryStd
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Layers
@@ -62,10 +60,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideogameAsset
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -80,6 +75,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.kernelpilot.R
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.EmptyState
+import io.github.kernelpilot.ui.components.FilledSearchField
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.theme.Space
@@ -109,6 +105,8 @@ private class SearchModel : ViewModel() {
 internal fun TweakSearchScreen(onResult: (SearchLanding) -> Unit) {
     val focus = LocalFocusManager.current
     val transitions = motion
+    val propertyEditor = graph.propertyEditor
+    LaunchedEffect(propertyEditor) { propertyEditor.refresh(onlyIfEmpty = true) }
     val index by graph.search.index.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf<SearchCategory?>(null) }
@@ -145,7 +143,7 @@ internal fun TweakSearchScreen(onResult: (SearchLanding) -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(top = padding.calculateTopPadding() + Space.s).imePadding()) {
             SubmenuHeading(stringResource(R.string.search_title))
-            SearchField(query) {
+            FilledSearchField(query, stringResource(R.string.search_hint)) {
                 val next = it.take(160)
                 if (next != query) {
                     model.resetScroll = true
@@ -168,28 +166,6 @@ internal fun TweakSearchScreen(onResult: (SearchLanding) -> Unit) {
             }
         }
     }
-}
-
-@Composable
-private fun SearchField(query: String, onChange: (String) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val hint = stringResource(R.string.search_hint)
-    TextField(
-        value = query, onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
-        singleLine = true, placeholder = { Text(hint) },
-        leadingIcon = { Icon(Icons.Rounded.Search, null) },
-        trailingIcon = if (query.isEmpty()) null else {
-            { IconButton(onClick = { onChange("") }) { Icon(Icons.Rounded.Close, stringResource(R.string.search_clear)) } }
-        },
-        shape = CircleShape,
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = colors.surfaceContainerHigh,
-            unfocusedContainerColor = colors.surfaceContainerHigh,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-        ),
-    )
 }
 
 @Composable

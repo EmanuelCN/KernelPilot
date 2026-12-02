@@ -36,11 +36,12 @@ internal class SearchEntry(
     aliases: String = "",
     keywords: String = "",
     description: String = "",
+    val queryRequired: Boolean = false,
 ) {
     val key = "$destination:$title"
 
     // Precedence within the same rank is registry order.
-    private val fields = listOf(title, aliases, "$keywords $hierarchy", description, path.orEmpty())
+    private val fields = listOf(title, aliases, if (queryRequired) keywords else "$keywords $hierarchy", description, path.orEmpty())
         .map(::searchNormalize)
 
     fun rank(query: String, words: List<String>): Int? {
@@ -72,6 +73,7 @@ internal suspend fun searchEntries(
     for ((index, entry) in entries.withIndex()) {
         if (index % 32 == 0) coroutineContext.ensureActive()
         if (category != null && entry.category != category) continue
+        if (entry.queryRequired && words.isEmpty()) continue
         val rank = if (words.isEmpty()) 0 else entry.rank(query, words) ?: continue
         buckets[rank].add(entry)
     }

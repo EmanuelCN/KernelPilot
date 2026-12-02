@@ -88,6 +88,17 @@ internal class AppSearchIndex(private val graph: AppGraph) {
             locale.collectLatest { publish("app", graph.appSearchEntries()) }
         }
         graph.scope.launch {
+            combine(
+                graph.propertyEditor.snapshot.map { rows -> rows?.map { it.name } }.distinctUntilChanged(), locale,
+            ) { names, _ -> names.orEmpty() }.collectLatest { names ->
+                val title = graph.app.getString(R.string.nav_props)
+                publish("properties", names.map { name ->
+                    SearchEntry(name, SearchCategory.TOOLS, SearchLanding(PropsRoute, anchor = "property", detail = name),
+                        title, queryRequired = true)
+                })
+            }
+        }
+        graph.scope.launch {
             combine(graph.profiles.state.map { it.profiles.map { profile -> profile.name } }.distinctUntilChanged(),
                 graph.governorProfiles.state.map { it.profiles.keys }.distinctUntilChanged(), locale,
             ) { profiles, governors, _ -> profiles to governors }.collectLatest { (profiles, governors) ->
