@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import androidx.core.app.NotificationCompat
+import io.github.kernelpilot.AppGraph
 import io.github.kernelpilot.R
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.AppJson
@@ -142,7 +143,7 @@ object KernelUpdates {
         val store = graph.kernelSource
         val (kernel, url, generation) = configLock.withLock {
             val k = store.value.kernel ?: return false
-            Triple(k, withContext(Dispatchers.IO) { storedConfigUrl }, configGeneration)
+            Triple(k, withContext(Dispatchers.IO) { configUrl(store.value) }, configGeneration)
         }
         val latest = if (url == null) kernel else parse(fetch(url)).getOrThrow().kernel
         val available = withContext(Dispatchers.IO) { !isInstalled(latest) }
@@ -153,22 +154,30 @@ object KernelUpdates {
         }
     }
 
-    /** configUrl is kept next to the config (separate file so the persisted model stays simple). */
-    private val storedConfigUrl: String? get() = runCatching { File(graph.app.filesDir, "kernel_config_url").readText().trim().ifBlank { null } }.getOrNull()
+    private fun configUrl(config: KernelSourceConfig, context: Context = graph.app): String? =
+        (config.configUrl ?: runCatching { File(context.filesDir, "kernel_config_url").readText().trim() }.getOrNull())
+            ?.ifBlank { null }
 
-    suspend fun saveImported(cfg: KernelConfigFile) = configLock.withLock {
-        val available = withContext(Dispatchers.IO) {
-            File(graph.app.filesDir, "kernel_config_url").writeText(cfg.configUrl ?: "")
-            !isInstalled(cfg.kernel)
+    internal suspend fun exportConfiguration(target: AppGraph): Pair<KernelSource?, String?> =
+        configLock.withLock {
+            val config = target.kernelSource.value
+            config.kernel to configUrl(config, target.app).takeIf { config.kernel != null }
         }
-        graph.kernelSource.update { KernelSourceConfig(kernel = cfg.kernel, updateAvailable = available) }
+
+    internal suspend fun restoreConfiguration(
+        kernel: KernelSource?, url: String?, target: AppGraph = graph,
+    ) = configLock.withLock {
+        val available = kernel != null && !isInstalled(kernel)
+        target.kernelSource.restore { KernelSourceConfig(kernel = kernel, updateAvailable = available, configUrl = url.orEmpty()) }
         configGeneration++
     }
 
-    suspend fun removeImported(context: Context) = configLock.withLock {
-        withContext(Dispatchers.IO) { File(context.filesDir, "kernel_config_url").writeText("") }
-        graph.kernelSource.update { KernelSourceConfig() }
-        configGeneration++
+    suspend fun saveImported(cfg: KernelConfigFile) = withContext(Dispatchers.IO) {
+        restoreConfiguration(cfg.kernel, cfg.configUrl)
+    }
+
+    suspend fun removeImported(context: Context) {
+        withContext(Dispatchers.IO) { restoreConfiguration(null, null) }
         graph.settings.set(Settings.dailyKernelCheck, false)
         schedule(context, false)
     }

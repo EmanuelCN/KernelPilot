@@ -8,6 +8,7 @@ import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.data.CustomTunable
+import io.github.kernelpilot.data.validBackupValue
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.NodePolicy
@@ -86,13 +87,14 @@ internal class CustomTunablesViewModel : ViewModel() {
     val notices = _notices.receiveAsFlow()
 
     suspend fun refresh() = onLane(Lane.DISCOVERY) {
-        val registered = graph.custom.value.items.map { it.path }
-        for (path in registered) {
-            probes.withLock {
-                if (graph.custom.value.items.none { it.path == path }) return@withLock
-                val node = resolve(path)?.let { inspect(path, it) }
-                if (graph.custom.value.items.any { it.path == path }) cache(path, node)
-            }
+        graph.custom.value.items.filterNot { it.imported }.forEach { review(it.path) }
+    }
+
+    suspend fun review(path: String) = onLane(Lane.INTERACTIVE) {
+        probes.withLock {
+            if (graph.custom.value.items.none { it.path == path }) return@withLock
+            val node = resolve(path)?.let { inspect(path, it) }
+            if (graph.custom.value.items.any { it.path == path }) cache(path, node)
         }
     }
 
@@ -180,7 +182,14 @@ internal class CustomTunablesViewModel : ViewModel() {
                 is WriteOutcome.Overridden -> outcome.effective
                 else -> null
             }
-            if (effective != null) cache(item.path, node.copy(tunable = node.tunable.copy(raw = effective, value = effective)))
+            if (effective != null) {
+                cache(item.path, node.copy(tunable = node.tunable.copy(raw = effective, value = effective)))
+                if (validBackupValue(effective)) graph.custom.update { config ->
+                    config.copy(items = config.items.map {
+                        if (it.path == item.path) it.copy(savedValue = effective) else it
+                    })
+                }
+            }
             outcome
         }
         CustomTunableNotice(outcomeMessage(graph.app, spec, out))
@@ -238,7 +247,7 @@ internal class CustomTunablesViewModel : ViewModel() {
         suspend fun updateBoot(value: String?) {
             if (bootKey == null) return
             graph.boot.update { config ->
-                config.copy(values = if (value == null) config.values - bootKey else config.values + (bootKey to value))
+                config.withValue(bootKey, value)
             }
         }
         withContext(NonCancellable) {

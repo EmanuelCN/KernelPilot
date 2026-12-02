@@ -114,6 +114,8 @@ internal data class ProfileHardware(val groups: Map<ProfileControls, List<Tunabl
 
 internal class ProfileEditorModel(val original: String?) : ViewModel() {
     private val saved = graph.profiles.value.profiles.firstOrNull { it.name == original }
+    val reviewRequired = saved?.reviewRequired == true
+    val imported = saved?.imported == true
     val name = MutableStateFlow(saved?.name.orEmpty())
     val kernel = MutableStateFlow(saved?.kernel.orEmpty())
     val special = MutableStateFlow(saved?.special ?: SpecialParams())
@@ -152,7 +154,7 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
     }
 
     suspend fun save(): Boolean {
-        val profile = AppProfile(name.value.trim(), kernel.value, special.value)
+        val profile = AppProfile(name.value.trim(), kernel.value, special.value, imported = saved?.imported == true)
         var accepted = false
         graph.profiles.update { before ->
             before.saveProfile(profile, original).also { accepted = it !== before }
@@ -188,7 +190,16 @@ internal fun ProfileConfigurator(
     val overrides = kernel.size + SpecialSettings.fields(special).size
     val settings = deviceSettings(special, current)
     val hw = hardware
-    val unavailable = remember(hw, kernel) { if (hw == null) emptyList() else (kernel.keys - hw.ids).sorted() }
+    val unavailable = remember(hw, kernel, model.imported) {
+        if (hw == null) emptyList()
+        else if (!model.imported) (kernel.keys - hw.ids).sorted()
+        else {
+            val available = hw.groups.values.flatten().associateBy { it.spec.id }
+            kernel.filter { (id, value) ->
+                available[id]?.let { graph.tunables.validatePortable(it, value) != Validation.Ok } ?: true
+            }.keys.sorted()
+        }
+    }
     val main = hw?.groups?.get(ProfileControls.KERNEL).orEmpty()
     val clusters = remember(main) {
         main.filterNot { it.isCore || ProfileControls.isGpu(it.spec.id) }.groupBy { it.spec.id.substringBeforeLast('.') }
@@ -220,6 +231,7 @@ internal fun ProfileConfigurator(
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
                     ))
             }
+            if (model.reviewRequired) item("review") { ProfileMessage(stringResource(R.string.restore_profile_review)) }
             item("device") { ProfileSection(R.string.profile_device_settings, SpecialSettings.fields(special).size) }
             itemsIndexed(settings, key = { _, setting -> setting.label }, contentType = { _, _ -> "setting" }) { index, setting ->
                 ProfileValueRow(index, settings.size, stringResource(setting.label), setting.currentLabel,

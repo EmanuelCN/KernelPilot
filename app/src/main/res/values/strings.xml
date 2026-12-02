@@ -651,7 +651,7 @@
     <string name="restore_settings_failed">Restore failed: %1$s</string>
     <string name="interface_section">Interface</string>
     <string name="theme">Theme</string>
-    <string name="theme_system">Follow system</string>
+    <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="dynamic_color">Dynamic color</string>
@@ -668,6 +668,38 @@
     <string name="boot_delay">Delay after boot</string>
     <string name="clear_boot_settings">Clear all apply-on-boot settings</string>
     <string name="boot_recovery">Boot-loop protection</string>
+    <string name="boot_recovery_summary">Disables apply on boot after two restarts within 90 seconds of applying settings.</string>
+
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_navigation_monitoring">Navigation &amp; monitoring</string>
+    <string name="settings_refresh_value">%1$d ms</string>
+    <string name="settings_temperature_unit">Temperature unit</string>
+    <string name="settings_unit_c">°C</string>
+    <string name="settings_unit_f">°F</string>
+    <string name="settings_saved_count">%1$d</string>
+    <string name="settings_saved_label">Saved settings</string>
+    <string name="settings_clear_boot_message">Remove the saved kernel values and property overrides that KernelPilot applies at start-up?</string>
+    <string name="settings_backup_tile">Backup</string>
+    <string name="settings_restore_tile">Restore</string>
+    <string name="settings_export_label">Export settings</string>
+    <string name="settings_import_label">Import settings</string>
+    <string name="restore_tile_review">%1$s · Review</string>
+    <string name="restore_review_required">Review required</string>
+    <string name="restore_profile_review">This imported profile stays inactive until you review its settings and tap Save.</string>
+    <string name="restore_property_review">Review this imported value. Apply writes it to this device and saves the selected boot behavior.</string>
+    <string name="restore_discard_draft">Discard imported value</string>
+    <string name="restore_boot_protected">Boot-loop protection is required for imported boot values.</string>
+    <string name="restore_invalid">Invalid settings backup</string>
+    <string name="restore_file_failed">Could not restore settings</string>
+    <string name="restore_schedule_failed">Could not update the scheduled check.</string>
+    <string name="restore_open_failed">KernelPilot could not read the backup file.</string>
+    <string name="restore_partial">Settings partially restored</string>
+    <string name="restore_show_details">Details</string>
+    <string name="restore_show_summary">Summary</string>
+    <string name="restore_status_restored">Restored</string>
+    <string name="restore_status_unavailable">Unsupported or unavailable</string>
+    <string name="restore_status_permission">Root or permission needed</string>
+    <string name="restore_status_failed">Failed</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_device_info">Device information</string>
     <string name="about_android">Android</string>
@@ -688,7 +720,6 @@
     <string name="about_anykernel_credit">osm0sis. AnyKernel3 packages run their own update-binary and busybox. Neither is bundled.</string>
     <string name="about_expanded">Expanded</string>
     <string name="about_collapsed">Collapsed</string>
-    <string name="boot_recovery_summary">Turns off apply-on-boot after two restarts within 90 seconds of applying saved settings. With protection off, saved settings can be reapplied after a restart.</string>
 
     <!-- Battery monitor -->
     <string name="battery_monitor">Battery monitor</string>
@@ -811,7 +842,7 @@
     <string name="kernel_clang_lld">Clang / LLD</string>
     <string name="wireguard">WireGuard</string>
     <string name="reduce_app_motion">Reduce app motion</string>
-    <string name="reduce_app_motion_summary">Use brief fades for screen changes and controls, and keep live charts steady.</string>
+    <string name="reduce_app_motion_summary">Use short fades and keep live charts steady.</string>
     <string name="chart_ram_used">RAM</string>
     <string name="chart_swap_used">ZRAM</string>
     <string name="chart_bus_freq">%1$s frequency</string>

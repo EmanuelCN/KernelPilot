@@ -1,31 +1,64 @@
 package io.github.kernelpilot.ui.screens
 
+import android.content.ContentResolver
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Brightness5
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -34,153 +67,489 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
-import io.github.kernelpilot.data.AppJson
+import io.github.kernelpilot.data.BootConfig
 import io.github.kernelpilot.data.Pref
-import io.github.kernelpilot.data.PropConfig
+import io.github.kernelpilot.data.RestoreEntry
+import io.github.kernelpilot.data.RestoreResult
+import io.github.kernelpilot.data.RestoreStatus
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.flash.KernelUpdates
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.MonitorService
-import io.github.kernelpilot.ui.components.AppSheet
+import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Notice
-import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.SubmenuHeading
+import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.startPages
-import io.github.kernelpilot.ui.theme.AppTheme
-import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.search.SearchLazyColumn
+import io.github.kernelpilot.ui.search.searchCardColor
+import io.github.kernelpilot.ui.theme.Space
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
-// ---------------------------------------------------------------- Settings
+private enum class SettingsChoice { PAGE, MONITOR_TAB, REFRESH, BOOT_DELAY }
 
+private enum class ThemeMode(val id: String, val label: Int, val icon: ImageVector) {
+    SYSTEM("system", R.string.theme_system, Icons.Rounded.PhoneAndroid),
+    LIGHT("light", R.string.theme_light, Icons.Rounded.Brightness5),
+    DARK("dark", R.string.theme_dark, Icons.Rounded.DarkMode),
+}
+
+internal class SettingsTransferModel : ViewModel() {
+    var busy by mutableStateOf(false)
+        private set
+    var result by mutableStateOf<RestoreResult?>(null)
+        private set
+
+    fun dismiss() { result = null }
+
+    fun restore(resolver: ContentResolver, uri: Uri) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    resolver.openInputStream(uri)?.use { graph.settingsBackup.restore(it) }
+                        ?: throw IOException("File could not be opened")
+                }
+                val entries = imported.entries.toMutableList()
+                if (imported.refreshNotifications) MonitorService.startIfEnabled(graph.app)
+                if (imported.refreshKernelChecks) {
+                    try {
+                        KernelUpdates.schedule(graph.app,
+                            graph.kernelSource.value.kernel != null && graph.settings.get(Settings.dailyKernelCheck))
+                    } catch (_: RuntimeException) {
+                        entries += RestoreEntry(RestoreStatus.FAILED, graph.app.getString(R.string.flash_daily_check),
+                            graph.app.getString(R.string.restore_schedule_failed))
+                    }
+                }
+                result = imported.copy(entries = entries)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                result = RestoreResult(listOf(RestoreEntry(RestoreStatus.FAILED, "", null)))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun export(resolver: ContentResolver, uri: Uri, onComplete: suspend (Boolean) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val saved = try {
+                withContext(Dispatchers.IO) {
+                    resolver.openOutputStream(uri, "wt")?.use { graph.settingsBackup.export(it) }
+                        ?: throw IOException("File could not be opened")
+                }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            } finally {
+                busy = false
+            }
+            onComplete(saved)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen() {
-    val ctx = LocalContext.current
-    val res = androidx.compose.ui.platform.LocalResources.current
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val resources = LocalResources.current
     val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    val transferModel: SettingsTransferModel = viewModel()
     val preferences by graph.settingsSnapshot.collectAsStateWithLifecycle()
-    fun <T> v(p: Pref<T>) = preferences?.get(p.key) ?: p.default
-    fun <T> set(p: Pref<T>, x: T) = scope.launch { graph.settings.set(p, x) }
+    fun <T> value(pref: Pref<T>) = preferences?.get(pref.key) ?: pref.default
+    fun <T> set(pref: Pref<T>, next: T) { scope.launch { graph.settings.set(pref, next) } }
+
     val root by graph.priv.state.collectAsStateWithLifecycle()
-    var sheet by remember { mutableStateOf<String?>(null) }
-    // Through the system picker: the user chooses the file to trust, instead of whatever is newest in a shared folder.
+    val boot by graph.boot.state.collectAsStateWithLifecycle()
+    val properties by graph.props.state.collectAsStateWithLifecycle()
+    val savedCount = boot.values.size + properties.props.count { it.value.onBoot }
+    var choice by rememberSaveable { mutableStateOf<SettingsChoice?>(null) }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val r = runCatching { withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(exportSettings().toByteArray()) } } }
-            snackbar.showSnackbar(r.fold({ res.getString(R.string.saved) }, { res.getString(R.string.save_failed) }))
+        if (uri != null) transferModel.export(context.contentResolver, uri) { saved ->
+            snackbar.showSnackbar(resources.getString(if (saved) R.string.saved else R.string.save_failed))
         }
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val r = runCatching { importSettings(withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }) }
-            snackbar.showSnackbar(r.fold({ res.getString(R.string.settings_restored) }, { res.getString(R.string.restore_settings_failed, it.message) }))
+        if (uri != null) transferModel.restore(context.contentResolver, uri)
+    }
+
+    val pages = remember(resources) { mapOf("dashboard" to R.string.nav_dashboard, "live_monitor" to R.string.live_monitor,
+        "cpu_gpu" to R.string.cpu_settings, "kernel" to R.string.nav_kernel, "flasher" to R.string.nav_flasher,
+        "backups" to R.string.nav_backups, "profiles" to R.string.nav_profiles, "scripts" to R.string.nav_scripts,
+        "props" to R.string.nav_props) }
+    val start = value(Settings.startPage).takeIf { it in pages } ?: Settings.startPage.default
+    val startTab = MonitorPage.fromPreference(value(Settings.liveMonitorStartTab))
+    val delay = value(Settings.bootDelaySec)
+    val refresh = value(Settings.refreshMs)
+    val bootOn = value(Settings.bootEnabled)
+    val protection = value(Settings.bootProtection)
+    val disabledReason = value(Settings.bootDisabledReason)
+    val canUseDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    SubmenuScaffold { pad ->
+        SearchLazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.s,
+                bottom = pad.calculateBottomPadding() + Space.l),
+        ) {
+            item("heading") { SubmenuHeading(stringResource(R.string.nav_settings)) }
+            item(R.string.root_status) {
+                Segment(0, 1, stringResource(R.string.root_access), supporting = stringResource(root.label()),
+                    leading = { Icon(if (root == RootState.GRANTED) Icons.Rounded.VerifiedUser else Icons.Rounded.Security, null) },
+                    enabled = root != RootState.CHECKING, onClick = { scope.launch { graph.priv.request() } })
+            }
+            section(R.string.settings_appearance, topPadding = Space.l)
+            item(R.string.theme) { ThemeSelection(value(Settings.theme)) { set(Settings.theme, it) } }
+            item(R.string.dynamic_color) {
+                SettingSwitch(1, 3, R.string.dynamic_color, value(Settings.dynamicColor), { set(Settings.dynamicColor, it) },
+                    summary = if (canUseDynamicColor) R.string.dynamic_color_summary else R.string.dynamic_color_unsupported,
+                    enabled = canUseDynamicColor)
+            }
+            item(R.string.reduce_app_motion) {
+                SettingSwitch(2, 3, R.string.reduce_app_motion, value(Settings.reduceAppMotion), { set(Settings.reduceAppMotion, it) },
+                    summary = R.string.reduce_app_motion_summary)
+            }
+            section(R.string.settings_navigation_monitoring, topPadding = Space.l)
+            item(R.string.startup_page) {
+                SettingChoiceRow(0, 3, R.string.startup_page, stringResource(pages.getValue(start))) { choice = SettingsChoice.PAGE }
+            }
+            item(R.string.live_monitor_start) {
+                SettingChoiceRow(1, 3, R.string.live_monitor_start, stringResource(startTab.label)) { choice = SettingsChoice.MONITOR_TAB }
+            }
+            item(R.string.refresh_interval) {
+                SettingChoiceRow(2, 3, R.string.refresh_interval, stringResource(R.string.settings_refresh_value, refresh)) {
+                    choice = SettingsChoice.REFRESH
+                }
+            }
+            section(R.string.cpu_temperature, topPadding = Space.l)
+            item(R.string.show_notification) {
+                SettingSwitch(0, 2, R.string.show_notification, value(Settings.tempNotification), { on ->
+                    scope.launch {
+                        graph.settings.set(Settings.tempNotification, on)
+                        MonitorService.startIfEnabled(context)
+                    }
+                })
+            }
+            item(R.string.unit) {
+                TemperatureSetting(value(Settings.fahrenheit)) { set(Settings.fahrenheit, it) }
+            }
+            section(R.string.apply_on_boot, topPadding = Space.l)
+            if (disabledReason.isNotBlank() && !bootOn) {
+                item("boot_guard_notice") {
+                    Notice(Icons.Rounded.Info, disabledReason, color = MaterialTheme.colorScheme.errorContainer)
+                }
+            }
+            item(R.string.apply_on_boot_enabled) {
+                SettingSwitch(0, 4, R.string.apply_on_boot_enabled, bootOn, { on ->
+                    scope.launch { graph.settings.setBootEnabled(on) }
+                })
+            }
+            item(R.string.boot_delay) {
+                Segment(1, 4, "", headlineContent = {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        BootMetric(stringResource(R.string.settings_saved_count, savedCount),
+                            stringResource(R.string.settings_saved_label), Modifier.weight(1f))
+                        BootMetric(stringResource(R.string.seconds, delay), stringResource(R.string.boot_delay),
+                            Modifier.weight(1f), onClick = { choice = SettingsChoice.BOOT_DELAY })
+                    }
+                })
+            }
+            item(R.string.boot_recovery) {
+                SettingSwitch(2, 4, R.string.boot_recovery, protection || boot.imported.isNotEmpty(),
+                    { on -> scope.launch { graph.settings.setBootProtection(on) } },
+                    summary = if (boot.imported.isEmpty()) R.string.boot_recovery_summary else R.string.restore_boot_protected,
+                    enabled = boot.imported.isEmpty())
+            }
+            item(R.string.clear_boot_settings) {
+                Segment(3, 4, "", headlineContent = {
+                    FilledTonalButton(onClick = { confirmClear = true }, enabled = savedCount != 0,
+                        modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes()) {
+                        Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp))
+                        Text(stringResource(R.string.clear_boot_settings), Modifier.padding(start = Space.s))
+                    }
+                })
+            }
+            section(R.string.settings_backup, topPadding = Space.l)
+            item("backup_actions") {
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), maxItemsInEachRow = 2,
+                    horizontalArrangement = Arrangement.spacedBy(Space.segment)) {
+                    BackupTile(R.string.settings_backup_tile, R.string.settings_export_label, Icons.Rounded.Upload,
+                        transferModel.busy, Modifier.weight(1f).fillMaxRowHeight(), leading = true) {
+                        exporter.launch("kernelpilot-settings-${System.currentTimeMillis()}.json")
+                    }
+                    BackupTile(R.string.settings_restore_tile, R.string.settings_import_label, Icons.Rounded.Download,
+                        transferModel.busy, Modifier.weight(1f).fillMaxRowHeight(), leading = false) {
+                        importer.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }
+                }
+            }
+            if (transferModel.busy) item("backup_progress") {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.s))
+            }
         }
     }
-    val theme = v(Settings.theme); val start = v(Settings.startPage); val tab = v(Settings.liveMonitorStartTab)
-    val delay = v(Settings.bootDelaySec); val bootOn = v(Settings.bootEnabled); val reason = v(Settings.bootDisabledReason)
-    val bootCount by graph.boot.state.collectAsStateWithLifecycle()
-    val themeNames = mapOf("system" to stringResource(R.string.theme_system), "light" to stringResource(R.string.theme_light), "dark" to stringResource(R.string.theme_dark))
-    val pageNames = mapOf("dashboard" to R.string.nav_dashboard, "live_monitor" to R.string.live_monitor, "cpu_gpu" to R.string.cpu_settings, "kernel" to R.string.nav_kernel,
-        "flasher" to R.string.nav_flasher, "backups" to R.string.nav_backups, "profiles" to R.string.nav_profiles, "scripts" to R.string.nav_scripts, "props" to R.string.nav_props)
-        .mapValues { res.getString(it.value) }
-    val tabNames = MonitorPage.entries.associate { it.preferenceId to res.getString(it.label) }
-    val startTab = MonitorPage.fromPreference(tab).preferenceId
 
-    ScreenScaffold { pad ->
-        SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {
-            section(R.string.root_access)
-            item(R.string.root_status, contentType = "setting") {
-                Segment(0, 1, stringResource(R.string.root_status), supporting = stringResource(when (root) {
-                    RootState.GRANTED -> R.string.root_granted; RootState.DENIED -> R.string.root_denied; RootState.UNKNOWN -> R.string.root_unknown
-                    RootState.CHECKING -> R.string.root_checking; RootState.UNAVAILABLE -> R.string.root_unavailable; RootState.LOST -> R.string.root_lost
-                }), enabled = root != RootState.CHECKING, onClick = { scope.launch { graph.priv.request() } })
-            }
-            section(R.string.settings_backup)
-            item(R.string.backup_settings, contentType = "setting") {
-                Segment(0, 2, stringResource(R.string.backup_settings), supporting = stringResource(R.string.backup_settings_summary), onClick = {
-                    exporter.launch("kernelpilot-settings-${System.currentTimeMillis()}.json")
-                })
-            }
-            item(R.string.restore_settings, contentType = "setting") {
-                Segment(1, 2, stringResource(R.string.restore_settings), onClick = {
-                    importer.launch(arrayOf("application/json", "text/plain", "*/*"))
-                })
-            }
-            section(R.string.interface_section)
-            item(R.string.theme, contentType = "setting") { Segment(0, 6, stringResource(R.string.theme), supporting = themeNames[theme], onClick = { sheet = "theme" }) }
-            item(R.string.dynamic_color, contentType = "setting") { SwitchSegment(1, 6, stringResource(R.string.dynamic_color), v(Settings.dynamicColor), { set(Settings.dynamicColor, it) },
-                supporting = stringResource(if (Build.VERSION.SDK_INT >= 31) R.string.dynamic_color_summary else R.string.dynamic_color_unsupported), enabled = Build.VERSION.SDK_INT >= 31) }
-            item(R.string.reduce_app_motion, contentType = "setting") {
-                val reduced = v(Settings.reduceAppMotion)
-                SwitchSegment(2, 6, stringResource(R.string.reduce_app_motion), reduced,
-                    { set(Settings.reduceAppMotion, it) },
-                    supporting = stringResource(R.string.reduce_app_motion_summary),
-                    modifier = Modifier.semantics {
-                        role = Role.Switch
-                        toggleableState = ToggleableState(reduced)
+    when (choice) {
+        SettingsChoice.PAGE -> ChoiceSheet(stringResource(R.string.startup_page), startPages.keys.toList(), start,
+            { resources.getString(pages.getValue(it)) }, { set(Settings.startPage, it); choice = null }, { choice = null })
+        SettingsChoice.MONITOR_TAB -> ChoiceSheet(stringResource(R.string.live_monitor_start), MonitorPage.entries, startTab,
+            { resources.getString(it.label) }, { set(Settings.liveMonitorStartTab, it.preferenceId); choice = null }, { choice = null })
+        SettingsChoice.REFRESH -> ChoiceSheet(stringResource(R.string.refresh_interval), listOf(500L, 1000L, 2000L, 3000L, 5000L),
+            refresh, { resources.getString(R.string.settings_refresh_value, it) },
+            { set(Settings.refreshMs, it); choice = null }, { choice = null })
+        SettingsChoice.BOOT_DELAY -> ChoiceSheet(stringResource(R.string.boot_delay), listOf(0, 10, 20, 30, 60, 120), delay,
+            { resources.getString(R.string.seconds, it) }, { set(Settings.bootDelaySec, it); choice = null }, { choice = null })
+        null -> Unit
+    }
+    if (confirmClear) AppDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text(stringResource(R.string.clear_boot_settings)) },
+        text = { Text(stringResource(R.string.settings_clear_boot_message)) },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmClear = false
+                scope.launch {
+                    try {
+                        graph.boot.restore { BootConfig() }
+                        graph.propertyEditor.clearBootOverrides()
+                        snackbar.showSnackbar(resources.getString(R.string.cleared))
+                    } catch (_: IOException) {
+                        snackbar.showSnackbar(resources.getString(R.string.save_failed))
+                    }
+                }
+            }) { Text(stringResource(R.string.delete)) }
+        },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) } },
+    )
+    transferModel.result?.let { RestoreResultDialog(it, transferModel::dismiss) }
+}
+
+internal fun RootState.label() = when (this) {
+    RootState.GRANTED -> R.string.root_granted
+    RootState.DENIED -> R.string.root_denied
+    RootState.UNKNOWN -> R.string.root_unknown
+    RootState.CHECKING -> R.string.root_checking
+    RootState.UNAVAILABLE -> R.string.root_unavailable
+    RootState.LOST -> R.string.root_lost
+}
+
+@Composable
+private fun ThemeSelection(selected: String, onSelect: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val tileColors = ToggleButtonDefaults.colors(
+        containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant,
+        checkedContainerColor = colors.secondaryContainer, checkedContentColor = colors.onSecondaryContainer,
+    )
+    Segment(0, 3, "", headlineContent = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Text(stringResource(R.string.theme), style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                for (mode in ThemeMode.entries) ToggleButton(
+                    checked = selected == mode.id, onCheckedChange = { onSelect(mode.id) },
+                    modifier = Modifier.weight(1f).fillMaxHeight().semantics { role = Role.RadioButton },
+                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.s),
+                    colors = tileColors,
+                    shapes = when (mode) {
+                        ThemeMode.SYSTEM -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        ThemeMode.LIGHT -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        ThemeMode.DARK -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                     },
-                )
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        Icon(mode.icon, null, Modifier.size(20.dp))
+                        Text(stringResource(mode.label), textAlign = TextAlign.Center)
+                    }
+                }
             }
-            item(R.string.startup_page, contentType = "setting") { Segment(3, 6, stringResource(R.string.startup_page), supporting = pageNames[start], onClick = { sheet = "start" }) }
-            item(R.string.live_monitor_start, contentType = "setting") { Segment(4, 6, stringResource(R.string.live_monitor_start), supporting = tabNames[startTab], onClick = { sheet = "tab" }) }
-            item(R.string.refresh_interval, contentType = "setting") { Segment(5, 6, stringResource(R.string.refresh_interval), supporting = stringResource(R.string.refresh_interval_value, v(Settings.refreshMs)), onClick = { sheet = "refresh" }) }
-            section(R.string.cpu_temperature)
-            item(R.string.show_notification, contentType = "setting") { SwitchSegment(0, 2, stringResource(R.string.show_notification), v(Settings.tempNotification), { on ->
-                scope.launch { graph.settings.set(Settings.tempNotification, on); MonitorService.startIfEnabled(ctx) } }, supporting = stringResource(R.string.show_notification_summary)) }
-            item(R.string.unit, contentType = "setting") { val f = v(Settings.fahrenheit)
-                Segment(1, 2, stringResource(R.string.unit), supporting = stringResource(if (f) R.string.fahrenheit else R.string.celsius), onClick = { set(Settings.fahrenheit, !f) }) }
-            section(R.string.apply_on_boot)
-            if (reason.isNotBlank() && !bootOn) item { Notice(Icons.Rounded.Info, reason, color = MaterialTheme.colorScheme.errorContainer) }
-            item(R.string.apply_on_boot_enabled, contentType = "setting") { SwitchSegment(0, 4, stringResource(R.string.apply_on_boot_enabled), bootOn, { on ->
-                scope.launch { graph.settings.set(Settings.bootEnabled, on); if (on) { graph.settings.set(Settings.bootDisabledReason, ""); graph.settings.set(Settings.bootStrikes, 0) } } },
-                supporting = stringResource(R.string.boot_saved_count, bootCount.values.size)) }
-            item(R.string.boot_delay, contentType = "setting") { Segment(1, 4, stringResource(R.string.boot_delay), supporting = stringResource(R.string.seconds, delay), onClick = { sheet = "delay" }) }
-            item(R.string.clear_boot_settings, contentType = "setting") { Segment(2, 4, stringResource(R.string.clear_boot_settings), onClick = { scope.launch { graph.boot.update { it.copy(values = emptyMap()) }; snackbar.showSnackbar(res.getString(R.string.cleared)) } }) }
-            item(R.string.boot_recovery, contentType = "setting") { SwitchSegment(3, 4, stringResource(R.string.boot_recovery), v(Settings.bootProtection),
-                onChange = { on -> scope.launch { graph.settings.setBootProtection(on) } },
-                supporting = stringResource(R.string.boot_recovery_summary)) }
+        }
+    })
+}
+
+@Composable
+private fun SettingSwitch(index: Int, count: Int, label: Int, checked: Boolean, change: (Boolean) -> Unit,
+    summary: Int? = null, enabled: Boolean = true,
+) {
+    SwitchSegment(index, count, stringResource(label), checked, change,
+        supporting = if (summary == null) null else stringResource(summary), enabled = enabled,
+        modifier = Modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(checked)
+        })
+}
+
+@Composable
+private fun SettingChoiceRow(index: Int, count: Int, label: Int, value: String, onClick: () -> Unit) {
+    Segment(index, count, "", onClick = onClick, trailing = {
+        Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp))
+    }, headlineContent = {
+        val labelText = stringResource(label)
+        val style = MaterialTheme.typography.bodyMedium
+        val color = MaterialTheme.colorScheme.onSurfaceVariant
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth < 220.dp || LocalDensity.current.fontScale > 1.25f) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                    Text(labelText)
+                    Text(value, style = style, color = color)
+                }
+            } else {
+                val valueWidth = maxWidth * 0.45f
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    Text(labelText, Modifier.weight(1f), style = style)
+                    Text(value, Modifier.widthIn(max = valueWidth),
+                        style = style, color = color, textAlign = TextAlign.End)
+                }
+            }
+        }
+    })
+}
+
+@Composable
+private fun TemperatureSetting(fahrenheit: Boolean, onSelect: (Boolean) -> Unit) {
+    Segment(1, 2, "", headlineContent = {
+        val label = stringResource(R.string.settings_temperature_unit)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth < 220.dp || LocalDensity.current.fontScale > 1.4f) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Text(label)
+                    TemperatureUnits(fahrenheit, onSelect)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Text(label, Modifier.weight(1f))
+                    TemperatureUnits(fahrenheit, onSelect)
+                }
+            }
+        }
+    })
+}
+
+@Composable
+private fun TemperatureUnits(fahrenheit: Boolean, onSelect: (Boolean) -> Unit) {
+    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        for (f in listOf(false, true)) ToggleButton(
+            checked = fahrenheit == f, onCheckedChange = { onSelect(f) },
+            modifier = Modifier.semantics { role = Role.RadioButton },
+            shapes = if (f) ButtonGroupDefaults.connectedTrailingButtonShapes() else ButtonGroupDefaults.connectedLeadingButtonShapes(),
+            contentPadding = PaddingValues(horizontal = Space.s),
+        ) {
+            Text(stringResource(if (f) R.string.settings_unit_f else R.string.settings_unit_c))
         }
     }
-    when (sheet) {
-        "theme" -> ChoiceSheet(stringResource(R.string.theme), themeNames.keys.toList(), theme, { themeNames[it]!! }, { set(Settings.theme, it); sheet = null }, { sheet = null })
-        "start" -> ChoiceSheet(stringResource(R.string.startup_page), startPages.keys.toList(), start, { pageNames[it] ?: it }, { set(Settings.startPage, it); sheet = null }, { sheet = null })
-        "tab" -> ChoiceSheet(stringResource(R.string.live_monitor_start), tabNames.keys.toList(), startTab, { tabNames.getValue(it) }, { set(Settings.liveMonitorStartTab, it); sheet = null }, { sheet = null })
-        "refresh" -> ChoiceSheet(stringResource(R.string.refresh_interval), listOf(500L, 1000L, 2000L, 3000L, 5000L), v(Settings.refreshMs), { "$it ms" }, { set(Settings.refreshMs, it); sheet = null }, { sheet = null })
-        "delay" -> ChoiceSheet(stringResource(R.string.boot_delay), listOf(0, 10, 20, 30, 60, 120), delay, { res.getString(R.string.seconds, it) }, { set(Settings.bootDelaySec, it); sheet = null }, { sheet = null })
+}
+
+@Composable
+private fun BootMetric(value: String, label: String, modifier: Modifier, onClick: (() -> Unit)? = null) {
+    val shape = MaterialTheme.shapes.medium
+    val color = MaterialTheme.colorScheme.surfaceContainerHigh
+    val content: @Composable () -> Unit = {
+        Column(Modifier.padding(Space.s), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (onClick != null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp))
+            }
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (onClick == null) Surface(modifier, shape, color, content = content)
+    else Surface(onClick = onClick, modifier = modifier, shape = shape, color = color, content = content)
+}
+
+@Composable
+private fun BackupTile(
+    label: Int, supporting: Int, icon: ImageVector, busy: Boolean, modifier: Modifier, leading: Boolean,
+    onClick: () -> Unit,
+) {
+    val outer = MaterialTheme.shapes.large
+    val inner = MaterialTheme.shapes.small
+    val shape = if (leading) outer.copy(topEnd = inner.topEnd, bottomEnd = inner.bottomEnd)
+        else outer.copy(topStart = inner.topStart, bottomStart = inner.bottomStart)
+    FilledTonalButton(onClick = onClick, enabled = !busy, modifier = modifier,
+        shapes = ButtonDefaults.shapes(shape = shape, pressedShape = inner),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = searchCardColor(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentColor = MaterialTheme.colorScheme.onSurface),
+        contentPadding = PaddingValues(Space.m),
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Icon(icon, null, Modifier.size(20.dp))
+            Text(stringResource(label), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(supporting), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
-/** One JSON file: tagged preferences plus every JSON store. Restoring validates each part. */
-private suspend fun exportSettings(): String {
-    val prefs = graph.settings.export()
-    val stores = graph.backupStores.mapValues { (name, store) ->
-        if (name == "props") AppJson.encodeToJsonElement(PropConfig.serializer(), PropConfig(graph.props.value.props))
-        else Json.parseToJsonElement(store.exportJson())
+@Composable
+private fun RestoreResultDialog(result: RestoreResult, onDismiss: () -> Unit) {
+    var details by remember(result) { mutableStateOf(false) }
+    val fileFailed = result.entries.singleOrNull()?.name == ""
+    val title = when {
+        result.invalid != null -> R.string.restore_invalid
+        fileFailed || result.entries.isNotEmpty() && result.entries.all { it.status == RestoreStatus.FAILED } ->
+            R.string.restore_file_failed
+        result.entries.any { it.status != RestoreStatus.RESTORED } -> R.string.restore_partial
+        else -> R.string.settings_restored
     }
-    val root = JsonObject(mapOf("version" to JsonPrimitive(1), "prefs" to JsonObject(prefs.mapValues { JsonPrimitive(it.value) }), "stores" to JsonObject(stores)))
-    return AppJson.encodeToString(JsonObject.serializer(), root)
+    AppDialog(onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Download, null) },
+        title = { Text(stringResource(title)) },
+        text = {
+            when {
+                result.invalid != null -> Text(result.invalid)
+                fileFailed -> Text(stringResource(R.string.restore_open_failed))
+                details -> LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    items(result.entries) { entry ->
+                        Column {
+                            Text(entry.name, style = MaterialTheme.typography.bodyMedium)
+                            val label = stringResource(entry.status.label())
+                            Text(entry.reason?.let { "$label · $it" } ?: label, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                else -> Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    for (status in RestoreStatus.entries) Row(Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        Text(stringResource(status.label()), Modifier.weight(1f))
+                        Text(stringResource(R.string.settings_saved_count, result.counts[status] ?: 0))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.done)) } },
+        dismissButton = if (result.invalid == null && !fileFailed && result.entries.isNotEmpty()) {
+            { TextButton(onClick = { details = !details }) {
+                Text(stringResource(if (details) R.string.restore_show_summary else R.string.restore_show_details))
+            } }
+        } else null,
+    )
 }
 
-private suspend fun importSettings(text: String) {
-    val root = Json.parseToJsonElement(text).jsonObject
-    root["prefs"]?.jsonObject?.let { p -> graph.settings.import(p.mapValues { it.value.jsonPrimitive.content }) }
-    root["stores"]?.jsonObject?.forEach { (name, el) ->
-        if (name == "props") graph.propertyEditor.importBootOverrides(AppJson.decodeFromJsonElement(PropConfig.serializer(), el))
-        else graph.backupStores[name]?.importJson(el.toString())
-    }
+private fun RestoreStatus.label() = when (this) {
+    RestoreStatus.RESTORED -> R.string.restore_status_restored
+    RestoreStatus.UNAVAILABLE -> R.string.restore_status_unavailable
+    RestoreStatus.PERMISSION -> R.string.restore_status_permission
+    RestoreStatus.FAILED -> R.string.restore_status_failed
 }

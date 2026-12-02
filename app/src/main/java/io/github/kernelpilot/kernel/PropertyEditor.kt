@@ -23,6 +23,7 @@ internal data class PropertyEntry(
     val original: String?,
     val bootValue: String?,
     val modified: Boolean,
+    val pending: SavedProp? = null,
 ) {
     val searchName = name.lowercase(Locale.ROOT)
     val searchValue = value.orEmpty().lowercase(Locale.ROOT)
@@ -58,9 +59,9 @@ internal class PropertyEditor(
             val config = store.value
             val edits = config.currentEdits()
             val old = _snapshot.value.orEmpty().associateBy { it.name }
-            val names = runtime.keys + config.props.filterValues { it.onBoot }.keys
+            val names = runtime.keys + config.props.filterValues { it.onBoot }.keys + config.pending.keys
             _snapshot.value = names.mapNotNull { name ->
-                entry(name, runtime[name], config.props[name], edits[name], old[name])
+                entry(name, runtime[name], config.props[name], edits[name], config.pending[name], old[name])
             }.sortedWith(nameOrder)
             true
         }
@@ -96,10 +97,42 @@ internal class PropertyEditor(
         update(saved.value, saved, bootReplay = true)
     }
 
-    // Settings backups carry boot overrides only. Baselines belong to the running system.
-    suspend fun importBootOverrides(saved: PropConfig) = withContext(Dispatchers.IO) {
-        mutex.withLock { store.update { it.copy(props = saved.props) } }
-        refresh()
+    fun exportConfiguration(): Map<String, SavedProp> {
+        val config = store.value
+        val runtime = config.edits.mapNotNull { (name, edit) ->
+            edit.value?.let { name to SavedProp(it, false) }
+        }.toMap()
+        return runtime + config.props + config.pending
+    }
+
+    // Imported values are drafts. Android has no read-only check that verifies a property write.
+    suspend fun importConfiguration(saved: Map<String, SavedProp>, replace: Boolean) {
+        mutex.withLock {
+            store.restore { config ->
+                val alreadyActive = config.props.filter { (name, value) -> saved[name] == value }
+                val drafts = saved - alreadyActive.keys
+                config.copy(
+                    props = if (replace) alreadyActive else config.props - drafts.keys,
+                    pending = if (replace) drafts else (config.pending - alreadyActive.keys) + drafts,
+                )
+            }
+            _snapshot.value = null
+        }
+    }
+
+    suspend fun clearBootOverrides() = mutex.withLock {
+        store.restore { it.copy(props = it.props.filterValues { value -> !value.onBoot }) }
+        _snapshot.value = null
+    }
+
+    suspend fun discardImported(name: String): Props.Result = mutex.withLock {
+        try {
+            store.restore { it.copy(pending = it.pending - name) }
+            patch(name, find(name)?.value)
+            Props.Result.Ok
+        } catch (_: IOException) {
+            Props.Result.Error("Could not save property settings")
+        }
     }
 
     private fun PropConfig.currentEdits() = edits.takeIf { editSession == session() }.orEmpty()
@@ -154,7 +187,7 @@ internal class PropertyEditor(
                 else -> null
             }
             try {
-                persist(if (write == Props.Result.Ok) saved else savedBefore, edit)
+                persist(if (write == Props.Result.Ok) saved else savedBefore, edit, clearPending = write == Props.Result.Ok)
             } catch (e: IOException) {
                 val rollback = if (runtime != before) verifiedWrite(before) else Props.Result.Ok
                 store.update(persist = false) { it.withProperty(name, savedBefore, editBefore) }
@@ -177,9 +210,11 @@ internal class PropertyEditor(
             else Props.Result.Error(if (value == null) "Property is still present" else "Property did not read back as requested")
         }
 
-        private suspend fun persist(saved: SavedProp?, edit: PropEdit?) {
-            if (saved == savedBefore && edit == editBefore) return
-            store.update { it.withProperty(name, saved, edit) }
+        private suspend fun persist(saved: SavedProp?, edit: PropEdit?, clearPending: Boolean) {
+            store.restore {
+                val next = it.withProperty(name, saved, edit)
+                if (clearPending) next.copy(pending = next.pending - name) else next
+            }
         }
     }
 
@@ -197,7 +232,7 @@ internal class PropertyEditor(
         val config = store.value
         val index = previous.positionOf(name)
         val old = previous.getOrNull(index)
-        val next = entry(name, runtime, config.props[name], config.currentEdits()[name], old)
+        val next = entry(name, runtime, config.props[name], config.currentEdits()[name], config.pending[name], old)
         if (old === next) return
         _snapshot.value = previous.toMutableList().apply {
             when {
@@ -216,13 +251,15 @@ internal class PropertyEditor(
         }
     }
 
-    private fun entry(name: String, value: String?, saved: SavedProp?, edit: PropEdit?, old: PropertyEntry?): PropertyEntry? {
+    private fun entry(
+        name: String, value: String?, saved: SavedProp?, edit: PropEdit?, pending: SavedProp?, old: PropertyEntry?,
+    ): PropertyEntry? {
         val boot = saved?.takeIf { it.onBoot }?.value
-        if (value == null && boot == null) return null
+        if (value == null && boot == null && pending == null) return null
         val original = edit?.original
         val modified = edit != null && edit.value == value && value != original
         if (old != null && old.value == value && old.original == original &&
-            old.bootValue == boot && old.modified == modified) return old
-        return PropertyEntry(name, value, original, boot, modified)
+            old.bootValue == boot && old.modified == modified && old.pending == pending) return old
+        return PropertyEntry(name, value, original, boot, modified, pending)
     }
 }

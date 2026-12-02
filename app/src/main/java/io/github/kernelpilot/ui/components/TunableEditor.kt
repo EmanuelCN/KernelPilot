@@ -63,6 +63,7 @@ fun TunableEditorSheet(
     onDismiss: () -> Unit,
     partnerKhz: Long? = null,
     onRead: () -> Unit = {},
+    initialText: String? = null,
 ) {
     val writable = t.availability == Availability.WRITABLE
     val expandable = t.spec.id == XiaomiThermalProfiles.tunableId && writable && t.choices.isNotEmpty()
@@ -114,7 +115,7 @@ fun TunableEditorSheet(
                     t, choices, onApply,
                     modifier = if (expandable) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp),
                 )
-                else -> TextEditor(t, onApply)
+                else -> TextEditor(t, onApply, initialText)
             }
             if (t.showsBootControl(boot)) Row(Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.s), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -155,8 +156,12 @@ private fun ChoiceEditor(t: Tunable, choices: List<String>, onApply: (String) ->
 }
 
 @Composable
-private fun TextEditor(t: Tunable, onApply: (String) -> Unit) {
-    var text by rememberSaveable { mutableStateOf(if (t.spec.kind == ValueKind.BYTES) (t.value?.toLongOrNull()?.let { "${it / 1_048_576}M" } ?: "") else t.value ?: "") }
+private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: String?) {
+    var text by rememberSaveable {
+        mutableStateOf(initialText ?: if (t.spec.kind == ValueKind.BYTES) {
+            t.value?.toLongOrNull()?.let { "${it / 1_048_576}M" }.orEmpty()
+        } else t.value.orEmpty())
+    }
     val numeric = t.spec.kind in setOf(ValueKind.INT, ValueKind.FREQ, ValueKind.KIB, ValueKind.MS, ValueKind.NS)
     val signed = t.spec.range?.first?.let { it < 0 } == true
     val value = if (t.spec.kind == ValueKind.BYTES) Parse.sizeBytes(text)?.toString() ?: "" else text.trim()

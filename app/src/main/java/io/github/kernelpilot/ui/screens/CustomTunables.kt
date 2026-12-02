@@ -171,7 +171,10 @@ internal fun CustomTab(padding: PaddingValues) {
                     placementSpec = motion.defaultSpatialSpec(),
                     fadeOutSpec = motion.fastEffectsSpec(),
                 ),
-                onEdit = { editing = item.path },
+                onEdit = {
+                    editing = item.path
+                    if (item.imported) scope.launch { vm.review(item.path) }
+                },
                 onRename = { renaming = item.path },
                 onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(item.label, item.path))) } },
                 onRemove = { vm.remove(item.path) },
@@ -204,6 +207,7 @@ internal fun CustomTab(padding: PaddingValues) {
             boot = spec.id in boot.values,
             onBoot = { if (!it) vm.clearBoot(item.path) },
             onApply = { vm.apply(item, it) },
+            initialText = item.savedValue.takeIf { item.imported },
             onDismiss = { editing = null },
         )
     }
@@ -288,7 +292,8 @@ private fun CustomTunableCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    availability?.let { "•  ${accessLabel(it)}" }.orEmpty(),
+                    availability?.let { "•  ${accessLabel(it)}" }
+                        ?: if (item.imported) stringResource(R.string.restore_review_required) else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

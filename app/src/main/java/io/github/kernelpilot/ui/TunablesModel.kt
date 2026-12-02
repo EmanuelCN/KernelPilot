@@ -210,7 +210,7 @@ open class TunablesViewModel(
                 else -> null
             }
             if (saved != null && t.spec.id in boot.value)
-                graph.boot.update { it.copy(values = it.values + (t.spec.id to saved)) }
+                graph.boot.update { it.withValue(t.spec.id, saved) }
             refresh(rediscover = out is WriteOutcome.Failed)
             if (changingZramState) loadJob?.join()
             _messages.send(outcomeMessage(graph.app, t.spec, out))
@@ -222,7 +222,7 @@ open class TunablesViewModel(
     fun setBoot(t: Tunable, on: Boolean) = viewModelScope.launch {
         if (on && !t.canApplyOnBoot) return@launch
         val v = t.value
-        graph.boot.update { b -> b.copy(values = if (on && v != null) b.values + (t.spec.id to v) else b.values - t.spec.id) }
+        graph.boot.update { b -> b.withValue(t.spec.id, v.takeIf { on }) }
         _messages.send(graph.app.getString(if (on) R.string.boot_on_message else R.string.boot_off_message, t.spec.label))
     }
 

@@ -18,6 +18,7 @@ import io.github.kernelpilot.data.PropConfig
 import io.github.kernelpilot.data.PersistentNodeGuard
 import io.github.kernelpilot.data.QuickTiles
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.SettingsBackup
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Cgroups
@@ -106,11 +107,7 @@ class AppGraph(context: Context) {
     val scripts = Scripts(app, tiles)
     val kernelSource = JsonStore(file("kernel_source.json"), KernelSourceConfig.serializer(), KernelSourceConfig())
 
-    /** All JSON documents included in settings backup, by file name. */
-    val backupStores: Map<String, JsonStore<*>> = mapOf(
-        "boot" to boot, "custom" to custom, "props" to props, "governor_profiles" to governorProfiles,
-        "profiles" to profiles, "tiles" to tiles, "kernel_source" to kernelSource,
-    )
+    internal val settingsBackup = SettingsBackup(this)
 
     private val topoMutex = Mutex()
     @Volatile private var topo: CpuTopology? = null

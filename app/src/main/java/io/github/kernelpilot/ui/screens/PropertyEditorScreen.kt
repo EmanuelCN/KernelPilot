@@ -318,6 +318,8 @@ private fun PropertyRow(index: Int, count: Int, row: PropertyEntry, modifier: Mo
                 horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 Text(propertyValue(row.value), Modifier.weight(1f), style = propertyValueStyle(),
                     color = colors.onSurfaceVariant)
+                if (row.pending != null) Icon(Icons.Rounded.Info, stringResource(R.string.restore_review_required),
+                    Modifier.size(14.dp), tint = colors.onSurfaceVariant)
                 if (row.onBoot) Icon(Icons.Rounded.PowerSettingsNew, stringResource(R.string.apply_on_boot),
                     Modifier.size(14.dp), tint = colors.onSurfaceVariant)
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(16.dp), tint = colors.outline)
@@ -344,15 +346,15 @@ private fun PropertySheet(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var name by rememberSaveable { mutableStateOf(entry?.name.orEmpty()) }
-    var value by rememberSaveable { mutableStateOf(entry?.value.orEmpty()) }
-    var onBoot by rememberSaveable { mutableStateOf(entry?.onBoot == true) }
+    var value by rememberSaveable { mutableStateOf(entry?.pending?.value ?: entry?.value.orEmpty()) }
+    var onBoot by rememberSaveable { mutableStateOf(entry?.pending?.onBoot ?: (entry?.onBoot == true)) }
     var confirming by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val nameValid = if (adding) Props.validNewName(name) else Props.validName(name)
     val duplicate = adding && nameValid && editor.find(name) != null
     val valueValid = Props.validValue(value)
-    val changed = entry == null || value != entry.value.orEmpty() || onBoot != entry.onBoot
+    val changed = entry == null || entry.pending != null || value != entry.value.orEmpty() || onBoot != entry.onBoot
 
     AppSheet(onDismiss) { close ->
         fun submit(deleted: Boolean = false, change: suspend () -> Props.Result?) {
@@ -418,6 +420,12 @@ private fun PropertySheet(
                 onChange = { onBoot = it; failure = null }, supporting = stringResource(R.string.props_boot_hint),
                 horizontalPadding = 0.dp, enabled = !busy,
             )
+            if (entry?.pending != null) {
+                Text(stringResource(R.string.restore_property_review), style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { submit { editor.discardImported(entry.name) } }, enabled = !busy) {
+                    Text(stringResource(R.string.restore_discard_draft))
+                }
+            }
             if (entry?.bootValue != null && entry.bootValue != entry.value) {
                 Text(stringResource(R.string.props_saved_boot_value, propertyValue(entry.bootValue)),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -452,7 +460,7 @@ private fun PropertySheet(
             Button(
                 onClick = {
                     submit {
-                        if (entry != null && value == entry.value.orEmpty()) editor.setOnBoot(name, onBoot)
+                        if (entry != null && entry.pending == null && value == entry.value.orEmpty()) editor.setOnBoot(name, onBoot)
                         else editor.save(name, value, onBoot, adding)
                     }
                 },

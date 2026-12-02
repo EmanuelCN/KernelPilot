@@ -96,7 +96,7 @@ fun ScriptsScreen() {
     val legacy = library?.second.orEmpty()
     val filenames = remember(files) { files.map { it.name } }
     val tiles by graph.tiles.state.collectAsStateWithLifecycle()
-    val assignments = remember(tiles, filenames) { List(3) { tiles.scripts.getOrNull(it)?.takeIf(filenames::contains) } }
+    val assignments = remember(tiles, filenames) { List(3) { tiles.activeScript(it)?.takeIf(filenames::contains) } }
     val motion = MaterialTheme.motionScheme
     var reviewing by remember { mutableStateOf<Pair<File, String>?>(null) }
     var tilePick by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -176,7 +176,8 @@ fun ScriptsScreen() {
                     ) {
                         Column(Modifier.padding(horizontal = Space.s, vertical = Space.xs)) {
                             assignments.forEachIndexed { index, filename ->
-                                TileAssignment(index, filename, enabled = library != null) { tilePick = index }
+                                val pending = tiles.scripts.getOrNull(index).takeIf { index in tiles.pending }
+                                TileAssignment(index, filename, pending, enabled = library != null) { tilePick = index }
                             }
                         }
                     }
@@ -329,7 +330,7 @@ fun ScriptsScreen() {
 }
 
 @Composable
-private fun TileAssignment(index: Int, filename: String?, enabled: Boolean, onClick: () -> Unit) {
+private fun TileAssignment(index: Int, filename: String?, pending: String?, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val container by animateColorAsState(
@@ -353,7 +354,9 @@ private fun TileAssignment(index: Int, filename: String?, enabled: Boolean, onCl
         ) {
             Crossfade(filename, Modifier.weight(1f), animationSpec = motion.fastEffectsSpec()) {
                 Text(
-                    it?.removeSuffix(".sh") ?: stringResource(R.string.not_set),
+                    it?.removeSuffix(".sh") ?: pending?.let { name ->
+                        stringResource(R.string.restore_tile_review, name.removeSuffix(".sh"))
+                    } ?: stringResource(R.string.not_set),
                     style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
