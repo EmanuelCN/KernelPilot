@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Kernel Pilot</string>
-    <string name="about_summary">Kernel manager and system monitor. Works without root for monitoring; root unlocks tuning, flashing and backups.</string>
+    <string name="about_summary">Monitor your device without root. Root unlocks kernel tuning, flashing and partition backups.</string>
     <string name="about_telegram">Telegram support group</string>
     <string name="about_link_unavailable">No app is available to open the support link.</string>
 
@@ -668,6 +668,26 @@
     <string name="boot_delay">Delay after boot</string>
     <string name="clear_boot_settings">Clear all apply-on-boot settings</string>
     <string name="boot_recovery">Boot-loop protection</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_device_info">Device information</string>
+    <string name="about_android">Android</string>
+    <string name="about_linux_kernel">Linux kernel</string>
+    <string name="about_api">API %1$d</string>
+    <string name="about_root_status">Root access · %1$s</string>
+    <string name="about_copy_device">Device: %1$s\nSoC: %2$s\nAndroid: %3$s (%4$s)\nLinux kernel: %5$s\nRoot access: %6$s</string>
+    <string name="about_device_copied">Device information copied</string>
+    <string name="about_open_source">Open source</string>
+    <string name="about_open_source_licenses">Open-source licenses</string>
+    <string name="about_license_summary">Libraries and dependencies</string>
+    <string name="about_acknowledgments">Acknowledgments</string>
+    <string name="about_acknowledgments_summary">Projects and contributors</string>
+    <string name="about_license_text">Apache License 2.0</string>
+    <string name="about_notices">Third-party notices</string>
+    <string name="about_license_unavailable">Could not open the license text</string>
+    <string name="about_kernelflasher_credit">MIT · capntrips. Reference for partition discovery, backups and AnyKernel3 invocation.</string>
+    <string name="about_anykernel_credit">osm0sis. AnyKernel3 packages run their own update-binary and busybox. Neither is bundled.</string>
+    <string name="about_expanded">Expanded</string>
+    <string name="about_collapsed">Collapsed</string>
     <string name="boot_recovery_summary">Turns off apply-on-boot after two restarts within 90 seconds of applying saved settings. With protection off, saved settings can be reapplied after a restart.</string>
 
     <!-- Battery monitor -->
