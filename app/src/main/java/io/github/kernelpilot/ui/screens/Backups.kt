@@ -3,33 +3,36 @@ package io.github.kernelpilot.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,11 +40,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,304 +55,504 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Format
-import io.github.kernelpilot.ui.components.AppDialog
-import io.github.kernelpilot.ui.components.KeyValue
-import io.github.kernelpilot.ui.components.ResolvedText
 import io.github.kernelpilot.flash.BackupMeta
-import io.github.kernelpilot.flash.FlashLog
+import io.github.kernelpilot.flash.BackupSet
+import io.github.kernelpilot.flash.FlashException
 import io.github.kernelpilot.flash.FlashJournal
+import io.github.kernelpilot.flash.FlashLog
 import io.github.kernelpilot.flash.Partition
 import io.github.kernelpilot.flash.PartitionLayout
 import io.github.kernelpilot.flash.Partitions
+import io.github.kernelpilot.flash.SavedBackup
 import io.github.kernelpilot.graph
+import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.AppSheet
 import io.github.kernelpilot.ui.components.EmptyState
-import io.github.kernelpilot.ui.components.CenterEmptyListItem
-import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Loading
+import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Notice
-import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.SubmenuHeading
+import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.section
+import io.github.kernelpilot.ui.nav.CreateBackup
+import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
-class BackupsViewModel : ViewModel() {
+internal data class BackupLibrary(
+    val saved: List<SavedBackup>,
+    val legacy: List<SavedBackup>,
+    val interrupted: Pair<FlashJournal, Int?>?,
+)
+
+internal class BackupsViewModel : ViewModel() {
     val flasher = graph.flasher
-    val layout = MutableStateFlow<PartitionLayout?>(null)
-    val loaded = MutableStateFlow(false)
-    val libraryLoaded = MutableStateFlow(false)
-    val backups = MutableStateFlow<List<Pair<File, BackupMeta>>>(emptyList())
-    val legacy = MutableStateFlow<List<Pair<File, BackupMeta>>>(emptyList())
-    val interrupted = MutableStateFlow<Pair<FlashJournal, Int?>?>(null)
-    /** The running or last backup/restore; survives leaving the screen. */
+    val library = MutableStateFlow<BackupLibrary?>(null)
+    val partitions = MutableStateFlow<BackupLayout>(BackupLayout.Loading)
     val op = graph.flashOps.current
+    val editing = MutableStateFlow(false)
 
     init {
-        reload()
-        // A finished operation changes the list.
-        viewModelScope.launch { graph.flashOps.current.collect { if (it != null && !it.running) reload() } }
-    }
-
-    fun reload() = viewModelScope.launch {
-        launch { layout.value = Partitions.discover(graph.priv); loaded.value = true }
-        withContext(Dispatchers.IO) {
-            backups.value = flasher.backups()
-            legacy.value = flasher.legacyBackups()
-            interrupted.value = if (graph.flashOps.current.value?.running == true) null else flasher.interrupted()
-            libraryLoaded.value = true
-        }
-    }
-
-    private fun start(kind: String, title: String, done: (String) -> Unit, ok: String, fail: (String?) -> String, block: suspend (FlashLog) -> Unit) {
-        val started = graph.flashOps.launch(kind, title, block = block)
-        if (!started) { done(graph.app.getString(R.string.flash_busy)); return }
         viewModelScope.launch {
-            val end = graph.flashOps.current.first { it != null && !it.running }!!
-            done(if (end.ok == true) ok else fail(end.message))
+            op.collectLatest { current -> if (current?.running != true) reload() }
+        }
+        refreshPartitions()
+    }
+
+    fun refreshPartitions() = viewModelScope.launch {
+        partitions.value = BackupLayout.Loading
+        partitions.value = discoverBackupLayout()
+    }
+
+    private suspend fun reload() {
+        library.value = withContext(Dispatchers.IO) {
+            BackupLibrary(
+                flasher.backupSets(),
+                flasher.legacyBackups().map { (folder, meta) -> SavedBackup(folder, BackupSet.fromImage(meta)) },
+                flasher.interrupted(),
+            )
         }
     }
 
-    fun backup(p: Partition, done: (String) -> Unit) = start("backup", graph.app.getString(R.string.backup), done,
-        graph.app.getString(R.string.backup_done, p.fullName), { graph.app.getString(R.string.backup_failed, it) }) { log ->
-        flasher.backup(p, System.getProperty("os.version"), log)
-    }
+    fun restore(backup: SavedBackup, selected: List<Pair<BackupMeta, Partition>>) =
+        startBackupOperation("restore", graph.app.getString(R.string.restore)) { log ->
+            val layout = Partitions.discover(graph.priv) ?: throw FlashException(graph.app.getString(R.string.layout_unavailable))
+            if (selected.any { (image, target) -> layout.find(image.partition, image.slot) != target }) {
+                throw FlashException(graph.app.getString(R.string.backup_layout_changed))
+            }
+            flasher.restoreSet(backup.dir, selected.map { it.first }, layout, log)
+        }
 
-    fun restore(dir: File, meta: BackupMeta, done: (String) -> Unit) {
-        val l = layout.value ?: return
-        start("restore", graph.app.getString(R.string.restore), done,
-            graph.app.getString(R.string.restore_done, meta.partition + meta.slot), { graph.app.getString(R.string.restore_failed, it) }) { log ->
-            flasher.restore(dir, meta, l, log)
+    fun verify(backup: SavedBackup) = startBackupOperation("verify", graph.app.getString(R.string.backup_verify)) { log ->
+        for (image in backup.set.images) {
+            log.add("${image.partition}${image.slot}")
+            flasher.verifyImage(backup.dir, image)
         }
     }
 
-    fun importLegacy(dir: File, meta: BackupMeta, done: (String) -> Unit) = viewModelScope.launch {
-        val r = runCatching { flasher.importLegacy(dir, meta) }
-        done(r.fold({ graph.app.getString(R.string.import_done, meta.id) }, { graph.app.getString(R.string.import_failed, it.message) }))
-        reload()
+    fun importLegacy(backup: SavedBackup) =
+        startBackupOperation("import", graph.app.getString(R.string.import_backup)) {
+            flasher.importLegacy(backup.dir, backup.set.images.single())
+        }
+
+    fun rename(backup: SavedBackup, name: String, onError: (String) -> Unit) = edit(onError) {
+        backup.set.copy(name = name).writeTo(backup.dir)
     }
 
-    fun verifyInterrupted(done: (String) -> Unit) = viewModelScope.launch {
-        val (j, _) = interrupted.value ?: return@launch
-        val ok = runCatching { flasher.verifyInterrupted(j) }.getOrDefault(false)
-        if (ok) { flasher.dismissInterrupted(); interrupted.value = null }
-        done(graph.app.getString(if (ok) R.string.verify_ok else R.string.verify_bad, j.partition))
+    fun delete(backup: SavedBackup, onError: (String) -> Unit) = edit(onError) {
+        check(backup.dir.deleteRecursively()) { graph.app.getString(R.string.backup_delete_failed) }
     }
 
-    fun dismissInterrupted() { flasher.dismissInterrupted(); interrupted.value = null }
+    fun verifyInterrupted(journal: FlashJournal) =
+        startBackupOperation("verify-interrupted", graph.app.getString(R.string.verify_partition)) {
+            if (!flasher.verifyInterrupted(journal)) {
+                throw FlashException(graph.app.getString(R.string.verify_bad, journal.partition))
+            }
+            withContext(Dispatchers.IO) { flasher.dismissInterrupted(journal) }
+        }
 
-    fun delete(dir: File) = viewModelScope.launch { withContext(Dispatchers.IO) { dir.deleteRecursively() }; reload() }
+    fun dismissInterrupted(journal: FlashJournal) = edit({}) { flasher.dismissInterrupted(journal) }
+
+    private fun edit(onError: (String) -> Unit, block: () -> Unit) {
+        if (editing.value || op.value?.running == true) return
+        editing.value = true
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { block() } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { onError(e.message ?: graph.app.getString(R.string.save_failed)) }
+            finally {
+                editing.value = false
+                reload()
+            }
+        }
+    }
+}
+
+private enum class BackupSort(val label: Int, val order: Comparator<SavedBackup>) {
+    NEWEST(R.string.backup_sort_newest, compareByDescending({ it.set.date })),
+    OLDEST(R.string.backup_sort_oldest, compareBy({ it.set.date })),
+    NAME(R.string.backup_sort_name, compareBy({ it.set.name.lowercase() }, { -it.set.date })),
+    SIZE(R.string.backup_sort_size, compareByDescending<SavedBackup> { it.size }.thenByDescending { it.set.date }),
 }
 
 @Composable
 fun BackupsScreen() {
     val vm: BackupsViewModel = viewModel()
-    val layout by vm.layout.collectAsStateWithLifecycle()
-    val loaded by vm.loaded.collectAsStateWithLifecycle()
-    val libraryLoaded by vm.libraryLoaded.collectAsStateWithLifecycle()
-    val backups by vm.backups.collectAsStateWithLifecycle()
-    val legacy by vm.legacy.collectAsStateWithLifecycle()
-    val interrupted by vm.interrupted.collectAsStateWithLifecycle()
+    val library by vm.library.collectAsStateWithLifecycle()
+    val partitions by vm.partitions.collectAsStateWithLifecycle()
     val op by vm.op.collectAsStateWithLifecycle()
-    val busy = op?.running == true
-    var importing by remember { mutableStateOf<Pair<File, BackupMeta>?>(null) }
+    val editing by vm.editing.collectAsStateWithLifecycle()
+    val busy = op?.running == true || editing
+    val layout = (partitions as? BackupLayout.Ready)?.layout
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val navigate = LocalNavigate.current
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
-    val res = androidx.compose.ui.platform.LocalResources.current
-    var pickingPartition by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf<Pair<File, BackupMeta>?>(null) }
-    var confirmBackup by remember { mutableStateOf<Partition?>(null) }
-    var selected by remember { mutableStateOf<Pair<File, BackupMeta>?>(null) }
-    var confirmRestore by remember { mutableStateOf<Pair<File, BackupMeta>?>(null) }
-    var exporting by remember { mutableStateOf<Pair<File, BackupMeta>?>(null) }
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val e = exporting ?: return@rememberLauncherForActivityResult
+    val motion = MaterialTheme.motionScheme
+    val date = remember(resources.configuration.locales) { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    var sort by rememberSaveable { mutableStateOf(BackupSort.NEWEST) }
+    val saved = remember(library?.saved, sort) { library?.saved.orEmpty().sortedWith(sort.order) }
+    val legacy = library?.legacy.orEmpty()
+    val storage = remember(saved) { saved.sumOf { it.size } }
+    var details by remember { mutableStateOf<SavedBackup?>(null) }
+    var restoring by remember { mutableStateOf<SavedBackup?>(null) }
+    var confirming by remember { mutableStateOf<Pair<SavedBackup, List<Pair<BackupMeta, Partition>>>?>(null) }
+    var renaming by remember { mutableStateOf<SavedBackup?>(null) }
+    var deleting by remember { mutableStateOf<SavedBackup?>(null) }
+    var importing by remember { mutableStateOf<SavedBackup?>(null) }
+    var exporting by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun say(message: String) { scope.launch { snackbar.showSnackbar(message) } }
+    fun busyMessage() = say(resources.getString(R.string.flash_busy))
+    val exportResult: (android.net.Uri?) -> Unit = { uri ->
+        val path = exporting
         exporting = null
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) { runCatching { val stream = ctx.contentResolver.openOutputStream(uri) ?: error("Backup destination unavailable")
-                stream.use { o -> vm.flasher.backupImage(e.first, e.second).inputStream().use { it.copyTo(o) } } }.isSuccess }
-            snackbar.showSnackbar(res.getString(if (ok) R.string.saved else R.string.save_failed))
+        if (uri != null && path != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val backup = vm.flasher.backupSets().firstOrNull { it.dir.path == path }
+                            ?: vm.flasher.legacyBackups().firstOrNull { it.first.path == path }?.let { (folder, meta) ->
+                                SavedBackup(folder, BackupSet.fromImage(meta))
+                            } ?: error(resources.getString(R.string.save_failed))
+                        val out = context.contentResolver.openOutputStream(uri) ?: error(resources.getString(R.string.save_failed))
+                        out.use { backup.set.export(backup.dir, vm.flasher, it) }
+                    }.isSuccess
+                }
+                say(resources.getString(if (ok) R.string.saved else R.string.save_failed))
+            }
         }
     }
-    fun say(m: String) { scope.launch { snackbar.showSnackbar(m) } }
+    val exportImage = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), exportResult)
+    val exportArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), exportResult)
+    fun export(backup: SavedBackup) {
+        exporting = backup.dir.path
+        val name = backup.set.name.replace('/', '_').replace('\\', '_')
+        if (backup.set.images.size == 1) exportImage.launch("$name.img") else exportArchive.launch("$name.zip")
+    }
 
-    ScreenScaffold { pad ->
-        val centerEmpty = libraryLoaded && backups.isEmpty() && legacy.isEmpty()
-        LazyColumn(Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = Space.s + pad.calculateBottomPadding()),
-            verticalArrangement = if (centerEmpty) CenterEmptyListItem else Arrangement.Top) {
-            item(key = "create") {
-                val slot = layout?.activeSlot?.removePrefix("_")?.uppercase()?.takeIf { it.isNotEmpty() }
-                Surface(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.s),
-                    color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.extraLarge) {
-                    Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                            Icon(Icons.Rounded.Backup, null, Modifier.size(28.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.backup_create_title), style = MaterialTheme.typography.titleLargeEmphasized)
-                                ResolvedText(
-                                    if (slot == null) stringResource(R.string.backup_create_summary) else stringResource(R.string.backup_active_slot, slot),
-                                    !loaded, placeholder = stringResource(R.string.backup_reading_partitions),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
+    SubmenuScaffold { pad ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.m, bottom = pad.calculateBottomPadding() + Space.l),
+        ) {
+            item("heading") {
+                SubmenuHeading(stringResource(R.string.partition_backups), context = activeSlotLabel(layout))
+                FilledTonalButton(
+                    onClick = { navigate(CreateBackup) }, enabled = layout?.partitions?.isNotEmpty() == true && !busy,
+                    modifier = Modifier.padding(horizontal = Space.gutter), shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Text(stringResource(R.string.backup_create_action), Modifier.padding(start = Space.xs))
+                }
+            }
+            if (partitions !is BackupLayout.Ready) item("partitions") {
+                BackupLayoutStatus(partitions) { vm.refreshPartitions() }
+            }
+            op?.takeIf { it.running || it.kind.startsWith(backupOperationPrefix) }?.let { operation ->
+                item("operation") { BackupOperation(operation, onDismiss = { graph.flashOps.acknowledge() }) }
+            }
+            library?.interrupted?.takeIf { op?.running != true }?.let { (journal, rc) ->
+                item("interrupted") {
+                    Notice(
+                        Icons.Rounded.Warning,
+                        stringResource(R.string.flash_interrupted_text, journal.partition, date.format(Date(journal.started))) +
+                            (rc?.let { "\n" + stringResource(R.string.flash_interrupted_rc, it) } ?: ""),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        FlowRow {
+                            TextButton(onClick = { if (!vm.verifyInterrupted(journal)) busyMessage() }, enabled = !busy) {
+                                Text(stringResource(R.string.verify_partition))
                             }
-                        }
-                        Button(onClick = { pickingPartition = true }, enabled = !busy && layout?.partitions?.isNotEmpty() == true) {
-                            Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                            Text(stringResource(R.string.backup_create_action), Modifier.padding(start = Space.s))
-                        }
-                    }
-                }
-                if (loaded && layout == null) {
-                    Notice(Icons.Rounded.Warning, stringResource(R.string.layout_unavailable), color = MaterialTheme.colorScheme.errorContainer)
-                }
-            }
-            val running = op?.takeIf { it.running }
-            if (running != null) item(key = "progress") {
-                val progress by running.log.progress.collectAsStateWithLifecycle()
-                val lines by running.log.lines.collectAsStateWithLifecycle()
-                val scheme = MaterialTheme.motionScheme
-                Column(Modifier.animateItem(fadeInSpec = scheme.defaultEffectsSpec(),
-                    placementSpec = scheme.defaultSpatialSpec(), fadeOutSpec = scheme.fastEffectsSpec())) {
-                    Text(running.title, Modifier.padding(horizontal = Space.gutter, vertical = Space.s),
-                        style = MaterialTheme.typography.titleSmallEmphasized)
-                    val p = progress
-                    // Real progress for reads and verification; an honest indeterminate bar while dd writes.
-                    if (p != null) LinearWavyProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(Space.gutter))
-                    else LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(Space.gutter))
-                    lines.lastOrNull()?.let { Text(it, style = AppTheme.ext.monoSmall, modifier = Modifier.padding(horizontal = Space.gutter)) }
-                }
-            }
-            interrupted?.let { (j, rc) ->
-                item(key = "interrupted") {
-                    Notice(Icons.Rounded.Warning, stringResource(R.string.flash_interrupted_text, j.partition, DateFormat.getDateTimeInstance().format(Date(j.started))) +
-                        (rc?.let { "\n" + stringResource(R.string.flash_interrupted_rc, it) } ?: ""), color = MaterialTheme.colorScheme.errorContainer) {
-                        Column {
-                            TextButton(onClick = { vm.verifyInterrupted(::say) }, enabled = !busy) { Text(stringResource(R.string.verify_partition)) }
-                            TextButton(onClick = { vm.dismissInterrupted() }) { Text(stringResource(R.string.dismiss)) }
+                            TextButton(onClick = { vm.dismissInterrupted(journal) }, enabled = !busy) { Text(stringResource(R.string.dismiss)) }
                         }
                     }
                 }
             }
-            if (!centerEmpty) section(R.string.backups)
-            if (!libraryLoaded) item { Loading(Modifier.size(96.dp)) }
-            else if (backups.isEmpty()) item {
-                EmptyState(Icons.Rounded.Inventory2, stringResource(R.string.no_backups),
-                    modifier = Modifier.padding(vertical = Space.m))
+            if (library == null) item("loading") { Loading(Modifier.size(64.dp)) }
+            else if (saved.isEmpty()) item("empty") {
+                EmptyState(Icons.Rounded.Inventory2, stringResource(R.string.no_backups), Modifier.padding(top = Space.s), compact = true)
             }
-            itemsIndexed(backups, key = { _, b -> b.second.id }) { i, b ->
-                val m = b.second
-                Segment(i, backups.size, "${m.partition}${m.slot}", overline = DateFormat.getDateTimeInstance().format(Date(m.date)),
-                    supporting = listOfNotNull(Format.bytes(m.size), m.kernel).joinToString(" · "),
-                    leading = { Icon(Icons.Rounded.Inventory2, null, tint = MaterialTheme.colorScheme.primary) },
-                    onClick = { selected = b })
+            if (saved.isNotEmpty()) {
+                item("summary") { BackupSummary(saved.size, storage) }
+                item("saved-heading") {
+                    ToolSectionHeading(
+                        stringResource(R.string.saved_backups),
+                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.s),
+                    ) { BackupSortControl(sort) { sort = it } }
+                }
+                itemsIndexed(saved, key = { _, backup -> backup.dir.name }) { index, backup ->
+                    BackupRow(
+                        index, saved.size, backup, date.format(Date(backup.set.date)), busy || layout == null,
+                        Modifier.animateItem(motion.fastEffectsSpec(), motion.fastSpatialSpec(), motion.fastEffectsSpec()),
+                        onDetails = { details = backup }, onRestore = { restoring = backup },
+                        overflow = {
+                            ToolOverflow(
+                                R.string.tool_rename to { if (busy) busyMessage() else renaming = backup },
+                                R.string.export to { export(backup) },
+                                R.string.backup_verify to { if (busy || !vm.verify(backup)) busyMessage() },
+                                R.string.delete to { if (busy) busyMessage() else deleting = backup },
+                                label = R.string.backup_actions,
+                            )
+                        },
+                    )
+                }
             }
             if (legacy.isNotEmpty()) {
                 section(R.string.legacy_backups)
                 item { Notice(Icons.Rounded.Warning, stringResource(R.string.legacy_backups_note)) }
-                itemsIndexed(legacy, key = { _, b -> "legacy_" + b.second.id }) { i, b ->
-                    val m = b.second
-                    Segment(i, legacy.size, "${m.partition}${m.slot}", overline = DateFormat.getDateTimeInstance().format(Date(m.date)),
-                        supporting = "${m.size / 1_048_576} MiB · ${b.first.path}", onClick = { importing = b })
+                itemsIndexed(legacy, key = { _, backup -> backup.dir.path }) { index, backup ->
+                    Segment(index, legacy.size, backup.set.name, supporting = Format.bytes(backup.size),
+                        onClick = { importing = backup })
                 }
             }
         }
     }
-    val currentLayout = layout
-    if (pickingPartition && currentLayout != null) {
-        val groups = remember(currentLayout) {
-            currentLayout.partitions.sortedWith(compareBy({ it.slot != currentLayout.activeSlot }, { it.name }, { it.slot }))
-                .groupBy { it.slot == currentLayout.activeSlot || it.slot.isEmpty() }
-        }
-        AppSheet({ pickingPartition = false }) { close ->
-            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = Space.l)) {
-                item("title") {
-                    Text(stringResource(R.string.partitions_to_backup), Modifier.padding(horizontal = Space.xl, vertical = Space.m),
-                        style = MaterialTheme.typography.headlineSmallEmphasized)
-                }
-                groups.forEach { (current, parts) ->
-                    section(if (current) R.string.backup_current_partitions else R.string.backup_other_partitions)
-                    itemsIndexed(parts, key = { _, partition -> partition.fullName }) { index, partition ->
-                        Segment(index, parts.size, partition.fullName, supporting = Format.bytes(partition.size), enabled = !busy,
-                            leading = { Icon(Icons.Rounded.Storage, null) },
-                            onClick = { close { confirmBackup = partition } })
-                    }
-                }
-            }
+
+    details?.let { backup ->
+        BackupDetails(backup, date, !busy && layout != null, onDismiss = { details = null }) {
+            details = null
+            restoring = backup
         }
     }
-    importing?.let { b ->
-        AppDialog(onDismissRequest = { importing = null }, icon = { Icon(Icons.Rounded.Warning, null) },
-            title = { Text(stringResource(R.string.import_backup_q)) },
-            text = { Text(stringResource(R.string.import_backup_text, b.second.id)) },
-            confirmButton = { Button(onClick = { importing = null; vm.importLegacy(b.first, b.second, ::say) }) { Text(stringResource(R.string.import_backup)) } },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { importing = null; exporting = b; exporter.launch("${b.second.id}.img") }) { Text(stringResource(R.string.export)) }
-                    TextButton(onClick = { importing = null; confirmDelete = b }) { Text(stringResource(R.string.delete)) }
-                }
-            })
-    }
-    confirmBackup?.let { p ->
-        AppDialog(onDismissRequest = { confirmBackup = null }, title = { Text(stringResource(R.string.backup_partition_q, p.fullName)) },
-            text = { Text(stringResource(R.string.backup_partition_text, p.path, p.size / 1_048_576)) },
-            confirmButton = { Button(onClick = { confirmBackup = null; vm.backup(p, ::say) }) { Text(stringResource(R.string.backup)) } },
-            dismissButton = { TextButton(onClick = { confirmBackup = null }) { Text(stringResource(R.string.cancel)) } })
-    }
-    selected?.let { b ->
-        AppSheet({ selected = null }) { close ->
-            val meta = b.second
-            Column(Modifier.navigationBarsPadding().padding(horizontal = Space.xl).padding(bottom = Space.l)) {
-                Text(stringResource(R.string.backup_partition_image), style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary)
-                Text("${meta.partition}${meta.slot}", style = MaterialTheme.typography.headlineSmallEmphasized)
-                Spacer(Modifier.height(Space.m))
-                KeyValue(stringResource(R.string.backup_date), DateFormat.getDateTimeInstance().format(Date(meta.date)))
-                KeyValue(stringResource(R.string.backup_image_size), Format.bytes(meta.size))
-                KeyValue("SHA-256", meta.sha256, valueMono = true)
-                Spacer(Modifier.height(Space.m))
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Button(onClick = { close { confirmRestore = b } }, enabled = !busy) {
-                        Icon(Icons.Rounded.Restore, null, Modifier.size(18.dp))
-                        Text(stringResource(R.string.restore), Modifier.padding(start = Space.xs))
-                    }
-                    OutlinedButton(onClick = { close { exporting = b; exporter.launch("${meta.id}.img") } }) {
-                        Icon(Icons.Rounded.IosShare, null, Modifier.size(18.dp))
-                        Text(stringResource(R.string.export), Modifier.padding(start = Space.xs))
-                    }
-                }
-                TextButton(onClick = { close { confirmDelete = b } }, enabled = !busy) {
-                    Icon(Icons.Rounded.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                    Text(stringResource(R.string.delete), Modifier.padding(start = Space.xs), color = MaterialTheme.colorScheme.error)
-                }
-            }
+    restoring?.let { backup ->
+        RestoreSelection(backup, layout, busy, onDismiss = { restoring = null }) { selected ->
+            restoring = null
+            confirming = backup to selected
         }
     }
-    confirmDelete?.let { b ->
-        AppDialog(onDismissRequest = { confirmDelete = null },
-            title = { Text(stringResource(R.string.backup_delete_q, b.second.partition + b.second.slot)) },
-            text = { Text(DateFormat.getDateTimeInstance().format(Date(b.second.date))) },
-            confirmButton = { Button(onClick = { confirmDelete = null; vm.delete(b.first) }, enabled = !busy) {
-                Text(stringResource(R.string.delete))
-            } },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.cancel)) } })
-    }
-    confirmRestore?.let { b ->
-        val target = layout?.find(b.second.partition, b.second.slot)
-        AppDialog(onDismissRequest = { confirmRestore = null }, icon = { Icon(Icons.Rounded.Warning, null) },
+    confirming?.let { (backup, selected) ->
+        AppDialog(
+            onDismissRequest = { confirming = null }, icon = { Icon(Icons.Rounded.Warning, null) },
             title = { Text(stringResource(R.string.restore_q)) },
-            text = { Text(if (target == null) stringResource(R.string.restore_no_target) else stringResource(R.string.restore_text, b.second.id, target.fullName, target.path)) },
-            confirmButton = { if (target != null) Button(onClick = { confirmRestore = null; vm.restore(b.first, b.second, ::say) }) { Text(stringResource(R.string.restore)) } },
-            dismissButton = { TextButton(onClick = { confirmRestore = null }) { Text(stringResource(R.string.cancel)) } })
+            text = {
+                Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Text(stringResource(R.string.backup_restore_warning, backup.set.name))
+                    selected.forEach { (_, target) ->
+                        Text("${target.fullName} · ${target.path}", style = AppTheme.ext.monoSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = !busy, onClick = {
+                    confirming = null
+                    if (!vm.restore(backup, selected)) busyMessage()
+                }) { Text(stringResource(R.string.restore)) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    renaming?.let { backup ->
+        var name by rememberSaveable(backup.dir.name) { mutableStateOf(backup.set.name) }
+        AppDialog(
+            onDismissRequest = { renaming = null }, title = { Text(stringResource(R.string.tool_rename)) },
+            text = { ToolNameField(name, { name = it }, stringResource(R.string.backup_name)) },
+            confirmButton = {
+                Button(enabled = !busy && validBackupName(name) && name.trim() != backup.set.name, onClick = {
+                    vm.rename(backup, name.trim(), ::say)
+                    renaming = null
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    deleting?.let { backup ->
+        AppDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.backup_delete_title, backup.set.name)) },
+            text = { Text(date.format(Date(backup.set.date))) },
+            confirmButton = {
+                Button(enabled = !busy, onClick = { vm.delete(backup, ::say); deleting = null }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    importing?.let { backup ->
+        AppDialog(
+            onDismissRequest = { importing = null }, icon = { Icon(Icons.Rounded.Warning, null) },
+            title = { Text(stringResource(R.string.import_backup_q)) },
+            text = { Text(stringResource(R.string.import_backup_text, backup.set.id)) },
+            confirmButton = {
+                Button(enabled = !busy, onClick = { importing = null; if (!vm.importLegacy(backup)) busyMessage() }) {
+                    Text(stringResource(R.string.import_backup))
+                }
+            },
+            dismissButton = {
+                FlowRow {
+                    TextButton(onClick = { importing = null; export(backup) }) { Text(stringResource(R.string.export)) }
+                    TextButton(enabled = !busy, onClick = { importing = null; deleting = backup }) { Text(stringResource(R.string.delete)) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BackupSummary(count: Int, bytes: Long) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.m),
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(Modifier.padding(Space.m), horizontalArrangement = Arrangement.spacedBy(Space.l)) {
+            Column(Modifier.weight(1f)) {
+                ToolCount(stringResource(R.string.backup_total_count))
+                Text(count.toString(), style = MaterialTheme.typography.titleLarge)
+            }
+            Column(Modifier.weight(1f)) {
+                ToolCount(stringResource(R.string.backup_storage_used))
+                Text(Format.bytes(bytes), style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupSortControl(sort: BackupSort, onSort: (BackupSort) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, shapes = ButtonDefaults.shapes(),
+            contentPadding = PaddingValues(horizontal = Space.xs)) {
+            Text(stringResource(sort.label), style = MaterialTheme.typography.labelMedium)
+            Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            BackupSort.entries.forEach { order ->
+                DropdownMenuItem(text = { Text(stringResource(order.label)) }, onClick = { open = false; onSort(order) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupRow(
+    index: Int, count: Int, backup: SavedBackup, date: String, restoreDisabled: Boolean, modifier: Modifier,
+    onDetails: () -> Unit, onRestore: () -> Unit, overflow: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val slot = backup.slots.takeIf { it.isNotEmpty() }?.let { slots ->
+        stringResource(if (slots.size == 1) R.string.backup_slot else R.string.backup_slots, slots.joinToString("/") { it.removePrefix("_").uppercase() })
+    }
+    Segment(index, count, backup.set.name, modifier, onClick = onDetails, headlineContent = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                Surface(shape = MaterialTheme.shapes.medium, color = colors.secondaryContainer) {
+                    Icon(Icons.Rounded.Inventory2, null, Modifier.padding(Space.s).size(18.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(backup.set.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(date, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                overflow()
+            }
+            Text(backup.partitions, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Row(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(listOfNotNull(slot, Format.bytes(backup.size)).joinToString(" · "), Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                FilledTonalButton(
+                    onClick = onRestore, enabled = !restoreDisabled, shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xs),
+                ) {
+                    Icon(Icons.Rounded.Restore, null, Modifier.size(18.dp))
+                    Text(stringResource(R.string.restore), Modifier.padding(start = Space.xs))
+                }
+            }
+        }
+    })
+}
+
+@Composable
+private fun BackupDetails(backup: SavedBackup, date: DateFormat, canRestore: Boolean, onDismiss: () -> Unit, onRestore: () -> Unit) {
+    AppSheet(onDismiss) { close ->
+        LazyColumn(contentPadding = PaddingValues(bottom = Space.l), modifier = Modifier.navigationBarsPadding()) {
+            item {
+                Column(Modifier.padding(horizontal = Space.gutter, vertical = Space.s)) {
+                    Text(backup.set.name, style = MaterialTheme.typography.headlineSmall)
+                    ToolCount(date.format(Date(backup.set.date)))
+                }
+            }
+            itemsIndexed(backup.set.images, key = { _, image -> image.partition + image.slot }) { index, image ->
+                Segment(
+                    index, backup.set.images.size, image.partition + image.slot,
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                            ToolCount(Format.bytes(image.size))
+                            if (image.date != backup.set.date) ToolCount(date.format(Date(image.date)))
+                            Text("SHA-256", style = MaterialTheme.typography.labelMedium)
+                            SelectionContainer { Text(image.sha256, style = AppTheme.ext.monoSmall) }
+                            image.device?.takeIf { it.isNotBlank() }?.let { ToolCount(it) }
+                            image.kernel?.let { ToolCount(it) }
+                            image.headerVersion?.let { ToolCount(stringResource(R.string.backup_header_version, it)) }
+                        }
+                    },
+                )
+            }
+            item {
+                FilledTonalButton(
+                    onClick = { close(onRestore) }, enabled = canRestore,
+                    modifier = Modifier.padding(horizontal = Space.gutter).padding(top = Space.s), shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.restore)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestoreSelection(
+    backup: SavedBackup, layout: PartitionLayout?, busy: Boolean, onDismiss: () -> Unit,
+    onContinue: (List<Pair<BackupMeta, Partition>>) -> Unit,
+) {
+    val targets = remember(backup, layout) {
+        backup.set.images.map { image ->
+            val target = layout?.find(image.partition, image.slot)
+            val usable = image.partition !in Partitions.BACKUP_ONLY && target?.size == image.size
+            image to target?.takeIf { usable }
+        }
+    }
+    var selection by rememberSaveable(backup.dir.name) { mutableStateOf(arrayListOf<String>()) }
+    val selected = targets.mapNotNull { (image, target) -> target?.takeIf { it.fullName in selection }?.let { image to it } }
+    AppSheet(onDismiss) { close ->
+        LazyColumn(Modifier.navigationBarsPadding(), contentPadding = PaddingValues(bottom = Space.l)) {
+            item {
+                SubmenuHeading(stringResource(R.string.restore_partitions))
+                Text(backup.set.name, Modifier.padding(horizontal = Space.gutter).padding(bottom = Space.s), style = MaterialTheme.typography.bodyMedium)
+            }
+            itemsIndexed(targets, key = { _, item -> item.first.partition + item.first.slot }) { index, (image, target) ->
+                val name = image.partition + image.slot
+                val supporting = when {
+                    image.partition in Partitions.BACKUP_ONLY -> stringResource(R.string.backup_only_partition)
+                    target == null -> stringResource(R.string.backup_target_unavailable)
+                    else -> Format.bytes(image.size)
+                }
+                BackupPartitionRow(
+                    index, targets.size, name, supporting, checked = name in selection,
+                    enabled = target != null && !busy,
+                    onCheckedChange = { checked ->
+                        selection = ArrayList(if (checked) selection + name else selection - name)
+                    },
+                )
+            }
+            item {
+                Button(
+                    onClick = { close { onContinue(selected) } }, enabled = selected.isNotEmpty() && !busy,
+                    modifier = Modifier.padding(horizontal = Space.gutter).padding(top = Space.m), shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.backup_review_restore)) }
+            }
+        }
     }
 }

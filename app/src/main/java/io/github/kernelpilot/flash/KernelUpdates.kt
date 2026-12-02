@@ -7,15 +7,20 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import io.github.kernelpilot.R
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.KernelSource
+import io.github.kernelpilot.data.KernelSourceConfig
+import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -33,19 +38,39 @@ import java.security.MessageDigest
 data class KernelConfigFile(val schema: Int = 1, val configUrl: String? = null, val kernel: KernelSource)
 
 object KernelUpdates {
+    private val configLock = Mutex()
+    private var configGeneration = 0L
     private val lenient = Json { ignoreUnknownKeys = true }
+    private val checksumPattern = Regex("^[0-9a-fA-F]{64}$")
+    val imagePartitions = ImageKind.entries.flatMap { it.partitions }
+    const val CONFIG_LIMIT_BYTES = 64L * 1024
+    const val DOWNLOAD_LIMIT_BYTES = 512L * 1024 * 1024
+
+    fun isHttps(value: String) = value.startsWith("https://")
+    fun isChecksum(value: String) = checksumPattern.matches(value)
+    fun downloadsDir(context: Context) = File(context.filesDir, "downloads")
+
+    suspend fun import(context: Context, uri: Uri): KernelConfigFile = withContext(Dispatchers.IO) {
+        val text = context.contentResolver.openInputStream(uri)?.use {
+            it.readNBytesCompat(CONFIG_LIMIT_BYTES).decodeToString()
+        } ?: error("Configuration could not be opened")
+        parse(text).getOrThrow().also { saveImported(it) }
+    }
 
     fun parse(json: String): Result<KernelConfigFile> = runCatching {
-        val cfg = lenient.decodeFromString(KernelConfigFile.serializer(), json)
+        validate(lenient.decodeFromString(KernelConfigFile.serializer(), json))
+    }
+
+    fun validate(cfg: KernelConfigFile): KernelConfigFile {
         val k = cfg.kernel
         require(k.name.isNotBlank()) { "kernel.name is required" }
         require(k.version.isNotBlank()) { "kernel.version is required" }
-        require(k.url.startsWith("https://")) { "kernel.url must use https" }
-        require(cfg.configUrl == null || cfg.configUrl.startsWith("https://")) { "configUrl must use https" }
+        require(isHttps(k.url)) { "kernel.url must use https" }
+        require(cfg.configUrl == null || isHttps(cfg.configUrl)) { "configUrl must use https" }
         require(k.type == "ak3" || k.type == "image") { "kernel.type must be \"ak3\" or \"image\"" }
-        require(k.type != "image" || k.partition in ImageKind.entries.flatMap { it.partitions }) { "kernel.partition must name a kernel partition" }
-        require(k.sha256 == null || k.sha256.matches(Regex("^[0-9a-fA-F]{64}$"))) { "kernel.sha256 must be 64 hex characters" }
-        cfg
+        require(k.type != "image" || k.partition in imagePartitions) { "kernel.partition must name a kernel partition" }
+        require(k.sha256 == null || isChecksum(k.sha256)) { "kernel.sha256 must be 64 hex characters" }
+        return cfg
     }
 
     fun template(): String = AppJson.encodeToString(KernelConfigFile.serializer(), KernelConfigFile(
@@ -70,8 +95,8 @@ object KernelUpdates {
         return Regex("(?<![A-Za-z0-9.])" + Regex.escape(v) + "(?![0-9]|\\.[0-9])").containsMatchIn(running)
     }
 
-    suspend fun fetch(url: String, maxBytes: Long = 64 * 1024): String = withContext(Dispatchers.IO) {
-        require(url.startsWith("https://")) { "Only https is allowed" }
+    suspend fun fetch(url: String, maxBytes: Long = CONFIG_LIMIT_BYTES): String = withContext(Dispatchers.IO) {
+        require(isHttps(url)) { "Only https is allowed" }
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15_000; c.readTimeout = 30_000
         try {
@@ -82,13 +107,13 @@ object KernelUpdates {
 
     /** Downloads to [dest], verifying sha256 when the config provides one. */
     suspend fun download(k: KernelSource, dest: File, onProgress: (Float?) -> Unit): File = withContext(Dispatchers.IO) {
-        require(k.url.startsWith("https://")) { "Only https is allowed" }
+        require(isHttps(k.url)) { "Only https is allowed" }
         val c = URL(k.url).openConnection() as HttpURLConnection
         c.connectTimeout = 15_000; c.readTimeout = 60_000
         try {
             if (c.responseCode != 200) error("HTTP ${c.responseCode}")
             val len = c.contentLengthLong
-            if (len > 512L * 1024 * 1024) error("File too large")
+            if (len > DOWNLOAD_LIMIT_BYTES) error("File too large")
             val md = MessageDigest.getInstance("SHA-256")
             dest.parentFile?.mkdirs()
             c.inputStream.use { i -> dest.outputStream().use { o ->
@@ -96,7 +121,7 @@ object KernelUpdates {
                 while (true) {
                     val n = i.read(buf); if (n < 0) break
                     o.write(buf, 0, n); md.update(buf, 0, n); total += n
-                    if (total > 512L * 1024 * 1024) error("File too large")
+                    if (total > DOWNLOAD_LIMIT_BYTES) error("File too large")
                     onProgress(if (len > 0) total.toFloat() / len else null)
                 }
             } }
@@ -115,19 +140,37 @@ object KernelUpdates {
     /** Refreshes the stored config from configUrl (if any) and records whether an update is available. */
     suspend fun check(): Boolean {
         val store = graph.kernelSource
-        var k = store.value.kernel ?: return false
-        storedConfigUrl?.let { k = parse(fetch(it)).getOrThrow().kernel }
-        val available = !isInstalled(k)
-        store.update { it.copy(kernel = k, lastCheck = System.currentTimeMillis(), updateAvailable = available) }
-        return available
+        val (kernel, url, generation) = configLock.withLock {
+            val k = store.value.kernel ?: return false
+            Triple(k, withContext(Dispatchers.IO) { storedConfigUrl }, configGeneration)
+        }
+        val latest = if (url == null) kernel else parse(fetch(url)).getOrThrow().kernel
+        val available = withContext(Dispatchers.IO) { !isInstalled(latest) }
+        return configLock.withLock {
+            if (generation != configGeneration) return@withLock false
+            store.update { it.copy(kernel = latest, lastCheck = System.currentTimeMillis(), updateAvailable = available) }
+            available
+        }
     }
 
     /** configUrl is kept next to the config (separate file so the persisted model stays simple). */
     private val storedConfigUrl: String? get() = runCatching { File(graph.app.filesDir, "kernel_config_url").readText().trim().ifBlank { null } }.getOrNull()
 
-    suspend fun saveImported(cfg: KernelConfigFile) {
-        withContext(Dispatchers.IO) { File(graph.app.filesDir, "kernel_config_url").writeText(cfg.configUrl ?: "") }
-        graph.kernelSource.update { it.copy(kernel = cfg.kernel, updateAvailable = !isInstalled(cfg.kernel)) }
+    suspend fun saveImported(cfg: KernelConfigFile) = configLock.withLock {
+        val available = withContext(Dispatchers.IO) {
+            File(graph.app.filesDir, "kernel_config_url").writeText(cfg.configUrl ?: "")
+            !isInstalled(cfg.kernel)
+        }
+        graph.kernelSource.update { KernelSourceConfig(kernel = cfg.kernel, updateAvailable = available) }
+        configGeneration++
+    }
+
+    suspend fun removeImported(context: Context) = configLock.withLock {
+        withContext(Dispatchers.IO) { File(context.filesDir, "kernel_config_url").writeText("") }
+        graph.kernelSource.update { KernelSourceConfig() }
+        configGeneration++
+        graph.settings.set(Settings.dailyKernelCheck, false)
+        schedule(context, false)
     }
 
     fun schedule(ctx: Context, enabled: Boolean) {

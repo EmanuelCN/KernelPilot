@@ -1,0 +1,64 @@
+package io.github.kernelpilot.flash
+
+import androidx.core.util.AtomicFile
+import io.github.kernelpilot.data.AppJson
+import kotlinx.serialization.Serializable
+import java.io.File
+import java.io.OutputStream
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** One library entry. Older backups expose their existing metadata as a single-image entry. */
+@Serializable
+internal data class BackupSet(val id: String, val name: String, val date: Long, val images: List<BackupMeta>) {
+    fun writeTo(folder: File) {
+        val manifest = AtomicFile(File(folder, manifestName))
+        val output = manifest.startWrite()
+        try {
+            output.write(manifestBytes())
+            manifest.finishWrite(output)
+        } catch (e: Exception) {
+            manifest.failWrite(output)
+            throw e
+        }
+    }
+
+    private fun manifestBytes() = AppJson.encodeToString(serializer(), this).encodeToByteArray()
+
+    fun export(folder: File, flasher: Flasher, output: OutputStream) {
+        if (images.size == 1) {
+            flasher.backupImage(folder, images.single()).inputStream().use { it.copyTo(output) }
+            return
+        }
+        ZipOutputStream(output).use { zip ->
+            zip.setLevel(Deflater.NO_COMPRESSION)
+            zip.putNextEntry(ZipEntry(manifestName))
+            zip.write(manifestBytes())
+            zip.closeEntry()
+            for (image in images) {
+                val file = flasher.backupImage(folder, image)
+                zip.putNextEntry(ZipEntry(file.name))
+                file.inputStream().use { it.copyTo(zip, 64 * 1024) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    companion object {
+        private const val manifestName = "backup-set.json"
+
+        fun readFrom(folder: File): BackupSet? {
+            val file = File(folder, manifestName)
+            return if (file.isFile) AppJson.decodeFromString(serializer(), AtomicFile(file).readFully().decodeToString()) else null
+        }
+
+        fun fromImage(image: BackupMeta) = BackupSet(image.id, image.partition + image.slot, image.date, listOf(image))
+    }
+}
+
+internal data class SavedBackup(val dir: File, val set: BackupSet) {
+    val size = set.images.sumOf { it.size }
+    val partitions = set.images.joinToString(" · ") { it.partition + it.slot }
+    val slots = set.images.map { it.slot }.filter(String::isNotEmpty).distinct().sorted()
+}

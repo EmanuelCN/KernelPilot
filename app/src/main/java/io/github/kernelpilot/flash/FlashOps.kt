@@ -27,9 +27,12 @@ import java.io.File
  * to [current] when they come back.
  */
 class FlashOps(private val app: Context, private val scope: CoroutineScope, private val logsDir: () -> File) {
+    data class ManualTarget(val fileName: String, val target: String?, val anyKernel: Boolean)
+
     data class Op(
         val kind: String, val title: String, val log: FlashLog, val running: Boolean = true,
         val ok: Boolean? = null, val message: String? = null, val recoveryImage: Boolean = false,
+        val manualTarget: ManualTarget? = null,
     )
 
     private val _current = MutableStateFlow<Op?>(null)
@@ -37,10 +40,13 @@ class FlashOps(private val app: Context, private val scope: CoroutineScope, priv
     private val mutex = Mutex()
 
     /** Starts [block] unless another operation is running (returns false then). */
-    fun launch(kind: String, title: String, recoveryImage: Boolean = false, block: suspend (FlashLog) -> Unit): Boolean {
+    fun launch(
+        kind: String, title: String, recoveryImage: Boolean = false, manualTarget: ManualTarget? = null,
+        block: suspend (FlashLog) -> Unit,
+    ): Boolean {
         if (!mutex.tryLock()) return false
         val log = FlashLog(logsDir())
-        val op = Op(kind, title, log, recoveryImage = recoveryImage)
+        val op = Op(kind, title, log, recoveryImage = recoveryImage, manualTarget = manualTarget)
         _current.value = op
         FlashService.start(app, title)
         scope.launch(NonCancellable) {
