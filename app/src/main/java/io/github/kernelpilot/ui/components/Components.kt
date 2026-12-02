@@ -226,6 +226,7 @@ fun Segment(
     supportingContent: (@Composable () -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     headlineColor: Color = Color.Unspecified,
+    headlineContent: (@Composable () -> Unit)? = null,
 ) {
     val shapes = ListItemDefaults.segmentedShapes(index, count)
     val sup: (@Composable () -> Unit)? = supportingContent ?: supporting?.let {
@@ -237,10 +238,10 @@ fun Segment(
     if (onClick != null) {
         SegmentedListItem(onClick = onClick, shapes = shapes, modifier = m, enabled = enabled, leadingContent = leading, trailingContent = trailing,
             overlineContent = over, supportingContent = sup, onLongClick = onLongClick, colors = colors,
-            verticalAlignment = verticalAlignment) { Text(headline, color = headlineColor) }
+            verticalAlignment = verticalAlignment) { if (headlineContent == null) Text(headline, color = headlineColor) else headlineContent() }
     } else {
         SegmentedListItem(shapes = shapes, modifier = m, enabled = enabled, leadingContent = leading, trailingContent = trailing,
-            overlineContent = over, supportingContent = sup, colors = colors, verticalAlignment = verticalAlignment) { Text(headline, color = headlineColor) }
+            overlineContent = over, supportingContent = sup, colors = colors, verticalAlignment = verticalAlignment) { if (headlineContent == null) Text(headline, color = headlineColor) else headlineContent() }
     }
 }
 
@@ -448,10 +449,17 @@ object CenterEmptyListItem : Arrangement.Vertical {
 }
 
 @Composable
-fun EmptyState(icon: ImageVector, text: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
-    Column(modifier.fillMaxWidth().padding(Space.xxl), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Space.m, Alignment.CenterVertically)) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
+fun EmptyState(
+    icon: ImageVector, text: String, modifier: Modifier = Modifier, compact: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(if (compact) Space.l else Space.xxl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.m, Alignment.CenterVertically),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(if (compact) 28.dp else 40.dp))
         Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         action?.invoke()
     }

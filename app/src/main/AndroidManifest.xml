@@ -85,15 +85,15 @@
 
         <service android:name=".flash.KernelCheckJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
 
-        <service android:name=".scripts.ScriptTile1" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/tile_n"
+        <service android:name=".scripts.ScriptTile1" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/script_tile_1"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
-        <service android:name=".scripts.ScriptTile2" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/tile_n"
+        <service android:name=".scripts.ScriptTile2" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/script_tile_2"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
-        <service android:name=".scripts.ScriptTile3" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/tile_n"
+        <service android:name=".scripts.ScriptTile3" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/script_tile_3"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>

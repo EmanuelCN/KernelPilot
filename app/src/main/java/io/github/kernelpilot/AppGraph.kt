@@ -38,6 +38,7 @@ import io.github.kernelpilot.monitor.recording.PerformanceRecorder
 import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.BatteryStatsAccess
 import io.github.kernelpilot.flash.Flasher
+import io.github.kernelpilot.scripts.Scripts
 import io.github.kernelpilot.flash.FlashOps
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.core.shell.Lane
@@ -99,6 +100,7 @@ class AppGraph(context: Context) {
     val governorProfiles = JsonStore(file("governor_profiles.json"), GovernorProfiles.serializer(), GovernorProfiles())
     val profiles = JsonStore(file("profiles.json"), ProfilesConfig.serializer(), ProfilesConfig())
     val tiles = JsonStore(file("tiles.json"), QuickTiles.serializer(), QuickTiles())
+    val scripts = Scripts(app, tiles)
     val kernelSource = JsonStore(file("kernel_source.json"), KernelSourceConfig.serializer(), KernelSourceConfig())
 
     /** All JSON documents included in settings backup, by file name. */
