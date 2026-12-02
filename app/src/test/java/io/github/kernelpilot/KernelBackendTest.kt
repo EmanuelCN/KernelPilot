@@ -352,6 +352,26 @@ class KernelBackendTest {
         assertTrue(Cgroups.specs(k.io(), Cgroups.Category.SCHEDTUNE).isEmpty())
     }
 
+    @Test fun schedulerCpuSharesUsePopulatedCpuControllerGroups() = runTest {
+        val top = "/dev/cpuctl/top-app/cpu.shares"
+        val nested = "/dev/cpuctl/foreground/window/cpu.shares"
+        k.file(top, "1024").file(nested, "512")
+            .file("/dev/cpuctl/background/cpu.shares", "")
+            .file("/dev/cpuctl/system-background/cpu.uclamp.min", "0.00")
+            .file("/sys/fs/cgroup/foreground/cpu.weight", "100")
+        val io = k.io()
+        val repo = TunableRepository(io)
+        val category = Cgroups.Category.CPU_SHARES
+        val rows = io.batch { repo.load(Cgroups.schedulerSpecs(io).filter(category::owns)) }
+        assertEquals(listOf("top-app", "foreground/window"), rows.map { it.spec.group })
+        assertEquals(mapOf(top to "1024", nested to "512"), rows.associate { it.spec.path to it.value })
+        assertEquals(rows.map { it.spec.id }, Cgroups.specs(io).filter(category::owns).map { it.id })
+        assertTrue(repo.apply(rows.first().spec, "1") is WriteOutcome.Failed)
+        assertEquals(WriteOutcome.Applied("768"), repo.apply(rows.first().spec, "768"))
+        assertEquals("768", k.read(top))
+        assertEquals("512", k.read(nested))
+    }
+
     @Test fun segmentIndexedLegacyGedDoesNotRequireOptionalModuleParameters() = runTest {
         val hal = "/sys/kernel/ged/hal"
         k.file(MediaTek.LEGACY_OPP, """

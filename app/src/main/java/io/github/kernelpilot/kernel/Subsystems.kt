@@ -391,17 +391,22 @@ object Misc {
     }
 }
 
-/** Cgroup v1 groups used by Android: cpusets, schedtune (4.x) and uclamp (5.4+ cpu controller). */
+/** Android cgroup controls for CPU placement, shares, schedtune and utilization clamping. */
 object Cgroups {
     enum class Category(val title: String, val id: String) {
-        CPUSETS("CPU sets", "cpuset"), SCHEDTUNE("SchedTune", "stune"), UCLAMP("Utilization clamping (uclamp)", "uclamp");
+        CPUSETS("CPU sets", "cpuset"),
+        SCHEDTUNE("SchedTune", "stune"),
+        UCLAMP("Utilization clamping (uclamp)", "uclamp"),
+        CPU_SHARES("CPU shares", "cpushares");
 
         fun owns(spec: TunableSpec): Boolean = spec.id.startsWith("$id.")
     }
 
     private data class Control(val node: String, val id: String, val label: String, val kind: ValueKind, val range: LongRange? = null)
 
+    private const val CPU_CONTROLLER = "/dev/cpuctl"
     private val cpus = Control("cpuset.cpus", "cpus", "CPUs", ValueKind.CPULIST)
+    private val shares = Control("cpu.shares", "shares", "CPU shares", ValueKind.INT, 2L..262_144L)
     private val stune = listOf(
         Control("schedtune.boost", "boost", "Boost", ValueKind.INT, -100L..100L),
         Control("schedtune.prefer_idle", "prefer_idle", "Prefer idle", ValueKind.BOOL),
@@ -416,13 +421,14 @@ object Cgroups {
         discover(io, category?.let(::setOf) ?: Category.entries.toSet())
 
     suspend fun schedulerSpecs(io: KernelIo): List<TunableSpec> =
-        discover(io, setOf(Category.SCHEDTUNE, Category.UCLAMP))
+        discover(io, setOf(Category.SCHEDTUNE, Category.UCLAMP, Category.CPU_SHARES))
 
     private suspend fun discover(io: KernelIo, categories: Set<Category>): List<TunableSpec> {
         val candidates = mapOf(
             Category.CPUSETS to listOf("/dev/cpuset" to listOf(cpus.copy(node = "cpus")), "/sys/fs/cgroup" to listOf(cpus)),
             Category.SCHEDTUNE to listOf("/dev/stune" to stune),
-            Category.UCLAMP to listOf("/dev/cpuctl" to clamp, "/sys/fs/cgroup" to clamp),
+            Category.UCLAMP to listOf(CPU_CONTROLLER to clamp, "/sys/fs/cgroup" to clamp),
+            Category.CPU_SHARES to listOf(CPU_CONTROLLER to listOf(shares)),
         ).filterKeys { it in categories }
         // Android's cgroup v2 tree holds a uid_*/pid_* directory per process; one level is enough there.
         val patterns = candidates.values.flatten().flatMap { (root, controls) ->
@@ -435,6 +441,7 @@ object Cgroups {
                 values.mapNotNull { (path, raw) ->
                     if (raw == null || !path.startsWith("$root/")) return@mapNotNull null
                     val control = controls.firstOrNull { it.node == path.substringAfterLast('/') } ?: return@mapNotNull null
+                    if (control == shares && raw.toLongOrNull() == null) return@mapNotNull null
                     val group = path.removePrefix("$root/").substringBeforeLast('/')
                     TunableSpec("${kind.id}.$group.${control.id}", path, control.label, control.kind,
                         group, order = 700, range = control.range)
