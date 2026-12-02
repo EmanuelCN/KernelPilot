@@ -53,10 +53,11 @@ internal fun SubmenuHeading(
     horizontalPadding: Dp = Space.gutter,
     detailsLabel: String? = null,
     onDetails: (() -> Unit)? = null,
+    bottomPadding: Dp = Space.m,
 ) {
     val action = if (onDetails == null) Modifier else
         Modifier.heightIn(min = 48.dp).clickable(onClickLabel = detailsLabel, onClick = onDetails)
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).then(action).padding(bottom = Space.m)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).then(action).padding(bottom = bottomPadding)) {
         val contextWidth = maxWidth * 0.45f
         val secondary = MaterialTheme.colorScheme.onSurfaceVariant
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
