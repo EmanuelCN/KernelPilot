@@ -90,8 +90,11 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
     add(overview, R.string.uptime, Dashboard, R.string.nav_dashboard, anchor = "system", keywords = "deep sleep awake")
     add(overview, R.string.tab_ram, Dashboard, R.string.nav_dashboard, anchor = "mem", aliases = "ram", keywords = "memory utilization")
     add(overview, R.string.battery, Dashboard, R.string.nav_dashboard, anchor = "battery", keywords = "charge health temperature")
-    rows(overview, About, R.string.nav_about, R.string.about_telegram, R.string.model, R.string.soc)
-    entries += SearchEntry("Android", overview, SearchLanding(About, anchor = "android"),
+    rows(overview, About, R.string.nav_about, R.string.about_telegram)
+    for (title in listOf(R.string.model, R.string.soc)) {
+        add(overview, title, About, R.string.nav_about, anchor = "device")
+    }
+    entries += SearchEntry("Android", overview, SearchLanding(About, anchor = "device"),
         label(R.string.nav_about), keywords = "operating system version kernel api level")
     add(overview, R.string.licenses, About, R.string.nav_about, anchor = "h_res_${R.string.licenses}",
         keywords = "open source acknowledgments")

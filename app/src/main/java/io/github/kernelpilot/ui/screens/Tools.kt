@@ -1,8 +1,5 @@
 package io.github.kernelpilot.ui.screens
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import androidx.core.net.toUri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,9 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +35,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.kernelpilot.BuildConfig
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.AppJson
@@ -188,51 +182,5 @@ private suspend fun importSettings(text: String) {
     root["stores"]?.jsonObject?.forEach { (name, el) ->
         if (name == "props") graph.propertyEditor.importBootOverrides(AppJson.decodeFromJsonElement(PropConfig.serializer(), el))
         else graph.backupStores[name]?.importJson(el.toString())
-    }
-}
-
-// ---------------------------------------------------------------- About
-
-@Composable
-fun AboutScreen() {
-    val context = LocalContext.current
-    val snackbar = LocalSnackbar.current
-    val scope = rememberCoroutineScope()
-    val licenses = listOf(
-        "libsu" to "Apache License 2.0 — topjohnwu",
-        "AndroidX, Jetpack Compose, Material 3" to "Apache License 2.0 — The Android Open Source Project",
-        "kotlinx.coroutines, kotlinx.serialization" to "Apache License 2.0 — JetBrains",
-        "KernelFlasher" to "MIT — capntrips. Reference for partition discovery, backups and the AnyKernel3 invocation.",
-        "AnyKernel3" to "osm0sis. Packages run their own update-binary and busybox; nothing is bundled.",
-    )
-    ScreenScaffold { pad ->
-        SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + Space.l)) {
-            item {
-                Column(Modifier.fillMaxWidth().padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.displaySmallEmphasized)
-                    Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyLarge)
-                    Text(stringResource(R.string.about_summary), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Space.m))
-                }
-            }
-            item(R.string.about_telegram, contentType = "about_row") { Segment(0, 1, stringResource(R.string.about_telegram), supporting = "t.me/KernelPilot",
-                    trailing = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) }, onClick = {
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, "tg://resolve?domain=KernelPilot".toUri()))
-                        } catch (_: ActivityNotFoundException) {
-                            try {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, "https://t.me/KernelPilot".toUri()))
-                            } catch (_: ActivityNotFoundException) {
-                                scope.launch { snackbar.showSnackbar(context.getString(R.string.about_link_unavailable)) }
-                            }
-                        }
-                    })
-            }
-            section(R.string.device)
-            item(R.string.model, contentType = "about_row") { Segment(0, 3, stringResource(R.string.model), supporting = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})") }
-            item(R.string.soc, contentType = "about_row") { Segment(1, 3, stringResource(R.string.soc), supporting = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE) }
-            item("android", contentType = "about_row") { Segment(2, 3, "Android", supporting = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Linux ${System.getProperty("os.version")}") }
-            section(R.string.licenses)
-            itemsIndexed(licenses) { i, (n, l) -> Segment(i, licenses.size, n, supporting = l) }
-        }
     }
 }
