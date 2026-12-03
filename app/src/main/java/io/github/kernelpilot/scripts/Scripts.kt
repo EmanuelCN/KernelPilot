@@ -1,23 +1,20 @@
 package io.github.kernelpilot.scripts
 
 import android.content.Context
-import android.service.quicksettings.Tile
-import android.service.quicksettings.TileService
-import android.widget.Toast
+import android.os.SystemClock
+import android.util.Log
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.ShellResult
-import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.QuickTiles
+import io.github.kernelpilot.data.ScriptTileConfig
 import io.github.kernelpilot.graph
-import io.github.kernelpilot.initGraph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -38,6 +35,10 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     private val mutations = Mutex()
     private val _revision = MutableStateFlow(0)
     val revision = _revision.asStateFlow()
+    private val _runningTiles = MutableStateFlow(emptySet<Int>())
+    internal val runningTiles = _runningTiles.asStateFlow()
+    private val lastTileRun = LongArray(QuickTiles.CAPACITY) { -TILE_COOLDOWN_MS }
+    private var enabledTiles: Set<Int>? = null
 
     fun list(): List<File> = dir.listFiles { f -> f.isFile }?.sortedBy { it.name.lowercase() }.orEmpty()
 
@@ -45,6 +46,8 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     fun legacy(): List<File> = legacyDir?.listFiles { f -> f.isFile }?.sortedBy { it.name.lowercase() }.orEmpty()
 
     fun validName(name: String) = name.length in 1..64 && !name.startsWith(".") && validChars.matches(name)
+
+    internal fun validFilename(name: String) = name.endsWith(".sh") && validName(name.removeSuffix(".sh"))
 
     private fun filename(name: String) = if (name.endsWith(".sh")) name else "$name.sh"
 
@@ -61,6 +64,8 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
         MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
     }.getOrNull()
 
+    internal fun available(filename: String) = runCatching { existing(filename) }.isSuccess
+
     suspend fun read(filename: String): String = withContext(Dispatchers.IO) { existing(filename).readText() }
 
     suspend fun save(name: String, content: String, original: String? = null): File = mutate {
@@ -69,11 +74,17 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
         val dest = destination(name, source)
         write(dest) { it.writeText(content) }
         if (source != null && source != dest) {
+            try {
+                reassign(source.name, dest.name)
+            } catch (e: Exception) {
+                dest.delete()
+                throw e
+            }
             if (!source.delete()) {
+                reassign(dest.name, source.name)
                 dest.delete()
                 error(context.getString(R.string.save_failed))
             }
-            reassign(source.name, dest.name)
         }
         dest
     }
@@ -83,7 +94,12 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
         val dest = destination(name, source)
         if (source != dest) {
             check(source.renameTo(dest)) { context.getString(R.string.save_failed) }
-            reassign(source.name, dest.name)
+            try {
+                reassign(source.name, dest.name)
+            } catch (e: Exception) {
+                source.takeUnless(File::exists)?.let { dest.renameTo(it) }
+                throw e
+            }
         }
     }
 
@@ -101,16 +117,125 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     }
 
     suspend fun delete(file: File) = mutate {
-        check(existing(file.name).delete()) { context.getString(R.string.save_failed) }
+        val source = existing(file.name)
+        val previous = tiles.value.migrated().configured
         reassign(file.name, null)
+        if (!source.delete()) {
+            updateTiles(previous)
+            error(context.getString(R.string.save_failed))
+        }
     }
 
-    suspend fun assign(slot: Int, filename: String?) = mutations.withLock {
-        val valid = withContext(Dispatchers.IO) { filename?.let { File(dir, it).isFile } != false }
-        if (valid) tiles.update { config ->
-            config.copy(scripts = List(3) { if (it == slot) filename else config.scripts.getOrNull(it) },
-                pending = config.pending - slot)
+    internal suspend fun initializeTiles() = editTiles {
+        if (enabledTiles == null) updateTiles(tiles.value.migrated().configured)
+    }
+
+    internal suspend fun saveTile(slot: Int?, config: ScriptTileConfig): Int = editTiles {
+        existing(config.script)
+        require(ScriptTileConfig.validName(config.name))
+        val current = tiles.value.migrated().configured
+        val id = if (slot == null) {
+            QuickTiles.slots.firstOrNull { it !in current } ?: error(context.getString(R.string.script_tiles_full))
+        } else {
+            check(slot in current) { context.getString(R.string.script_tile_removed) }
+            slot
         }
+        updateTiles(current + (id to config.copy(reviewRequired = false)))
+        id
+    }
+
+    internal suspend fun deleteTile(slot: Int) = editTiles {
+        updateTiles(tiles.value.migrated().configured - slot)
+    }
+
+    private suspend fun updateTiles(configured: Map<Int, ScriptTileConfig>) {
+        val next = QuickTiles(configured.filterKeys { it in QuickTiles.slots })
+        tiles.restore { next }
+        val enabled = next.configured.filterValues { it.isReady() }.keys
+        try {
+            syncScriptTileComponents(context, enabled, enabledTiles)
+            enabledTiles = enabled
+        } catch (e: RuntimeException) {
+            // The assignment is already durable. Reconcile package state on the next edit or launch.
+            enabledTiles = null
+            Log.w("ScriptTile", "Could not synchronize script tile components", e)
+        }
+    }
+
+    internal fun ScriptTileConfig.isReady() = !reviewRequired && available(script)
+
+    private suspend fun <T> editTiles(block: suspend () -> T): T = mutations.withLock {
+        withContext(Dispatchers.IO + NonCancellable) { block() }
+    }
+
+    internal suspend fun backupSnapshot(): Pair<Map<String, String>, Map<Int, ScriptTileConfig>> =
+        mutations.withLock {
+            withContext(Dispatchers.IO) {
+                list().associate { it.name to existing(it.name).readText() } to tiles.value.migrated().configured
+            }
+        }
+
+    internal suspend fun restoreBackup(
+        library: Map<String, String>,
+        assignments: Map<Int, ScriptTileConfig>,
+        legacyDigests: Map<Int, String>?,
+        scriptRestored: (String, String) -> Unit,
+        tileRestored: (Int, Int?, ScriptTileConfig) -> Unit,
+    ) = mutate {
+        val imported = mutableSetOf<String>()
+        val filenames = library.mapValues { (name, content) ->
+            val original = File(dir, name)
+            val restored = generateSequence(1) { it + 1 }.map { index ->
+                if (index == 1) original else {
+                    val suffix = " - restored ${index - 1}"
+                    File(dir, filename(name.removeSuffix(".sh").take(64 - suffix.length) + suffix))
+                }
+            }.first { !it.exists() || runCatching { existing(it.name).readText() == content }.getOrDefault(false) }
+            if (!restored.exists()) {
+                write(restored) { it.writeText(content) }
+                imported += restored.name
+            }
+            scriptRestored(name, restored.name)
+            restored.name
+        }
+        val incoming = assignments.mapValues { (slot, tile) ->
+            val script = filenames[tile.script] ?: tile.script
+            val unverified = if (legacyDigests != null) {
+                val expected = legacyDigests[slot]
+                expected == null || fingerprint(script) != expected
+            } else {
+                // A missing archive body cannot authorize an assignment to an unrelated local script.
+                tile.script !in filenames || script in imported
+            }
+            tile.copy(script = script, reviewRequired = tile.reviewRequired || unverified || !available(script))
+        }
+        val merged = tiles.value.migrated().configured.toMutableMap()
+        val reserved = mutableSetOf<Int>()
+        val conflicts = mutableMapOf<Int, ScriptTileConfig>()
+        fun matches(current: ScriptTileConfig?, incoming: ScriptTileConfig) =
+            current?.copy(reviewRequired = incoming.reviewRequired) == incoming
+        for ((slot, tile) in incoming) {
+            val current = merged[slot]
+            if (current == null || matches(current, tile)) {
+                val saved = current ?: tile
+                merged[slot] = saved
+                reserved += slot
+                tileRestored(slot, slot, saved)
+            } else {
+                conflicts[slot] = tile
+            }
+        }
+        for ((slot, tile) in conflicts) {
+            val target = QuickTiles.slots.firstOrNull { it !in reserved && matches(merged[it], tile) }
+                ?: QuickTiles.slots.firstOrNull { it !in merged }
+            val saved = target?.let { merged[it] } ?: tile
+            if (target != null) {
+                merged[target] = saved
+                reserved += target
+            }
+            tileRestored(slot, target, saved)
+        }
+        updateTiles(merged)
     }
 
     /** Imports exactly the reviewed contents and then removes the shared copy. */
@@ -170,7 +295,18 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     }
 
     private suspend fun reassign(old: String, new: String?) {
-        tiles.update { config -> config.copy(scripts = config.scripts.map { if (it == old) new else it }) }
+        val current = tiles.value.migrated().configured
+        if (current.values.none { it.script == old }) return
+        val reassigned = current.mapNotNull { (slot, tile) ->
+            when {
+                tile.script != old -> slot to tile
+                new == null -> null
+                else -> slot to tile.copy(
+                    script = new, name = if (tile.name == old.removeSuffix(".sh")) new.removeSuffix(".sh") else tile.name,
+                )
+            }
+        }.toMap()
+        updateTiles(reassigned)
     }
 
     private suspend fun <T> mutate(block: suspend () -> T): T = mutations.withLock {
@@ -182,11 +318,43 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     companion object {
         private val validChars = Regex("[A-Za-z0-9 _.-]+")
         private val unsafeChars = Regex("[^A-Za-z0-9 _.-]")
+        private const val TILE_COOLDOWN_MS = 650L
+    }
+
+    @Synchronized
+    internal fun beginTileRun(slot: Int): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (slot in _runningTiles.value || now - lastTileRun[slot] < TILE_COOLDOWN_MS) return false
+        lastTileRun[slot] = now
+        _runningTiles.value += slot
+        return true
+    }
+
+    @Synchronized
+    internal fun endTileRun(slot: Int) {
+        _runningTiles.value -= slot
+    }
+
+    internal suspend fun runTile(slot: Int, expected: ScriptTileConfig): ShellResult {
+        val content = mutations.withLock {
+            withContext(Dispatchers.IO) {
+                val current = tiles.value.migrated().configured[slot]
+                if (current == null || current != expected || current.reviewRequired) null
+                else runCatching { existing(current.script).readText() }.getOrNull()
+            }
+        } ?: return missing()
+        return execute(content)
     }
 
     suspend fun run(filename: String): ShellResult {
         val content = withContext(Dispatchers.IO) { runCatching { existing(filename).readText() }.getOrNull() }
-            ?: return ShellResult(1, emptyList(), listOf(context.getString(R.string.script_missing)))
+            ?: return missing()
+        return execute(content)
+    }
+
+    private fun missing() = ShellResult(1, emptyList(), listOf(context.getString(R.string.script_missing)))
+
+    private suspend fun execute(content: String): ShellResult {
         if (!graph.priv.ensure()) return ShellResult.noRoot
         // Feed the content to a child sh through a quoted heredoc: the script needs no exec
         // permission or path visibility in root's mount namespace, and its `exit` only ends the child.
@@ -196,37 +364,3 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
         return graph.priv.runLong("sh 2>&1 <<'$tag'\n$content\n$tag", timeoutMs = 5 * 60_000L)
     }
 }
-
-internal val scriptTileLabels = listOf(R.string.script_tile_1, R.string.script_tile_2, R.string.script_tile_3)
-
-/** Three quick settings tiles, each bound to a script chosen in Scripts manager. */
-abstract class ScriptTile(private val slot: Int) : TileService() {
-    override fun onStartListening() {
-        initGraph(this)
-        val config = graph.tiles.value
-        val name = config.scripts.getOrNull(slot)
-        val available = config.activeScript(slot) != null && graph.scripts.list().any { it.name == name }
-        qsTile?.apply {
-            label = name?.removeSuffix(".sh") ?: getString(scriptTileLabels[slot])
-            state = if (available) Tile.STATE_INACTIVE else Tile.STATE_UNAVAILABLE
-            updateTile()
-        }
-    }
-
-    override fun onClick() {
-        initGraph(this)
-        val name = graph.tiles.value.activeScript(slot) ?: return
-        qsTile?.apply { state = Tile.STATE_ACTIVE; updateTile() }
-        graph.scope.launch {
-            val r = graph.scripts.run(name)
-            withContext(Dispatchers.Main) {
-                Toast.makeText(this@ScriptTile, if (r.ok) getString(R.string.script_ok, name) else getString(R.string.script_failed, name, r.error), Toast.LENGTH_SHORT).show()
-                qsTile?.apply { state = Tile.STATE_INACTIVE; updateTile() }
-            }
-        }
-    }
-}
-
-class ScriptTile1 : ScriptTile(0)
-class ScriptTile2 : ScriptTile(1)
-class ScriptTile3 : ScriptTile(2)

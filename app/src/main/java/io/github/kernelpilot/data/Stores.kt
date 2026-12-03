@@ -178,11 +178,40 @@ data class ProfilesConfig(
 
 @Serializable
 data class QuickTiles(
-    val scripts: List<String?> = listOf(null, null, null),
+    val configured: Map<Int, ScriptTileConfig> = emptyMap(),
+    // Read assignments written by releases which only had three manifest components.
+    val scripts: List<String?> = emptyList(),
     val pending: Set<Int> = emptySet(),
 ) {
-    fun activeScript(slot: Int): String? = scripts.getOrNull(slot).takeIf { slot !in pending }
+    fun migrated(): QuickTiles {
+        if (scripts.isEmpty() && pending.isEmpty()) return this
+        val legacy = scripts.take(CAPACITY).mapIndexedNotNull { slot, script ->
+            script?.let { slot to ScriptTileConfig(it, it.removeSuffix(".sh"), reviewRequired = slot in pending) }
+        }
+        return QuickTiles(legacy.toMap() + configured)
+    }
+
+    companion object {
+        const val CAPACITY = 32
+        val slots = 0 until CAPACITY
+    }
 }
+
+@Serializable
+data class ScriptTileConfig(
+    val script: String,
+    val name: String,
+    val icon: ScriptTileIcon = ScriptTileIcon.TERMINAL,
+    val reviewRequired: Boolean = false,
+) {
+    companion object {
+        const val MAX_NAME_LENGTH = 64
+        fun validName(name: String) = name.isNotBlank() && name.length <= MAX_NAME_LENGTH && name.none(Char::isISOControl)
+    }
+}
+
+@Serializable
+enum class ScriptTileIcon { TERMINAL, BOLT, CHIP, GAME, BATTERY, ROCKET }
 
 @Serializable
 data class KernelSource(

@@ -44,6 +44,14 @@ class KernelPilotApp : Application() {
         if (processName == packageName + MonitorService.PROCESS_SUFFIX) return
         initGraph(this)
         Channels.ensure(this)
+        graph.scope.launch {
+            try {
+                graph.scripts.initializeTiles()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("ScriptTile", "Could not initialize script tile components", e)
+            }
+        }
         // Keep the shared monitor interval in sync with the setting.
         graph.scope.launch { graph.settings.flow(Settings.refreshMs).collect { graph.monitor.intervalMs.value = it } }
     }

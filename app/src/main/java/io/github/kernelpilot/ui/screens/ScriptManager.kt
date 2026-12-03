@@ -4,7 +4,6 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +14,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.UploadFile
@@ -35,7 +36,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,7 +59,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.graph
-import io.github.kernelpilot.scripts.scriptTileLabels
+import io.github.kernelpilot.data.QuickTiles
+import io.github.kernelpilot.data.ScriptTileConfig
+import io.github.kernelpilot.scripts.requestScriptTile
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.Loading
@@ -67,12 +70,12 @@ import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.SubmenuScaffold
-import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.LocalNavigate
+import io.github.kernelpilot.ui.nav.LocalSearchLanding
 import io.github.kernelpilot.ui.nav.ScriptEditor
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
-import io.github.kernelpilot.ui.search.SearchLazyColumn
+import io.github.kernelpilot.ui.search.RevealSearchPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -96,10 +99,21 @@ fun ScriptsScreen() {
     val legacy = library?.second.orEmpty()
     val filenames = remember(files) { files.map { it.name } }
     val tiles by graph.tiles.state.collectAsStateWithLifecycle()
-    val assignments = remember(tiles, filenames) { List(3) { tiles.activeScript(it)?.takeIf(filenames::contains) } }
+    val configured = remember(tiles) { tiles.migrated().configured }
+    val tileItems = remember(configured) { configured.entries.sortedBy { it.key } }
+    val available = remember(filenames) { filenames.toSet() }
+    val grid = rememberLazyGridState()
+    when (LocalSearchLanding.current?.anchor) {
+        "actions" -> RevealSearchPosition(0) { grid.scrollToItem(it) }
+        "shortcuts" -> RevealSearchPosition(if (library == null) -1 else 2 + files.size.coerceAtLeast(1)) {
+            grid.scrollToItem(it)
+        }
+    }
     val motion = MaterialTheme.motionScheme
     var reviewing by remember { mutableStateOf<Pair<File, String>?>(null) }
-    var tilePick by rememberSaveable { mutableStateOf<Int?>(null) }
+    var tileSlot by rememberSaveable { mutableStateOf<Int?>(null) }
+    var newTileScript by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingTile by rememberSaveable { mutableStateOf<Int?>(null) }
     var output by remember { mutableStateOf<Pair<String, ShellResult>?>(null) }
     var running by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<File?>(null) }
@@ -112,6 +126,23 @@ fun ScriptsScreen() {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { snackbar.showSnackbar(e.message ?: resources.getString(R.string.save_failed)) }
         }
+    }
+
+    fun message(text: String) {
+        scope.launch { snackbar.showSnackbar(text) }
+    }
+
+    fun createTile(script: String?) {
+        when {
+            files.isEmpty() -> message(resources.getString(R.string.script_tile_needs_script))
+            configured.size >= QuickTiles.CAPACITY -> message(resources.getString(R.string.script_tiles_full))
+            else -> newTileScript = script ?: files.first().name
+        }
+    }
+
+    fun requestAdd(slot: Int, tile: ScriptTileConfig) {
+        if (tile.reviewRequired || tile.script !in available) tileSlot = slot
+        else requestScriptTile(context, slot, tile, ::message)
     }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -139,51 +170,37 @@ fun ScriptsScreen() {
     }
 
     SubmenuScaffold { pad ->
-        SearchLazyColumn(
-            Modifier.fillMaxSize(),
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            state = grid,
             contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.m, bottom = pad.calculateBottomPadding() + Space.l),
         ) {
-            item("actions") {
-                SubmenuHeading(stringResource(R.string.scripts))
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
-                    horizontalArrangement = Arrangement.spacedBy(Space.s),
-                ) {
-                    Button(
-                        onClick = { navigate(ScriptEditor(null)) }, modifier = Modifier.weight(1f),
-                        shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.s),
+            item("actions", span = { GridItemSpan(maxLineSpan) }, contentType = "actions") {
+                Column {
+                    SubmenuHeading(stringResource(R.string.scripts))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
                     ) {
-                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                        Text(stringResource(R.string.new_script), Modifier.padding(start = Space.xs))
-                    }
-                    FilledTonalButton(
-                        onClick = { importer.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f),
-                        shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.s),
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, null, Modifier.size(18.dp))
-                        Text(stringResource(R.string.import_script), Modifier.padding(start = Space.xs))
-                    }
-                }
-            }
-            item("shortcuts") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.l)) {
-                    ToolSectionHeading(stringResource(R.string.quick_tile_shortcuts)) {
-                        ToolCount(stringResource(R.string.script_tiles_assigned, assignments.count { it != null }, assignments.size))
-                    }
-                    Surface(
-                        Modifier.fillMaxWidth().padding(top = Space.xs),
-                        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Column(Modifier.padding(horizontal = Space.s, vertical = Space.xs)) {
-                            assignments.forEachIndexed { index, filename ->
-                                val pending = tiles.scripts.getOrNull(index).takeIf { index in tiles.pending }
-                                TileAssignment(index, filename, pending, enabled = library != null) { tilePick = index }
-                            }
+                        Button(
+                            onClick = { navigate(ScriptEditor(null)) }, modifier = Modifier.weight(1f),
+                            shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.s),
+                        ) {
+                            Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                            Text(stringResource(R.string.new_script), Modifier.padding(start = Space.xs))
+                        }
+                        FilledTonalButton(
+                            onClick = { importer.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f),
+                            shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.s),
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, null, Modifier.size(18.dp))
+                            Text(stringResource(R.string.import_script), Modifier.padding(start = Space.xs))
                         }
                     }
                 }
             }
-            item("scripts-heading") {
+            item("scripts-heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
                 ToolSectionHeading(
                     stringResource(R.string.your_scripts),
                     Modifier.padding(horizontal = Space.gutter).padding(top = Space.l, bottom = Space.s),
@@ -191,9 +208,13 @@ fun ScriptsScreen() {
                     if (library != null) ToolCount(pluralStringResource(R.plurals.script_count, files.size, files.size))
                 }
             }
-            if (library == null) item("loading") { Loading(Modifier.size(64.dp)) }
-            else if (files.isEmpty()) item("empty") { EmptyState(Icons.Rounded.Terminal, stringResource(R.string.no_scripts), compact = true) }
-            itemsIndexed(files, key = { _, file -> file.name }) { index, file ->
+            if (library == null) item("loading", span = { GridItemSpan(maxLineSpan) }, contentType = "loading") {
+                Loading(Modifier.size(64.dp))
+            } else if (files.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
+                EmptyState(Icons.Rounded.Terminal, stringResource(R.string.no_scripts), compact = true)
+            }
+            itemsIndexed(files, key = { _, file -> "script/${file.name}" },
+                span = { _, _ -> GridItemSpan(maxLineSpan) }, contentType = { _, _ -> "script" }) { index, file ->
                 val isRunning = running == file.name
                 Segment(
                     index, files.size, file.name.removeSuffix(".sh"),
@@ -228,6 +249,7 @@ fun ScriptsScreen() {
                                 }
                             }
                             ToolOverflow(
+                                R.string.script_tile_create to { createTile(file.name) },
                                 R.string.tool_rename to { renaming = file },
                                 R.string.tool_duplicate to { perform { scripts.duplicate(file) } },
                                 R.string.export to { exporting = file.name; exporter.launch(file.name) },
@@ -238,10 +260,47 @@ fun ScriptsScreen() {
                     },
                 )
             }
+            item("shortcuts", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
+                ToolSectionHeading(
+                    stringResource(R.string.quick_tile_shortcuts),
+                    Modifier.padding(horizontal = Space.gutter).padding(top = Space.l, bottom = Space.s),
+                ) {
+                    if (library != null) ToolCount(stringResource(R.string.script_tiles_configured, configured.size))
+                }
+            }
+            itemsIndexed(tileItems, key = { _, item -> item.key }, contentType = { _, _ -> "tile" }) { index, (slot, tile) ->
+                val left = index % 2 == 0
+                ScriptTileCard(
+                    tile, available = tile.script in available,
+                    modifier = Modifier
+                        .animateItem(motion.fastEffectsSpec(), motion.fastSpatialSpec(), motion.fastEffectsSpec())
+                        .padding(start = if (left) Space.gutter else Space.xs, end = if (left) Space.xs else Space.gutter,
+                            bottom = Space.s),
+                    onEdit = { tileSlot = slot },
+                    onAdd = { requestAdd(slot, tile) },
+                    onDelete = { deletingTile = slot },
+                )
+            }
+            item("add-tile", span = { GridItemSpan(maxLineSpan) }, contentType = "add-tile") {
+                OutlinedButton(
+                    onClick = { createTile(null) }, enabled = library != null,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Text(stringResource(R.string.script_tile_add), Modifier.padding(start = Space.xs))
+                }
+            }
             if (legacy.isNotEmpty()) {
-                section(R.string.legacy_scripts)
-                item { Notice(Icons.Rounded.Warning, stringResource(R.string.legacy_scripts_note)) }
-                itemsIndexed(legacy, key = { _, file -> "legacy/${file.name}" }) { index, file ->
+                item("legacy-heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
+                    ToolSectionHeading(stringResource(R.string.legacy_scripts),
+                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.l, bottom = Space.s))
+                }
+                item("legacy-notice", span = { GridItemSpan(maxLineSpan) }, contentType = "notice") {
+                    Notice(Icons.Rounded.Warning, stringResource(R.string.legacy_scripts_note))
+                }
+                itemsIndexed(legacy, key = { _, file -> "legacy/${file.name}" },
+                    span = { _, _ -> GridItemSpan(maxLineSpan) }, contentType = { _, _ -> "legacy" }) { index, file ->
                     Segment(index, legacy.size, file.name, supporting = stringResource(R.string.review_import), onClick = {
                         perform({ reviewing = file to it }) {
                             scripts.reviewLegacy(file)
@@ -252,14 +311,29 @@ fun ScriptsScreen() {
         }
     }
 
-    tilePick?.let { slot ->
-        val unassigned = stringResource(R.string.not_set)
-        ChoiceSheet(
-            stringResource(scriptTileLabels[slot]), listOf<String?>(null) + filenames, assignments[slot],
-            { it?.removeSuffix(".sh") ?: unassigned },
-            { pick -> tilePick = null; perform { scripts.assign(slot, pick) } },
-            { tilePick = null },
+    val editing = configured[tileSlot]
+    val initialScript = editing?.script ?: newTileScript
+    if (initialScript != null && library != null) {
+        ScriptTileSheet(
+            slot = tileSlot, existing = editing, initialScript = initialScript, filenames = filenames,
+            onDismiss = { tileSlot = null; newTileScript = null },
+            onSave = scripts::saveTile,
+            onCreated = { slot, tile -> requestScriptTile(context, slot, tile, ::message) },
         )
+    }
+    deletingTile?.let { slot ->
+        configured[slot]?.let { tile ->
+            AppDialog(
+                onDismissRequest = { deletingTile = null },
+                title = { Text(stringResource(R.string.script_tile_delete_title, tile.name)) },
+                confirmButton = {
+                    Button(onClick = { deletingTile = null; perform { scripts.deleteTile(slot) } }) {
+                        Text(stringResource(R.string.delete))
+                    }
+                },
+                dismissButton = { TextButton(onClick = { deletingTile = null }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
     }
     renaming?.let { file ->
         var name by rememberSaveable(file.name) { mutableStateOf(file.name.removeSuffix(".sh")) }
@@ -280,6 +354,9 @@ fun ScriptsScreen() {
         AppDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.script_delete_title, file.name)) },
+            text = if (configured.values.any { it.script == file.name }) {
+                { Text(stringResource(R.string.script_delete_with_tiles)) }
+            } else null,
             confirmButton = {
                 Button(onClick = { deleting = null; perform { scripts.delete(file) } }) { Text(stringResource(R.string.delete)) }
             },
@@ -326,41 +403,5 @@ fun ScriptsScreen() {
             },
             confirmButton = { TextButton(onClick = { output = null }) { Text(stringResource(R.string.done)) } },
         )
-    }
-}
-
-@Composable
-private fun TileAssignment(index: Int, filename: String?, pending: String?, enabled: Boolean, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.motionScheme
-    val container by animateColorAsState(
-        if (filename == null) colors.surfaceContainerHigh else colors.secondaryContainer, motion.fastEffectsSpec(),
-    )
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Space.s),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(color = colors.surfaceContainerHighest, shape = MaterialTheme.shapes.small) {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                Text((index + 1).toString(), style = MaterialTheme.typography.labelMedium)
-            }
-        }
-        Text(stringResource(scriptTileLabels[index]), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        FilledTonalButton(
-            onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(0.47f),
-            shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xs),
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = container, contentColor = colors.onSecondaryContainer),
-        ) {
-            Crossfade(filename, Modifier.weight(1f), animationSpec = motion.fastEffectsSpec()) {
-                Text(
-                    it?.removeSuffix(".sh") ?: pending?.let { name ->
-                        stringResource(R.string.restore_tile_review, name.removeSuffix(".sh"))
-                    } ?: stringResource(R.string.not_set),
-                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.padding(start = Space.xs).size(18.dp))
-        }
     }
 }

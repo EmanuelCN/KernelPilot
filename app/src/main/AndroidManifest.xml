@@ -93,15 +93,168 @@
 
         <service android:name=".flash.KernelCheckJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
 
-        <service android:name=".scripts.ScriptTile1" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/script_tile_1"
+        <receiver android:name=".scripts.ScriptTilesUpdated" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
+        </receiver>
+
+        <!-- Keep the original three component names and defaults for in-place upgrades. -->
+        <service android:name=".scripts.ScriptTile1" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_1"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
-        <service android:name=".scripts.ScriptTile2" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/script_tile_2"
+        <service android:name=".scripts.ScriptTile2" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_2"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
-        <service android:name=".scripts.ScriptTile3" android:exported="true" android:icon="@drawable/ic_stat_chip" android:label="@string/script_tile_3"
+        <service android:name=".scripts.ScriptTile3" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_3"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile4" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_4"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile5" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_5"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile6" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_6"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile7" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_7"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile8" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_8"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile9" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_9"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile10" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_10"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile11" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_11"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile12" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_12"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile13" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_13"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile14" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_14"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile15" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_15"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile16" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_16"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile17" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_17"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile18" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_18"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile19" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_19"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile20" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_20"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile21" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_21"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile22" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_22"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile23" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_23"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile24" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_24"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile25" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_25"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile26" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_26"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile27" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_27"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile28" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_28"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile29" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_29"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile30" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_30"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile31" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_31"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".scripts.ScriptTile32" android:enabled="false" android:exported="true"
+            android:icon="@drawable/ic_qs_terminal" android:label="@string/script_tile_32"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
