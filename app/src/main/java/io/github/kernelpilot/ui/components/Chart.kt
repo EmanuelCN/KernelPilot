@@ -57,13 +57,15 @@ import androidx.compose.ui.unit.dp
 import io.github.kernelpilot.monitor.Series
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
+import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.ui.theme.motionFrameRate
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** One plotted series with its latest timestamped history. */
-class ChartLine(val label: String, val color: Color, val data: () -> Series)
+class ChartLine(val label: String, val color: Color, val dashed: Boolean = false, val data: () -> Series)
 
 internal class ChartReference(val value: Double, val color: Color, val dashed: Boolean = false)
 
@@ -118,6 +120,7 @@ internal fun LineChart(
     reference: ChartReference? = null,
 ) {
     val ext = AppTheme.ext
+    val amoled = LocalThemeAppearance.current == ThemeAppearance.Amoled
     val colors = MaterialTheme.colorScheme
     val measurer = rememberTextMeasurer(cacheSize = 24)
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
@@ -176,7 +179,7 @@ internal fun LineChart(
                             Canvas(Modifier.width(18.dp).height(10.dp)) {
                                 drawLine(l.color, Offset(0f, center.y), Offset(size.width, center.y),
                                     strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round,
-                                    pathEffect = if (i >= lines.size) frequencyDash() else null)
+                                    pathEffect = if (l.dashed || i >= lines.size) frequencyDash() else null)
                             }
                             Spacer(Modifier.width(Space.xs))
                             val label = if (showSummary) "${l.label} ${ChartMath.format(units(i), snapshots[i].lastValue())}" else l.label
@@ -315,15 +318,15 @@ internal fun LineChart(
                     }
                     val fill = lines.singleOrNull()?.takeIf { areaFill }?.let { line ->
                         Brush.verticalGradient(
-                            listOf(line.color.copy(alpha = 0.42f),
-                                line.color.copy(alpha = if (compact) 0.16f else ext.chartFill.alpha)),
+                            listOf(line.color.copy(alpha = if (amoled) 0.26f else 0.42f),
+                                line.color.copy(alpha = if (compact && !amoled) 0.16f else ext.chartFill.alpha)),
                             startY = top, endY = top + h,
                         )
                     }
                     plotLayer.record {
                         plotData.forEachIndexed { i, series ->
                             plot(series, plotFrom, allLines[i].color, fill.takeIf { i == 0 },
-                                ::x, { yFor(i, it) }, top + h, dashed = i >= lines.size)
+                                ::x, { yFor(i, it) }, top + h, dashed = allLines[i].dashed || i >= lines.size)
                             if (frameTimeCeilingMs != null) {
                                 val peaks = Path()
                                 val r = 3.dp.toPx()

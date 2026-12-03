@@ -26,7 +26,9 @@ import io.github.kernelpilot.ui.components.ChartReference
 import io.github.kernelpilot.ui.components.ChartUnit
 import io.github.kernelpilot.ui.components.LineChart
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 
 internal enum class HardwareCategory(val label: String) {
     CPU("CPU"), GPU("GPU"), MEMORY("Memory"), THERMALS("Thermals"),
@@ -91,7 +93,7 @@ internal fun recordingSeriesColor(key: String, clusters: Map<String, String>): C
     val colors = MaterialTheme.colorScheme
     val success = AppTheme.ext.success
     val warning = AppTheme.ext.warning
-    val accent = colors.tertiary
+    val accent = AppTheme.ext.chartAlternate
     if (".cluster." in key) {
         val id = key.substringAfter(".cluster.")
         val name = clusters[id].orEmpty().lowercase()
@@ -127,9 +129,12 @@ internal fun RecordingPlot(
     var targetDialog by rememberSaveable { mutableStateOf(false) }
     val fullSession = range.first == 0L && range.last == timeline.duration
     val seriesColors = plot.metrics.associate { (key, _) -> key to recordingSeriesColor(key, clusters) }
-    val lines = remember(plot, data, seriesColors, hidden) {
-        plot.metrics.mapNotNull { (key, label) ->
-            data[key]?.takeIf { key !in hidden }?.let { points -> ChartLine(label, seriesColors.getValue(key)) { points } }
+    val amoled = LocalThemeAppearance.current == ThemeAppearance.Amoled
+    val lines = remember(plot, data, seriesColors, hidden, amoled) {
+        plot.metrics.mapIndexedNotNull { index, (key, label) ->
+            data[key]?.takeIf { key !in hidden }?.let { points ->
+                ChartLine(label, seriesColors.getValue(key), dashed = amoled && index % 2 == 1) { points }
+            }
         }
     }
     val power = plot.unit == ChartUnit.WATTS
@@ -168,9 +173,9 @@ internal fun RecordingPlot(
         }
         if (plot.metrics.size > 1) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                plot.metrics.forEach { (key, label) ->
+                plot.metrics.forEachIndexed { index, (key, label) ->
                     val visible = key !in hidden
-                    LegendItem(label, seriesColors.getValue(key), visible = visible) {
+                    LegendItem(label, seriesColors.getValue(key), visible = visible, dashed = amoled && index % 2 == 1) {
                         hidden = ArrayList(if (visible) hidden + key else hidden - key)
                     }
                 }

@@ -30,6 +30,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.RecordingOverlayAppearance
+import io.github.kernelpilot.data.OverlayPalette
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.OverlayTile
@@ -86,8 +87,7 @@ internal fun RecordingOverlayCard(root: RootState, error: String?, onEnable: () 
 internal fun RecordingAppearanceCard() {
     val prefs by graph.settingsSnapshot.collectAsStateWithLifecycle()
     val saved = RecordingOverlayAppearance.from(prefs)
-    val dynamic = prefs?.get(Settings.dynamicColor.key) ?: Settings.dynamicColor.default
-    val theme = prefs?.get(Settings.theme.key) ?: Settings.theme.default
+    val (dynamic, theme) = OverlayPalette.from(prefs)
     var width by remember(saved.widthDp) { mutableFloatStateOf(saved.widthDp.toFloat()) }
     var height by remember(saved.heightDp) { mutableFloatStateOf(saved.heightDp.toFloat()) }
     var opacity by remember(saved.opacity) { mutableFloatStateOf(saved.opacity) }

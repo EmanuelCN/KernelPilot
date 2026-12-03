@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.ViewTreeObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -13,25 +15,30 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.ThemeMode
 import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.ui.nav.AppShell
 import io.github.kernelpilot.ui.nav.Dashboard
 import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.theme.KernelTheme
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -98,38 +105,62 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val menuAction = if (savedInstanceState == null) intent.action else savedInstanceState.getString(STATE_OVERLAY_MENU)
         overlayMenu = OverlayTile.entries.firstOrNull { it.menuAction == menuAction }
+        val decor = window.decorView
+        val insets = WindowCompat.getInsetsController(window, decor)
+        var firstFrameReady = false
+        // Keep Android's starting window until the first frame uses the saved appearance.
+        decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!firstFrameReady) return false
+                decor.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
         setContent {
             val preferences = graph.settingsSnapshot.collectAsStateWithLifecycle()
             val appearance by remember(preferences) {
                 derivedStateOf(structuralEqualityPolicy()) {
-                    val saved = preferences.value
+                    val saved = preferences.value ?: return@derivedStateOf null
                     Appearance(
-                        theme = saved?.get(Settings.theme.key) ?: Settings.theme.default,
-                        dynamic = saved?.get(Settings.dynamicColor.key) ?: Settings.dynamicColor.default,
-                        reduceMotion = saved?.get(Settings.reduceAppMotion.key) ?: Settings.reduceAppMotion.default,
+                        theme = ThemeMode.fromId(saved[Settings.theme.key]),
+                        dynamic = saved[Settings.dynamicColor.key] ?: Settings.dynamicColor.default,
+                        reduceMotion = saved[Settings.reduceAppMotion.key] ?: Settings.reduceAppMotion.default,
                     )
                 }
             }
-            val (theme, dynamic, reduceAppMotion) = appearance
-            // The start page is read once; null until DataStore answers, which takes a frame.
-            val start by produceState<String?>(null) { value = graph.settings.get(Settings.startPage) }
+            val (theme, dynamic, reduceAppMotion) = appearance ?: return@setContent
+            val start = remember {
+                preferences.value?.get(Settings.startPage.key) ?: Settings.startPage.default
+            }
             // Notifications carry boot results, battery stats and flashing alerts (Android 13+ asks once).
             val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
             LaunchedEffect(Unit) {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     notify.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            val dark = when (theme) {
-                "dark" -> true
-                "light" -> false
-                else -> isSystemInDarkTheme()
+            val effective = when (theme) {
+                ThemeMode.AMOLED -> ThemeAppearance.Amoled
+                ThemeMode.DARK -> ThemeAppearance.Dark
+                ThemeMode.LIGHT -> ThemeAppearance.Light
+                ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) ThemeAppearance.Dark else ThemeAppearance.Light
             }
-            LaunchedEffect(dark) {
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !dark
-            }
-            KernelTheme(dark, dynamic, reduceAppMotion) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    start?.let { AppShell(startPages[it] ?: Dashboard, overlayMenu) { overlayMenu = null } }
+            KernelTheme(effective, dynamic, reduceAppMotion) {
+                val surface = MaterialTheme.colorScheme.surface
+                SideEffect {
+                    val light = effective == ThemeAppearance.Light
+                    insets.isAppearanceLightStatusBars = light
+                    insets.isAppearanceLightNavigationBars = light
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        window.isNavigationBarContrastEnforced = effective != ThemeAppearance.Amoled
+                    }
+                    val background = surface.toArgb()
+                    if ((decor.background as? ColorDrawable)?.color != background) {
+                        window.setBackgroundDrawable(ColorDrawable(background))
+                    }
+                    firstFrameReady = true
+                }
+                Surface(Modifier.fillMaxSize(), color = surface) {
+                    AppShell(startPages[start] ?: Dashboard, overlayMenu) { overlayMenu = null }
                 }
             }
         }
@@ -140,4 +171,4 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Appearance(val theme: String, val dynamic: Boolean, val reduceMotion: Boolean)
+private data class Appearance(val theme: ThemeMode, val dynamic: Boolean, val reduceMotion: Boolean)

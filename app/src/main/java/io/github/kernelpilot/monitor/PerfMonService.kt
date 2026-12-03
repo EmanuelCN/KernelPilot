@@ -51,6 +51,7 @@ import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.OverlayPalette
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.monitor.recording.RecorderStatus
@@ -397,7 +398,7 @@ class PerfMonService : Service() {
             }
         }
         scope.launch {
-            combine(st.flow(Settings.dynamicColor), st.flow(Settings.theme), ::Pair).collectLatest { (dynamic, theme) ->
+            st.observe(OverlayPalette::from).distinctUntilChanged().collectLatest { (dynamic, theme) ->
                 v.setPalette(dynamic, theme)
             }
         }

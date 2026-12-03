@@ -152,6 +152,8 @@ import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.revealInitialValue
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalThemeAppearance
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.nav.LocalSearchLanding
@@ -645,12 +647,18 @@ internal fun BatterySessionsScreen(onSelected: () -> Unit) {
             itemsIndexed(group, key = { _, session -> session.start }) { i, session ->
                 val colors = MaterialTheme.colorScheme
                 val active = visit.session == session.start
-                val tone = if (session.powered) colors.tertiary else colors.onSurfaceVariant
+                val highlighted = active && LocalThemeAppearance.current == ThemeAppearance.Amoled
+                val secondary = if (highlighted) colors.onSecondaryContainer else colors.onSurfaceVariant
+                val tone = if (session.powered && !highlighted) colors.tertiary else secondary
                 val elapsed = session.end - session.start
                 val rate = if (elapsed >= 60_000L && !session.hasGaps)
                     (session.endLevel - session.startLevel) * 3_600_000.0 / elapsed else null
                 Segment(i, group.size, sessionTitle(ctx, session),
-                    supporting = sessionDetail(ctx, session),
+                    supportingContent = {
+                        Text(sessionDetail(ctx, session), style = MaterialTheme.typography.bodyMedium,
+                            color = secondary, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    },
+                    headlineColor = if (highlighted) colors.onSecondaryContainer else Color.Unspecified,
                     modifier = Modifier.semantics { selected = active },
                     leading = {
                         Box(Modifier.size(34.dp).background(tone.copy(alpha = 0.12f), MaterialTheme.shapes.medium),
@@ -668,7 +676,7 @@ internal fun BatterySessionsScreen(onSelected: () -> Unit) {
                             }
                             if (rate != null) Text(drainRate(rate, signed = true),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.onSurfaceVariant, textAlign = TextAlign.End)
+                                color = secondary, textAlign = TextAlign.End)
                         }
                     }) else null,
                     containerColor = when {
@@ -1029,7 +1037,7 @@ private fun BatteryHistoryChart(
         onDrawBehind {
             for (p in 0..100 step 25) {
                 val gy = y(p.toFloat())
-                drawLine(colors.outlineVariant.copy(alpha = 0.6f), Offset(0f, gy), Offset(plotW, gy), 1.dp.toPx())
+                drawLine(activityColors.chartGrid, Offset(0f, gy), Offset(plotW, gy), 1.dp.toPx())
                 if (p % 50 == 0) {
                     val text = percentages[p / 50]
                     drawText(text, topLeft = Offset(plotW + Space.xs.toPx(), (gy - text.size.height / 2f).coerceAtLeast(0f)))

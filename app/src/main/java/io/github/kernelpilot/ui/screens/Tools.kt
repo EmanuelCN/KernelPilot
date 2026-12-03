@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brightness5
+import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -79,6 +80,7 @@ import io.github.kernelpilot.data.RestoreEntry
 import io.github.kernelpilot.data.RestoreResult
 import io.github.kernelpilot.data.RestoreStatus
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.ThemeMode
 import io.github.kernelpilot.flash.KernelUpdates
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.MonitorService
@@ -101,12 +103,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class SettingsChoice { PAGE, MONITOR_TAB, REFRESH, BOOT_DELAY }
-
-private enum class ThemeMode(val id: String, val label: Int, val icon: ImageVector) {
-    SYSTEM("system", R.string.theme_system, Icons.Rounded.PhoneAndroid),
-    LIGHT("light", R.string.theme_light, Icons.Rounded.Brightness5),
-    DARK("dark", R.string.theme_dark, Icons.Rounded.DarkMode),
-}
 
 internal class SettingsTransferModel : ViewModel() {
     var busy by mutableStateOf(false)
@@ -222,7 +218,9 @@ fun SettingsScreen() {
                     enabled = root != RootState.CHECKING, onClick = { scope.launch { graph.priv.request() } })
             }
             section(R.string.settings_appearance, topPadding = Space.l)
-            item(R.string.theme) { ThemeSelection(value(Settings.theme)) { set(Settings.theme, it) } }
+            item(R.string.theme) {
+                ThemeSelection(ThemeMode.fromId(value(Settings.theme))) { scope.launch { graph.settings.selectTheme(it) } }
+            }
             item(R.string.dynamic_color) {
                 SettingSwitch(1, 3, R.string.dynamic_color, value(Settings.dynamicColor), { set(Settings.dynamicColor, it) },
                     summary = if (canUseDynamicColor) R.string.dynamic_color_summary else R.string.dynamic_color_unsupported,
@@ -357,31 +355,47 @@ internal fun RootState.label() = when (this) {
 }
 
 @Composable
-private fun ThemeSelection(selected: String, onSelect: (String) -> Unit) {
+private fun ThemeSelection(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val tileColors = ToggleButtonDefaults.colors(
         containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant,
         checkedContainerColor = colors.secondaryContainer, checkedContentColor = colors.onSecondaryContainer,
     )
     Segment(0, 3, "", headlineContent = {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Text(stringResource(R.string.theme), style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-                for (mode in ThemeMode.entries) ToggleButton(
-                    checked = selected == mode.id, onCheckedChange = { onSelect(mode.id) },
-                    modifier = Modifier.weight(1f).fillMaxHeight().semantics { role = Role.RadioButton },
-                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.s),
-                    colors = tileColors,
-                    shapes = when (mode) {
-                        ThemeMode.SYSTEM -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        ThemeMode.LIGHT -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                        ThemeMode.DARK -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    },
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                        Icon(mode.icon, null, Modifier.size(20.dp))
-                        Text(stringResource(mode.label), textAlign = TextAlign.Center)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val rows = if (maxWidth < 288.dp * LocalDensity.current.fontScale) ThemeMode.entries.chunked(2)
+                else listOf(ThemeMode.entries)
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Text(stringResource(R.string.theme), style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                    for (modes in rows) {
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                            modes.forEachIndexed { index, mode ->
+                                val (label, icon) = when (mode) {
+                                    ThemeMode.SYSTEM -> R.string.theme_system to Icons.Rounded.PhoneAndroid
+                                    ThemeMode.LIGHT -> R.string.theme_light to Icons.Rounded.Brightness5
+                                    ThemeMode.DARK -> R.string.theme_dark to Icons.Rounded.DarkMode
+                                    ThemeMode.AMOLED -> R.string.theme_amoled to Icons.Rounded.Contrast
+                                }
+                                ToggleButton(
+                                    checked = selected == mode, onCheckedChange = { if (it) onSelect(mode) },
+                                    modifier = Modifier.weight(1f).fillMaxHeight().semantics { role = Role.RadioButton },
+                                    contentPadding = PaddingValues(horizontal = Space.xs, vertical = Space.s),
+                                    colors = tileColors,
+                                    shapes = when (index) {
+                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                    },
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                        Icon(icon, null, Modifier.size(20.dp))
+                                        Text(stringResource(label), textAlign = TextAlign.Center)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

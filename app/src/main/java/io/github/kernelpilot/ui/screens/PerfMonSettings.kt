@@ -61,6 +61,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.OverlayPalette
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
@@ -170,7 +171,8 @@ internal fun PerfMonTab(onRecording: () -> Unit) {
                         PerfMonTitle(R.string.perfmon_overlay_title, Modifier.weight(1f))
                         AppSwitch(checked = enabled, onCheckedChange = null)
                     }
-                    OverlayPreview(rows, width, height, opacity, saved.value(Settings.dynamicColor), saved.value(Settings.theme))
+                    val (dynamic, theme) = OverlayPalette.from(saved)
+                    OverlayPreview(rows, width, height, opacity, dynamic, theme)
                     Text(stringResource(R.string.perfmon_overlay_preview), Modifier.padding(top = Space.xs),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val intervalLabel = stringResource(R.string.perfmon_interval_ms, refresh)
