@@ -17,9 +17,11 @@ import androidx.core.content.ContextCompat
 import io.github.kernelpilot.MainActivity
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.io.WriteOutcome
+import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
+import io.github.kernelpilot.launcherIconAccent
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.Props
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +52,12 @@ object Channels {
 
     fun openApp(ctx: Context): PendingIntent = PendingIntent.getActivity(ctx, 0,
         Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+
+    internal fun notification(ctx: Context, channel: String, accent: Accent = ctx.launcherIconAccent.value) =
+        NotificationCompat.Builder(ctx, channel)
+            .setSmallIcon(R.drawable.ic_stat_kernelpilot)
+            .setColor(ctx.getColor(accent.swatch))
+            .apply { extras.putBoolean(NotificationCompat.EXTRA_PREFER_SMALL_ICON, true) }
 }
 
 class BootReceiver : BroadcastReceiver() {
@@ -144,8 +152,8 @@ class BootApplyService : Service() {
     }
 
     private fun startFg(text: String, cancellable: Boolean) {
-        val b = NotificationCompat.Builder(this, Channels.BOOT)
-            .setSmallIcon(R.drawable.ic_stat_chip).setContentTitle(getString(R.string.boot_title)).setContentText(text).setOngoing(true)
+        val b = Channels.notification(this, Channels.BOOT)
+            .setContentTitle(getString(R.string.boot_title)).setContentText(text).setOngoing(true)
         if (cancellable) b.addAction(0, getString(R.string.cancel),
             PendingIntent.getService(this, 1, Intent(this, BootApplyService::class.java).setAction(ACTION_CANCEL), PendingIntent.FLAG_IMMUTABLE))
         ServiceCompat.startForeground(this, NOTIF_ID, b.build(), if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
@@ -250,7 +258,7 @@ class BootApplyService : Service() {
     }
 
     private fun alert(title: String, text: String) {
-        val n = NotificationCompat.Builder(this, Channels.ALERTS).setSmallIcon(R.drawable.ic_stat_chip)
+        val n = Channels.notification(this, Channels.ALERTS)
             .setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(Channels.openApp(this)).setAutoCancel(true).build()
         runCatching { getSystemService(NotificationManager::class.java).notify(ALERT_ID, n) }

@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import io.github.kernelpilot.ui.components.LauncherIcon
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -375,6 +376,10 @@ private val recordingIcons = LruCache<String, ImageBitmap>(32)
 @Composable
 internal fun RecordingIcon(pkg: String?, size: Int) {
     val ctx = LocalContext.current
+    if (pkg == ctx.packageName) {
+        LauncherIcon(size.dp)
+        return
+    }
     val bitmap by produceState(pkg?.let(recordingIcons::get), pkg) {
         value = pkg?.let { name ->
             recordingIcons.get(name) ?: withContext(Dispatchers.IO) {

@@ -28,6 +28,7 @@ internal fun decodePreference(pref: Pref<*>, tagged: String): Any? {
         else -> raw.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
     }
     val valid = when (pref) {
+        Settings.accentColor -> Accent.entries.any { it.id == value }
         Settings.theme -> ThemeMode.entries.any { it.id == value }
         Settings.overlayTheme -> ThemeMode.entries.any { it != ThemeMode.AMOLED && it.id == value }
         Settings.startPage -> value in startPages.keys

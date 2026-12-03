@@ -1,0 +1,35 @@
+<resources>
+    <style name="Theme.KernelPilot.Splash.original" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.blue" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_blue</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.cyan" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_cyan</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.purple" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_purple</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.pink" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_pink</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.red" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_red</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.orange" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_orange</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.amber" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_amber</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.green" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_green</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.neutral" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_neutral</item>
+    </style>
+    <style name="Theme.KernelPilot.Splash.graphite" parent="Theme.KernelPilot">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_graphite</item>
+    </style>
+</resources>

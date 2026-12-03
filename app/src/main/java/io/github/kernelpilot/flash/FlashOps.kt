@@ -1,17 +1,22 @@
 package io.github.kernelpilot.flash
 
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.kernelpilot.R
 import io.github.kernelpilot.boot.Channels
+import io.github.kernelpilot.data.Accent
+import io.github.kernelpilot.graph
+import io.github.kernelpilot.launcherIconAccent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,16 +71,36 @@ class FlashOps(private val app: Context, private val scope: CoroutineScope, priv
 
 /** Foreground presence while a partition operation runs (FLASH channel). */
 class FlashService : Service() {
+    private var appearance: Job? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Channels.ensure(this)
-        val n = NotificationCompat.Builder(this, Channels.FLASH).setSmallIcon(R.drawable.ic_stat_chip)
-            .setContentTitle(intent?.getStringExtra(EXTRA_TITLE) ?: getString(R.string.nav_flasher))
-            .setContentText(getString(R.string.flash_in_progress)).setOngoing(true).setProgress(0, 0, true)
-            .setContentIntent(Channels.openApp(this)).build()
-        ServiceCompat.startForeground(this, ID, n, if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: getString(R.string.nav_flasher)
+        var published = launcherIconAccent.value
+        ServiceCompat.startForeground(this, ID, notification(title, published),
+            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        appearance?.cancel()
+        appearance = graph.scope.launch(Dispatchers.Main.immediate) {
+            launcherIconAccent.collect { accent ->
+                if (accent != published) {
+                    getSystemService(NotificationManager::class.java).notify(ID, notification(title, accent))
+                    published = accent
+                }
+            }
+        }
         return START_NOT_STICKY
+    }
+
+    private fun notification(title: String, accent: Accent) = Channels.notification(this, Channels.FLASH, accent)
+        .setContentTitle(title).setContentText(getString(R.string.flash_in_progress))
+        .setOngoing(true).setOnlyAlertOnce(true).setProgress(0, 0, true)
+        .setContentIntent(Channels.openApp(this)).build()
+
+    override fun onDestroy() {
+        appearance?.cancel()
+        super.onDestroy()
     }
 
     companion object {

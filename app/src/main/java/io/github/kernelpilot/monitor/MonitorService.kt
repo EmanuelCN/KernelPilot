@@ -35,6 +35,8 @@ import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.Accent
+import io.github.kernelpilot.launcherIconAccent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,9 +48,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
@@ -485,14 +489,18 @@ class MonitorService : Service() {
             val manager = getSystemService(NotificationManager::class.java)
             var lastReport = 0L
             var lastPublished: MonitorNotificationContent? = null
-            for ((content, screenOn) in notifications) {
-                if (!content.shouldPublish(lastPublished, screenOn)) continue
+            var lastAccent: Accent? = null
+            notifications.receiveAsFlow().combine(launcherIconAccent) { (content, screenOn), accent ->
+                Triple(content, screenOn, accent)
+            }.collect { (content, screenOn, accent) ->
+                if (accent == lastAccent && !content.shouldPublish(lastPublished, screenOn)) return@collect
                 val started = SystemClock.elapsedRealtime()
                 publishStartedAt = started
                 try {
                     attempt("publish notification") {
-                        manager.notify(NOTIF_ID, buildNotification(content))
+                        manager.notify(NOTIF_ID, buildNotification(content, accent))
                         lastPublished = content
+                        lastAccent = accent
                         val now = SystemClock.elapsedRealtime()
                         notificationSubmittedAt = now
                         if (lastReport == 0L || now - lastReport >= DIAGNOSTIC_INTERVAL_MS) {
@@ -638,7 +646,7 @@ class MonitorService : Service() {
         if (dt < 30 * 60_000L || b.powered) return
         val rate = BatteryAccounting.perHour(level - b.level, dt) ?: return
         if (rate > flags.idleThreshold) {
-            val n = NotificationCompat.Builder(this, Channels.ALERTS).setSmallIcon(R.drawable.ic_stat_chip)
+            val n = Channels.notification(this, Channels.ALERTS)
                 .setContentTitle(getString(R.string.idle_drain_alert_title))
                 .setContentText(getString(R.string.idle_drain_alert_text, String.format(Locale.US, "%.2f", rate), Format.duration(dt)))
                 .setContentIntent(openApp).setAutoCancel(true).build()
@@ -765,9 +773,9 @@ class MonitorService : Service() {
         return MonitorNotificationContent(title)
     }
 
-    private fun buildNotification(content: MonitorNotificationContent): Notification {
-        val builder = NotificationCompat.Builder(this, Channels.MONITOR).setOngoing(true).setOnlyAlertOnce(true)
-            .setContentIntent(openApp).setSmallIcon(R.drawable.ic_stat_chip).setContentTitle(content.title)
+    private fun buildNotification(content: MonitorNotificationContent, accent: Accent = launcherIconAccent.value): Notification {
+        val builder = Channels.notification(this, Channels.MONITOR, accent).setOngoing(true).setOnlyAlertOnce(true)
+            .setContentIntent(openApp).setContentTitle(content.title)
         content.body?.let { text ->
             builder.setContentText(text.lineSequence().first())
                 .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(content.expandedTitle).bigText(text))

@@ -1,7 +1,9 @@
 package io.github.kernelpilot
 
 import android.Manifest
+import android.app.ActivityManager.TaskDescription
 import android.app.Application
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
@@ -28,8 +30,13 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.kernelpilot.boot.Channels
+import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.ThemeMode
 import io.github.kernelpilot.monitor.MonitorService
@@ -39,18 +46,29 @@ import io.github.kernelpilot.ui.nav.Dashboard
 import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.theme.KernelTheme
 import io.github.kernelpilot.ui.theme.ThemeAppearance
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
 
 class KernelPilotApp : Application() {
+    internal lateinit var launcherAccent: LauncherAccent
+        private set
+
     override fun onCreate() {
         super.onCreate()
         val processName = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName() else runCatching {
             File("/proc/self/cmdline").readText().substringBefore('\u0000')
         }.getOrNull()
         // The battery service initializes its own dependencies, without the UI and root graph.
-        if (processName == packageName + MonitorService.PROCESS_SUFFIX) return
+        if (processName == packageName + MonitorService.PROCESS_SUFFIX) {
+            launcherAccent = LauncherAccent(this, Settings(this).observe { it },
+                CoroutineScope(SupervisorJob() + Dispatchers.Default), updateLauncher = false)
+            return
+        }
         initGraph(this)
+        launcherAccent = LauncherAccent(this, graph.settingsSnapshot, graph.scope)
         Channels.ensure(this)
         graph.scope.launch {
             try {
@@ -63,12 +81,17 @@ class KernelPilotApp : Application() {
         // Keep the shared monitor interval in sync with the setting.
         graph.scope.launch { graph.settings.flow(Settings.refreshMs).collect { graph.monitor.intervalMs.value = it } }
     }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::launcherAccent.isInitialized) launcherAccent.refreshWallpaper()
+    }
 }
 
 class MainActivity : ComponentActivity() {
     private var overlayMenu by mutableStateOf<OverlayTile?>(null)
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         graph.search.configurationChanged(newConfig)
     }
@@ -76,6 +99,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         graph.search.configurationChanged(resources.configuration)
+        (application as KernelPilotApp).launcherAccent.refreshWallpaper()
         graph.onForeground()
     }
 
@@ -103,6 +127,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launcherIconAccent.collect(::applySystemIcon)
+            }
+        }
         val menuAction = if (savedInstanceState == null) intent.action else savedInstanceState.getString(STATE_OVERLAY_MENU)
         overlayMenu = OverlayTile.entries.firstOrNull { it.menuAction == menuAction }
         val decor = window.decorView
@@ -124,11 +153,15 @@ class MainActivity : ComponentActivity() {
                     Appearance(
                         theme = ThemeMode.fromId(saved[Settings.theme.key]),
                         dynamic = saved[Settings.dynamicColor.key] ?: Settings.dynamicColor.default,
+                        accent = Accent.fromId(saved[Settings.accentColor.key]),
                         reduceMotion = saved[Settings.reduceAppMotion.key] ?: Settings.reduceAppMotion.default,
                     )
                 }
             }
-            val (theme, dynamic, reduceAppMotion) = appearance ?: return@setContent
+            val (theme, dynamic, accent, reduceAppMotion) = appearance ?: return@setContent
+            val wallpaperRevision = if (dynamic && supportsWallpaperColors) {
+                (application as KernelPilotApp).launcherAccent.wallpaperRevision.collectAsStateWithLifecycle().value
+            } else 0
             val start = remember {
                 preferences.value?.get(Settings.startPage.key) ?: Settings.startPage.default
             }
@@ -144,7 +177,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> ThemeAppearance.Light
                 ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) ThemeAppearance.Dark else ThemeAppearance.Light
             }
-            KernelTheme(effective, dynamic, reduceAppMotion) {
+            KernelTheme(effective, dynamic, accent, wallpaperRevision, reduceAppMotion) {
                 val surface = MaterialTheme.colorScheme.surface
                 SideEffect {
                     val light = effective == ThemeAppearance.Light
@@ -166,9 +199,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun applySystemIcon(accent: Accent) {
+        val task = when {
+            Build.VERSION.SDK_INT >= 33 -> TaskDescription.Builder().setIcon(accent.icon).build()
+            Build.VERSION.SDK_INT >= 28 -> TaskDescription(null, accent.icon, 0)
+            else -> TaskDescription(null, getDrawable(accent.icon)?.toBitmap(96, 96))
+        }
+        setTaskDescription(task)
+        if (Build.VERSION.SDK_INT >= 31) splashScreen.setSplashScreenTheme(accent.splashTheme)
+    }
+
     companion object {
         private const val STATE_OVERLAY_MENU = "overlay_menu"
     }
 }
 
-private data class Appearance(val theme: ThemeMode, val dynamic: Boolean, val reduceMotion: Boolean)
+private data class Appearance(val theme: ThemeMode, val dynamic: Boolean, val accent: Accent, val reduceMotion: Boolean)

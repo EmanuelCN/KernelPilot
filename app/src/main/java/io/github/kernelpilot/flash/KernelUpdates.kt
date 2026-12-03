@@ -8,7 +8,6 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
-import androidx.core.app.NotificationCompat
 import io.github.kernelpilot.AppGraph
 import io.github.kernelpilot.R
 import io.github.kernelpilot.boot.Channels
@@ -200,7 +199,7 @@ class KernelCheckJob : JobService() {
             if (available) {
                 Channels.ensure(this@KernelCheckJob)
                 val k = graph.kernelSource.value.kernel
-                val n = NotificationCompat.Builder(this@KernelCheckJob, Channels.ALERTS).setSmallIcon(R.drawable.ic_stat_chip)
+                val n = Channels.notification(this@KernelCheckJob, Channels.ALERTS)
                     .setContentTitle(getString(R.string.kernel_update_title)).setContentText("${k?.name} ${k?.version}")
                     .setContentIntent(Channels.openApp(this@KernelCheckJob)).setAutoCancel(true).build()
                 runCatching { getSystemService(NotificationManager::class.java).notify(30, n) }

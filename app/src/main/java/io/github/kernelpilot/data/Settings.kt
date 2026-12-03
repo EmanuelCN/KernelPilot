@@ -42,10 +42,16 @@ internal data class OverlayPalette(val dynamic: Boolean, val theme: String) {
     companion object {
         fun from(prefs: Preferences?): OverlayPalette {
             fun <T> value(pref: Pref<T>) = prefs?.get(pref.key) ?: pref.default
-            return if (value(Settings.theme) == ThemeMode.AMOLED.id) {
+            val theme = value(Settings.theme)
+            return if (theme == ThemeMode.AMOLED.id) {
                 OverlayPalette(value(Settings.overlayDynamicColor), value(Settings.overlayTheme))
             } else {
-                OverlayPalette(value(Settings.dynamicColor), value(Settings.theme))
+                val dynamic = if (value(Settings.overlayKeepsDynamicColor)) {
+                    value(Settings.overlayDynamicColor)
+                } else {
+                    value(Settings.dynamicColor)
+                }
+                OverlayPalette(dynamic, theme)
             }
         }
     }
@@ -89,9 +95,26 @@ class Settings(context: Context) {
             if (mode == ThemeMode.AMOLED && previous != ThemeMode.AMOLED) {
                 // Keep the existing PerfMon and recording palettes when entering AMOLED.
                 prefs[overlayTheme.key] = previous.id
-                prefs[overlayDynamicColor.key] = prefs[dynamicColor.key] ?: dynamicColor.default
+                prefs[overlayDynamicColor.key] = OverlayPalette.from(prefs).dynamic
             }
             prefs[theme.key] = mode.id
+        }
+    }
+
+    internal suspend fun selectAccent(accent: Accent) {
+        ds.edit { prefs ->
+            // Manual accents belong to the app. Keep the currently active overlay palette.
+            prefs[overlayDynamicColor.key] = OverlayPalette.from(prefs).dynamic
+            prefs[overlayKeepsDynamicColor.key] = true
+            prefs[accentColor.key] = accent.id
+            prefs[dynamicColor.key] = false
+        }
+    }
+
+    internal suspend fun setDynamicColor(enabled: Boolean) {
+        ds.edit { prefs ->
+            prefs.remove(overlayKeepsDynamicColor.key)
+            prefs[dynamicColor.key] = enabled
         }
     }
 
@@ -163,6 +186,9 @@ class Settings(context: Context) {
     internal suspend fun restore(values: Map<Pref<*>, Any>) {
         if (values.isEmpty()) return
         ds.edit { prefs ->
+            if (dynamicColor in values && overlayKeepsDynamicColor !in values) {
+                prefs.remove(overlayKeepsDynamicColor.key)
+            }
             for ((pref, value) in values) {
                 @Suppress("UNCHECKED_CAST") // Values are decoded using this key's declared type.
                 prefs[pref.key as Preferences.Key<Any>] = value
@@ -178,6 +204,7 @@ class Settings(context: Context) {
         // Interface
         val theme = pref(stringPreferencesKey("theme"), ThemeMode.SYSTEM.id)
         val dynamicColor = pref(booleanPreferencesKey("dynamic_color"), true)
+        internal val accentColor = pref(stringPreferencesKey("accent_color"), Accent.ORIGINAL.id)
         val startPage = pref(stringPreferencesKey("start_page"), "dashboard")
         val liveMonitorStartTab = pref(intPreferencesKey("live_monitor_tab"), 0)
         val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
@@ -199,6 +226,7 @@ class Settings(context: Context) {
         // PerfMon floating window
         internal val overlayTheme = pref(stringPreferencesKey("overlay_theme"), ThemeMode.SYSTEM.id)
         internal val overlayDynamicColor = pref(booleanPreferencesKey("overlay_dynamic_color"), true)
+        internal val overlayKeepsDynamicColor = pref(booleanPreferencesKey("overlay_keeps_dynamic_color"), false)
         val perfmonOpacity = pref(floatPreferencesKey("perfmon_opacity"), 0.8f)
         val perfmonWidthDp = pref(intPreferencesKey("perfmon_width"), 150)
         val perfmonHeightDp = pref(intPreferencesKey("perfmon_height"), 192)
