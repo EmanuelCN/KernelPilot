@@ -63,12 +63,22 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-internal fun PerformanceRecordingScreen(onResult: (Long) -> Unit, onCompare: (Long, Long) -> Unit) {
+internal fun PerformanceRecordingScreen(
+    onResult: (Long) -> Unit,
+    onCompare: (Long, Long) -> Unit,
+    onSetupOpened: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val sessions = recordingHistory()
-    val pager = rememberPagerState(initialPage = LocalSearchLanding.current?.tab ?: 0) { 2 }
+    val pager = rememberPagerState(initialPage = if (onSetupOpened != null) 0 else LocalSearchLanding.current?.tab ?: 0) { 2 }
+    LaunchedEffect(onSetupOpened != null) {
+        if (onSetupOpened != null) {
+            pager.scrollToPage(0)
+            onSetupOpened()
+        }
+    }
     var deleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
 

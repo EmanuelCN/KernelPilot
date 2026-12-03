@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.monitor.MonitorService
+import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.ui.nav.AppShell
 import io.github.kernelpilot.ui.nav.Dashboard
 import io.github.kernelpilot.ui.nav.startPages
@@ -58,7 +59,7 @@ class KernelPilotApp : Application() {
 }
 
 class MainActivity : ComponentActivity() {
-    private var openPerfMon by mutableStateOf(false)
+    private var overlayMenu by mutableStateOf<OverlayTile?>(null)
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -84,18 +85,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == ACTION_OPEN_PERFMON) openPerfMon = true
+        OverlayTile.entries.firstOrNull { it.menuAction == intent.action }?.let { overlayMenu = it }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(STATE_OPEN_PERFMON, openPerfMon)
+        outState.putString(STATE_OVERLAY_MENU, overlayMenu?.menuAction)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        openPerfMon = savedInstanceState?.getBoolean(STATE_OPEN_PERFMON) ?: (intent.action == ACTION_OPEN_PERFMON)
+        val menuAction = if (savedInstanceState == null) intent.action else savedInstanceState.getString(STATE_OVERLAY_MENU)
+        overlayMenu = OverlayTile.entries.firstOrNull { it.menuAction == menuAction }
         setContent {
             val preferences = graph.settingsSnapshot.collectAsStateWithLifecycle()
             val appearance by remember(preferences) {
@@ -127,15 +129,14 @@ class MainActivity : ComponentActivity() {
             }
             KernelTheme(dark, dynamic, reduceAppMotion) {
                 Surface(color = MaterialTheme.colorScheme.surface) {
-                    start?.let { AppShell(startPages[it] ?: Dashboard, openPerfMon) { openPerfMon = false } }
+                    start?.let { AppShell(startPages[it] ?: Dashboard, overlayMenu) { overlayMenu = null } }
                 }
             }
         }
     }
 
     companion object {
-        internal const val ACTION_OPEN_PERFMON = "io.github.kernelpilot.OPEN_PERFMON"
-        private const val STATE_OPEN_PERFMON = "open_perfmon"
+        private const val STATE_OVERLAY_MENU = "overlay_menu"
     }
 }
 

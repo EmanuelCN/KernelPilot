@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import androidx.datastore.preferences.core.Preferences
@@ -65,9 +66,14 @@ import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.kernel.Thermal
+import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.monitor.PerfMonService
 import io.github.kernelpilot.ui.components.AppSwitch
 import io.github.kernelpilot.ui.components.Loading
+import io.github.kernelpilot.ui.components.OverlaySettingButton
+import io.github.kernelpilot.ui.components.OverlaySettingRow
+import io.github.kernelpilot.ui.components.OverlayTileRow
+import io.github.kernelpilot.ui.components.overlaySettingActionWidth
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motion
@@ -167,7 +173,10 @@ internal fun PerfMonTab(onRecording: () -> Unit) {
                     OverlayPreview(rows, width, height, opacity, saved.value(Settings.dynamicColor), saved.value(Settings.theme))
                     Text(stringResource(R.string.perfmon_overlay_preview), Modifier.padding(top = Space.xs),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    RefreshInterval(refresh, onClick = { intervalSheet = true })
+                    val intervalLabel = stringResource(R.string.perfmon_interval_ms, refresh)
+                    val actionWidth = overlaySettingActionWidth(intervalLabel)
+                    RefreshInterval(intervalLabel, actionWidth, onClick = { intervalSheet = true })
+                    OverlayTileRow(OverlayTile.PERF_MON, actionWidth)
                 }
             }
         }
@@ -275,42 +284,18 @@ private fun OverlayPreview(
 }
 
 @Composable
-private fun RefreshInterval(refresh: Long, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
-    val label = stringResource(R.string.refresh_interval)
-    val supporting = stringResource(R.string.perfmon_shared_interval)
-    val value = stringResource(R.string.perfmon_interval_ms, refresh)
-    val measure = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val labelWidth = with(density) {
-        maxOf(measure.measure(label, typography.labelLarge, softWrap = false).size.width,
-            measure.measure(supporting, typography.bodySmall, softWrap = false).size.width).toDp()
-    }
-    val valueWidth = with(density) { measure.measure(value, typography.labelLarge, softWrap = false).size.width.toDp() }
-    val selectorWidth = valueWidth + 38.dp
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fitsOnOneRow = maxWidth >= labelWidth + 26.dp + Space.s + selectorWidth
-        FlowRow(
-            Modifier.fillMaxWidth().searchDetail(R.string.refresh_interval),
-            horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
-            itemVerticalAlignment = Alignment.CenterVertically,
-            maxItemsInEachRow = if (fitsOnOneRow) 2 else 1,
-        ) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.s),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-                Column {
-                    Text(label, style = typography.labelLarge)
-                    Text(supporting, style = typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-            }
-            FilledTonalButton(onClick = onClick, modifier = Modifier.widthIn(min = selectorWidth),
-                contentPadding = PaddingValues(start = Space.m, end = Space.s, top = Space.xs, bottom = Space.xs)) {
-                Text(value, softWrap = false)
-                Spacer(Modifier.width(Space.xs))
-                Icon(Icons.Rounded.ExpandMore, null, Modifier.size(14.dp))
-            }
+private fun RefreshInterval(value: String, actionWidth: Dp, onClick: () -> Unit) {
+    OverlaySettingRow(
+        Icons.Rounded.Refresh,
+        stringResource(R.string.refresh_interval),
+        stringResource(R.string.perfmon_shared_interval),
+        actionWidth,
+        modifier = Modifier.searchDetail(R.string.refresh_interval),
+    ) {
+        OverlaySettingButton(actionWidth, onClick) {
+            Text(value, softWrap = false)
+            Spacer(Modifier.width(Space.xs))
+            Icon(Icons.Rounded.ExpandMore, null, Modifier.size(14.dp))
         }
     }
 }
