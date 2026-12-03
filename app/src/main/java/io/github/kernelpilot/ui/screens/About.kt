@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -51,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -63,7 +61,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.BuildConfig
@@ -71,6 +68,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.LauncherIcon
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SubmenuScaffold
@@ -232,17 +230,12 @@ fun AboutScreen() {
 
 @Composable
 private fun AboutBranding() {
-    val context = LocalContext.current
-    val iconSize = with(LocalDensity.current) { 64.dp.roundToPx() }
-    val icon = remember(context, iconSize) {
-        context.applicationInfo.loadIcon(context.packageManager).toBitmap(iconSize, iconSize).asImageBitmap()
-    }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.l),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        Image(icon, null, Modifier.size(64.dp))
+        LauncherIcon(64.dp)
         Text(stringResource(R.string.app_name), Modifier.semantics { heading() }, textAlign = TextAlign.Center,
             style = MaterialTheme.typography.displaySmallEmphasized)
         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {

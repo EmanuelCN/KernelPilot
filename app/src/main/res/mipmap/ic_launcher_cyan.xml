@@ -1,0 +1,8 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/launcher_cyan_bg" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/ic_launcher_cyan_foreground" />
+</layer-list>

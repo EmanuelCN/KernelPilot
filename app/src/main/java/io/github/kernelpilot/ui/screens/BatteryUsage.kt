@@ -115,6 +115,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import io.github.kernelpilot.ui.components.LauncherIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -1434,6 +1435,10 @@ private fun rememberAppName(names: AppNames, uid: Int, visible: Boolean = true):
 
 @Composable
 private fun AppIcon(app: ApplicationInfo?, names: AppNames, visible: Boolean = true, waiting: Boolean = false) {
+    if (app?.packageName == LocalContext.current.packageName) {
+        LauncherIcon(36.dp)
+        return
+    }
     val size = Modifier.size(36.dp)
     if (app == null) {
         if (waiting) Spacer(size)

@@ -1,5 +1,6 @@
 package io.github.kernelpilot.ui.theme
 
+import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.kernelpilot.data.Accent
+import io.github.kernelpilot.wallpaperAccent
 
 /**
  * Fallback palettes (Android < 12 or dynamic color off), built from one teal-green seed so the
@@ -90,34 +93,64 @@ data class Extended(
 val LocalExtended = staticCompositionLocalOf<Extended> { error("No theme") }
 internal enum class ThemeAppearance { Light, Dark, Amoled }
 internal val LocalThemeAppearance = staticCompositionLocalOf { ThemeAppearance.Light }
+internal val LocalLauncherAccent = staticCompositionLocalOf { Accent.ORIGINAL }
+
+private val manualSchemes = mutableMapOf<Pair<Accent, ThemeAppearance>, ColorScheme>()
+
+internal fun manualColorScheme(appearance: ThemeAppearance, accent: Accent, seed: Color): ColorScheme =
+    synchronized(manualSchemes) {
+        manualSchemes.getOrPut(accent to appearance) {
+            val dark = appearance != ThemeAppearance.Light
+            val base = if (dark) DarkScheme else LightScheme
+            val palette = if (accent == Accent.ORIGINAL) base else accentColorScheme(seed, base, dark)
+            appearanceColorScheme(palette, appearance, originalLightSurfaces = accent == Accent.ORIGINAL)
+        }
+    }
+
+private fun appearanceColorScheme(palette: ColorScheme, appearance: ThemeAppearance, originalLightSurfaces: Boolean) =
+    when {
+        appearance == ThemeAppearance.Amoled -> amoledColorScheme(palette)
+        appearance == ThemeAppearance.Light && originalLightSurfaces -> palette.copy(
+            surfaceContainerLow = lerp(palette.surface, palette.onSurface, 0.055f),
+            surfaceContainer = lerp(palette.surface, palette.onSurface, 0.085f),
+            surfaceContainerHigh = lerp(palette.surface, palette.onSurface, 0.11f),
+            surfaceContainerHighest = lerp(palette.surface, palette.onSurface, 0.145f),
+            outlineVariant = lerp(palette.outlineVariant, palette.onSurface, 0.16f),
+        )
+        else -> palette
+    }
+
+private fun manualColorScheme(context: Context, appearance: ThemeAppearance, accent: Accent): ColorScheme =
+    manualColorScheme(appearance, accent, Color(context.getColor(accent.swatch)))
 
 object AppTheme {
     val ext: Extended @Composable get() = LocalExtended.current
 }
 
 @Composable
-internal fun KernelTheme(appearance: ThemeAppearance, dynamic: Boolean, reduceAppMotion: Boolean, content: @Composable () -> Unit) {
+internal fun KernelTheme(
+    appearance: ThemeAppearance,
+    dynamic: Boolean,
+    accent: Accent,
+    wallpaperRevision: Int,
+    reduceAppMotion: Boolean,
+    content: @Composable () -> Unit,
+) {
     val ctx = LocalContext.current
     val configuration = LocalConfiguration.current
     val dark = appearance != ThemeAppearance.Light
     val amoled = appearance == ThemeAppearance.Amoled
-    val scheme = remember(ctx, configuration, appearance, dynamic) {
-        val palette: ColorScheme = when {
-            dynamic && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-            dark -> DarkScheme
-            else -> LightScheme
+    val (scheme, launcherAccent) = if (dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val icon = remember(ctx, configuration, wallpaperRevision) { wallpaperAccent(ctx) }
+        val palette = remember(ctx, configuration, wallpaperRevision, dark) {
+            if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         }
-        when {
-            amoled -> amoledColorScheme(palette)
-            dark -> palette
-            else -> palette.copy(
-                surfaceContainerLow = lerp(palette.surface, palette.onSurface, 0.055f),
-                surfaceContainer = lerp(palette.surface, palette.onSurface, 0.085f),
-                surfaceContainerHigh = lerp(palette.surface, palette.onSurface, 0.11f),
-                surfaceContainerHighest = lerp(palette.surface, palette.onSurface, 0.145f),
-                outlineVariant = lerp(palette.outlineVariant, palette.onSurface, 0.16f),
-            )
+        val effectiveScheme = remember(palette, appearance) {
+            appearanceColorScheme(palette, appearance, originalLightSurfaces = true)
         }
+        effectiveScheme to icon
+    } else {
+        remember(ctx, appearance, accent) { manualColorScheme(ctx, appearance, accent) } to accent
     }
     val systemRemovesAnimations = remember(ctx) {
         runCatching { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
@@ -161,6 +194,7 @@ internal fun KernelTheme(appearance: ThemeAppearance, dynamic: Boolean, reduceAp
         androidx.compose.runtime.CompositionLocalProvider(
             LocalExtended provides ext,
             LocalThemeAppearance provides appearance,
+            LocalLauncherAccent provides launcherAccent,
             LocalReducedMotion provides reduceMotion,
             LocalSystemRemovesAnimations provides systemRemovesAnimations,
         ) {

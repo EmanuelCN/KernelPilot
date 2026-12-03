@@ -2,7 +2,6 @@ package io.github.kernelpilot.ui.screens
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +73,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
+import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.BootConfig
 import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.RestoreEntry
@@ -84,6 +84,7 @@ import io.github.kernelpilot.data.ThemeMode
 import io.github.kernelpilot.flash.KernelUpdates
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.MonitorService
+import io.github.kernelpilot.supportsWallpaperColors
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.Notice
@@ -203,7 +204,8 @@ fun SettingsScreen() {
     val bootOn = value(Settings.bootEnabled)
     val protection = value(Settings.bootProtection)
     val disabledReason = value(Settings.bootDisabledReason)
-    val canUseDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val canUseDynamicColor = supportsWallpaperColors
+    val dynamicColor = canUseDynamicColor && value(Settings.dynamicColor)
 
     SubmenuScaffold { pad ->
         SearchLazyColumn(
@@ -222,12 +224,18 @@ fun SettingsScreen() {
                 ThemeSelection(ThemeMode.fromId(value(Settings.theme))) { scope.launch { graph.settings.selectTheme(it) } }
             }
             item(R.string.dynamic_color) {
-                SettingSwitch(1, 3, R.string.dynamic_color, value(Settings.dynamicColor), { set(Settings.dynamicColor, it) },
+                SettingSwitch(1, 4, R.string.dynamic_color, dynamicColor,
+                    { scope.launch { graph.settings.setDynamicColor(it) } },
                     summary = if (canUseDynamicColor) R.string.dynamic_color_summary else R.string.dynamic_color_unsupported,
                     enabled = canUseDynamicColor)
             }
+            item(R.string.accent_color) {
+                AccentSelection(Accent.fromId(value(Settings.accentColor)), dynamicColor) {
+                    scope.launch { graph.settings.selectAccent(it) }
+                }
+            }
             item(R.string.reduce_app_motion) {
-                SettingSwitch(2, 3, R.string.reduce_app_motion, value(Settings.reduceAppMotion), { set(Settings.reduceAppMotion, it) },
+                SettingSwitch(3, 4, R.string.reduce_app_motion, value(Settings.reduceAppMotion), { set(Settings.reduceAppMotion, it) },
                     summary = R.string.reduce_app_motion_summary)
             }
             section(R.string.settings_navigation_monitoring, topPadding = Space.l)
@@ -361,7 +369,7 @@ private fun ThemeSelection(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
         containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant,
         checkedContainerColor = colors.secondaryContainer, checkedContentColor = colors.onSecondaryContainer,
     )
-    Segment(0, 3, "", headlineContent = {
+    Segment(0, 4, "", headlineContent = {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val rows = if (maxWidth < 288.dp * LocalDensity.current.fontScale) ThemeMode.entries.chunked(2)
                 else listOf(ThemeMode.entries)

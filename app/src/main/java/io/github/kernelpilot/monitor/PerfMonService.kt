@@ -54,6 +54,7 @@ import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.OverlayPalette
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
+import io.github.kernelpilot.launcherIconAccent
 import io.github.kernelpilot.monitor.recording.RecorderStatus
 import io.github.kernelpilot.monitor.recording.RecordingEnd
 import io.github.kernelpilot.monitor.recording.RecordingPhase
@@ -67,6 +68,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -112,6 +114,14 @@ class PerfMonService : Service() {
         initGraph(this)
         Channels.ensure(this)
         notifications = getSystemService(NotificationManager::class.java)
+        scope.launch {
+            launcherIconAccent.drop(1).collect {
+                if (foreground && (recordingWindow != null || perfMonWindow != null)) {
+                    val state = recordingWindow?.let { recordingNotificationState(graph.recorder.status.value) }
+                    notifications.notify(NOTIFICATION_ID, notification(state))
+                }
+            }
+        }
         interactive.value = getSystemService(PowerManager::class.java).isInteractive
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -203,8 +213,7 @@ class PerfMonService : Service() {
     }
 
     private fun notification(state: NotificationState?): Notification {
-        val builder = NotificationCompat.Builder(this, Channels.MONITOR)
-            .setSmallIcon(R.drawable.ic_stat_chip)
+        val builder = Channels.notification(this, Channels.MONITOR)
             .setContentIntent(openPerfMon)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

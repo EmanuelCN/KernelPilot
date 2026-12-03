@@ -2,6 +2,7 @@ package io.github.kernelpilot
 
 import android.content.Context
 import android.content.ContextWrapper
+import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.BackupDocument
 import io.github.kernelpilot.data.RestoreStatus
 import io.github.kernelpilot.data.Settings
@@ -73,12 +74,18 @@ internal fun exerciseSettingsBackup(context: Context) = runBlocking {
         check(source.tiles.value.configured.getValue(0).let { it.script == "kernelpilot-test-missing.sh" && it.reviewRequired })
         check(source.kernelSource.value.kernel?.name == "Fixture" && source.governorProfiles.value.profiles.size == 1)
 
+        source.settings.selectAccent(Accent.GRAPHITE)
+        check(!source.settings.get(Settings.dynamicColor))
+        source.settings.setDynamicColor(true)
+        check(source.settings.get(Settings.accentColor) == Accent.GRAPHITE.id)
         val archive = ByteArrayOutputStream().also { source.settingsBackup.export(it) }.toByteArray()
         val document = BackupDocument.read(archive.inputStream())
         check(document.version == 3 && document.stores?.size == 7)
         val restored = destination.settingsBackup.restore(archive.inputStream())
         check(restored.invalid == null && restored.entries.none { it.status == RestoreStatus.FAILED })
         check(destination.settings.export() == source.settings.export())
+        check(destination.settings.get(Settings.dynamicColor))
+        check(destination.settings.get(Settings.accentColor) == Accent.GRAPHITE.id)
         check(destination.boot.value == source.boot.value)
         check(destination.custom.value == source.custom.value)
         check(destination.profiles.value == source.profiles.value)

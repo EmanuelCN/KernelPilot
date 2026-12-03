@@ -1,0 +1,26 @@
+<resources>
+    <!-- Geometry and positioning match the original icon at a 108 dp viewport. -->
+    <string name="launcher_processor_path" translatable="false">M18,6V10H14A4,4 0 0,0 10,14V18H6V22H10V26H6V30H10V34A4,4 0 0,0 14,38H18V42H22V38H26V42H30V38H34A4,4 0 0,0 38,34V30H42V26H38V22H42V18H38V14A4,4 0 0,0 34,10H30V6H26V10H22V6H18M14,14H34V34H14V14Z</string>
+    <string name="launcher_bolt_path" translatable="false">M25,16L18,26H23L21,32L30,21H25L27,16Z</string>
+    <color name="accent_original">#8CE5CC</color>
+    <color name="accent_blue">#A7C8FF</color>
+    <color name="launcher_blue_bg">#163E74</color>
+    <color name="accent_cyan">#82DEEF</color>
+    <color name="launcher_cyan_bg">#004E60</color>
+    <color name="accent_purple">#D1BCFF</color>
+    <color name="launcher_purple_bg">#48316D</color>
+    <color name="accent_pink">#FFB0D1</color>
+    <color name="launcher_pink_bg">#71354F</color>
+    <color name="accent_red">#FFB3B7</color>
+    <color name="launcher_red_bg">#751F2B</color>
+    <color name="accent_orange">#FFC18C</color>
+    <color name="launcher_orange_bg">#743A15</color>
+    <color name="accent_amber">#EFDB91</color>
+    <color name="launcher_amber_bg">#574500</color>
+    <color name="accent_green">#B0DB99</color>
+    <color name="launcher_green_bg">#254E29</color>
+    <color name="accent_neutral">#D7D7DC</color>
+    <color name="launcher_neutral_bg">#353538</color>
+    <color name="accent_graphite">#A3ADB9</color>
+    <color name="launcher_graphite_bg">#282C32</color>
+</resources>
