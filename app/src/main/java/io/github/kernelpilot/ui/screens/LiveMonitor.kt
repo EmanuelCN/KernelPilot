@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -38,7 +40,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -53,6 +54,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import io.github.kernelpilot.monitor.ProcessTermination
+import io.github.kernelpilot.monitor.ProcessSample
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -69,11 +71,13 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -84,6 +88,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.R
+import io.github.kernelpilot.ui.components.ActionTooltip
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.ui.components.FilterMenu
@@ -117,6 +122,7 @@ import io.github.kernelpilot.ui.components.ResultTransition
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
+import io.github.kernelpilot.ui.components.ToolbarButton
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalThemeAppearance
@@ -131,12 +137,14 @@ import io.github.kernelpilot.ui.search.searchAnchor
 import io.github.kernelpilot.ui.search.searchDetail
 import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import kotlinx.coroutines.withContext
 
 // Keep the stored preference IDs stable. Removed destinations resolve to their new parent.
 internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
@@ -226,7 +234,8 @@ private fun <T> pref(p: Pref<T>): T {
 @Composable
 fun SliderRow(label: String, current: Float, range: ClosedFloatingPointRange<Float>,
     format: (Float) -> String, onChange: (Float) -> Unit = {},
-    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s, modifier: Modifier = Modifier, onDone: (Float) -> Unit,
+    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s, modifier: Modifier = Modifier,
+    onDone: (Float) -> Unit,
 ) {
     val state = remember(range) { SliderState(current, trackRange = range) }
     SideEffect(state, current) { state.value = current }
@@ -268,72 +277,25 @@ private fun ProcessesTab() {
     val snackbar = LocalSnackbar.current
     val resources = androidx.compose.ui.platform.LocalResources.current
     var confirmKill by remember { mutableStateOf<Processes.Row?>(null) }
-    val data by graph.processes.collectMonitorSample()
+    val data = graph.processes.collectMonitorSample()
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val openOptions = LocalSearchLanding.current?.anchor == "process_options"
     var sheet by rememberSaveable { mutableStateOf(openOptions) }
     var selected by remember { mutableStateOf<Processes.Row?>(null) }
     var sort by rememberSaveable { mutableStateOf(Processes.Sort.CPU_HIGH) }
     var filter by rememberSaveable { mutableStateOf(Processes.Filter.ALL) }
-    val limit = pref(Settings.procMax).coerceIn(5, 200)
     val list = rememberLazyListState()
-    Box(Modifier.fillMaxSize()) {
-        val d = data
-        when {
-            d == null -> io.github.kernelpilot.ui.components.Loading()
-            root != RootState.GRANTED -> EmptyState(Icons.Rounded.Lock, stringResource(R.string.processes_need_root))
-            !d.available -> EmptyState(Icons.Rounded.Warning, stringResource(R.string.unavailable))
-            else -> Column {
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.xxs),
-                    horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                    FilterMenu(Icons.Rounded.FilterList, filter.label(), Processes.Filter.entries, filter, { it.label() }) { filter = it }
-                    FilterMenu(Icons.AutoMirrored.Rounded.Sort, sort.label(), Processes.Sort.entries, sort, { it.label() }) { sort = it }
-                }
-                ResultTransition(filter to sort, Modifier.weight(1f)) { (appliedFilter, appliedSort), current ->
-                    val rows = remember(d, appliedFilter, appliedSort, limit) {
-                        d.rows.asSequence().filter { appliedFilter.accepts(it.category) }
-                            .sortedWith(appliedSort.order()).take(limit).toList()
-                    }
-                    LaunchedEffect(appliedFilter, appliedSort) { list.requestScrollToItem(0) }
-                    if (rows.isEmpty()) EmptyState(Icons.Rounded.FilterList, stringResource(R.string.processes_empty_filter), Modifier.fillMaxSize())
-                    else LazyColumn(
-                        Modifier.fillMaxSize(), state = list,
-                        contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.xs, bottom = LocalToolbarClearance.current + 88.dp),
-                        verticalArrangement = Arrangement.spacedBy(Space.segment),
-                    ) {
-                        // A stable first item keeps the top pinned when the highest-ranked process changes.
-                        item(key = "process-list-start", contentType = "anchor") { Spacer(Modifier.height(1.dp)) }
-                        items(rows, key = { "${it.pid}:${it.startTicks}" }, contentType = { "process" }) { row ->
-                            Surface(
-                                onClick = { if (current) selected = row },
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            ) {
-                                Column(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m)) {
-                                    Text(row.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    val details = stringResource(R.string.process_row_summary, row.pid,
-                                        Format.percent(row.cpu, 1), Format.bytes(row.rssBytes))
-                                    Text(details, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = Space.xs))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        ExtendedFloatingActionButton(onClick = { sheet = true }, icon = { Icon(Icons.Rounded.Settings, null) }, text = { Text(stringResource(R.string.settings)) },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = LocalToolbarClearance.current).padding(Space.l))
+    Column(Modifier.fillMaxSize()) {
+        ProcessToolbar(filter, sort, onFilter = {
+            if (filter != it) list.requestScrollToItem(0)
+            filter = it
+        }, onSort = {
+            if (sort != it) list.requestScrollToItem(0)
+            sort = it
+        }, onSettings = { sheet = true })
+        ProcessResults(data, root, list, filter, sort, Modifier.weight(1f)) { selected = it }
     }
-    if (sheet) {
-        val s = pref(Settings.procSampleMs); val m = pref(Settings.procMax)
-        AppSheet(onDismiss = { sheet = false }, allowPartialExpansion = true) { _ ->
-            Column(Modifier.navigationBarsPadding().padding(bottom = Space.l)) {
-                SliderRow(stringResource(R.string.sample_rate), s.toFloat(), 500f..10_000f, { "${(it / 500).toLong() * 500} ms" }, modifier = Modifier.searchDetail(R.string.sample_rate)) { v -> scope.launch { graph.settings.set(Settings.procSampleMs, (v / 500).toLong() * 500) } }
-                SliderRow(stringResource(R.string.max_processes), m.toFloat(), 5f..200f, { it.toInt().toString() }, modifier = Modifier.searchDetail(R.string.max_processes)) { v -> scope.launch { graph.settings.set(Settings.procMax, v.toInt()) } }
-            }
-        }
-    }
+    if (sheet) ProcessSettingsSheet { sheet = false }
     LaunchedEffect(root) {
         if (root != RootState.GRANTED) {
             selected = null
@@ -341,7 +303,7 @@ private fun ProcessesTab() {
         }
     }
     selected?.takeIf { root == RootState.GRANTED }?.let { snapshot ->
-        val live = data?.rows?.find { it.pid == snapshot.pid && it.startTicks == snapshot.startTicks }
+        val live = data.value?.rows?.find { it.pid == snapshot.pid && it.startTicks == snapshot.startTicks }
         val row = live ?: snapshot
         val canKill by produceState(false, live?.pid, live?.startTicks, live?.uid, live?.name, live?.category) {
             value = live != null && terminate.canKill(live)
@@ -394,6 +356,163 @@ private fun ProcessesTab() {
             },
             dismissButton = { TextButton(onClick = { confirmKill = null }) { Text(stringResource(R.string.cancel)) } },
         )
+    }
+}
+
+internal val MonitorToolbarHeight = 40.dp
+
+@Composable
+private fun ProcessToolbar(
+    filter: Processes.Filter,
+    sort: Processes.Sort,
+    onFilter: (Processes.Filter) -> Unit,
+    onSort: (Processes.Sort) -> Unit,
+    onSettings: () -> Unit,
+) {
+    val filterLabel = filter.label()
+    val sortLabel = sort.label()
+    val settingsLabel = stringResource(R.string.process_settings)
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelLarge
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.s, bottom = Space.xs)) {
+        val available = (maxWidth - MonitorToolbarHeight - Space.s * 2).coerceAtLeast(1.dp)
+        val half = available / 2
+        val (filterNeed, sortNeed) = remember(filterLabel, sortLabel, measurer, style, density) {
+            with(density) {
+                fun labelWidth(text: String) = measurer.measure(text, style, maxLines = 1).size.width.toDp() +
+                    18.dp + Space.xs + (Space.m + Space.xs) * 2
+                labelWidth(filterLabel) to labelWidth(sortLabel)
+            }
+        }
+        val filterWidth = half + (filterNeed - half).coerceAtLeast(0.dp)
+            .coerceAtMost((half - sortNeed).coerceAtLeast(0.dp)) -
+            (sortNeed - half).coerceAtLeast(0.dp).coerceAtMost((half - filterNeed).coerceAtLeast(0.dp))
+        val button = Modifier.fillMaxWidth().height(MonitorToolbarHeight)
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            FilterMenu(Icons.Rounded.FilterList, filterLabel, Processes.Filter.entries, filter, { it.label() },
+                modifier = Modifier.width(filterWidth), buttonModifier = button, onSelect = onFilter)
+            FilterMenu(Icons.AutoMirrored.Rounded.Sort, sortLabel, Processes.Sort.entries, sort, { it.label() },
+                modifier = Modifier.weight(1f), buttonModifier = button, onSelect = onSort)
+            ActionTooltip(settingsLabel, Modifier.size(MonitorToolbarHeight)) {
+                ToolbarButton(onSettings, Modifier.fillMaxSize(), contentPadding = PaddingValues(0.dp)) {
+                    Icon(Icons.Rounded.Settings, settingsLabel, Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+private data class ProcessRanking(
+    val sample: ProcessSample?,
+    val filter: Processes.Filter,
+    val sort: Processes.Sort,
+    val limit: Int,
+    val browsing: Boolean,
+)
+
+@Composable
+private fun ProcessResults(
+    data: State<ProcessSample?>,
+    root: RootState,
+    list: LazyListState,
+    filter: Processes.Filter,
+    sort: Processes.Sort,
+    modifier: Modifier,
+    onSelect: (Processes.Row) -> Unit,
+) {
+    val appliedFilter by rememberUpdatedState(filter)
+    val appliedSort by rememberUpdatedState(sort)
+    val limit by rememberUpdatedState(pref(Settings.procMax).coerceIn(5, 200))
+    val rows by produceState<List<Processes.Row>?>(null, data, list) {
+        var previous: ProcessRanking? = null
+        snapshotFlow {
+            ProcessRanking(data.value, appliedFilter, appliedSort, limit, list.isScrollInProgress || list.canScrollBackward)
+        }.collectLatest { input ->
+            val oldRows = value.orEmpty()
+            val keepOrder = input.browsing && previous?.filter == input.filter && previous?.sort == input.sort
+            value = withContext(Dispatchers.Default) {
+                input.sample?.rows?.asSequence()?.filter { input.filter.accepts(it.category) }
+                    ?.sortedWith(input.sort.order())?.take(input.limit)?.toList()?.let { ranked ->
+                        if (!keepOrder) ranked else {
+                            val positions = oldRows.withIndex().associateBy { it.value.pid }
+                            // Keep visible processes in place while browsing, with new ranks appended.
+                            ranked.sortedBy { row ->
+                                positions[row.pid]?.takeIf { it.value.startTicks == row.startTicks }?.index ?: Int.MAX_VALUE
+                            }
+                        }
+                    }
+            }
+            previous = input
+        }
+    }
+    Box(modifier.fillMaxWidth()) {
+        val ranked = rows
+        when {
+            root == RootState.DENIED || root == RootState.UNAVAILABLE ->
+                EmptyState(Icons.Rounded.Lock, stringResource(R.string.processes_need_root))
+            ranked == null -> Loading()
+            root != RootState.GRANTED -> EmptyState(Icons.Rounded.Lock, stringResource(R.string.processes_need_root))
+            data.value?.available != true -> EmptyState(Icons.Rounded.Warning, stringResource(R.string.unavailable))
+            ranked.isEmpty() -> EmptyState(Icons.Rounded.FilterList, stringResource(R.string.processes_empty_filter), Modifier.fillMaxSize())
+            else -> LazyColumn(
+                Modifier.fillMaxSize(), state = list,
+                contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.xs,
+                    bottom = LocalToolbarClearance.current + Space.s),
+                verticalArrangement = Arrangement.spacedBy(Space.segment),
+            ) {
+                item(key = "process-list-start", contentType = "anchor") { Spacer(Modifier.height(1.dp)) }
+                items(ranked, key = { it.listKey }, contentType = { "process" }) { row ->
+                    Surface(
+                        onClick = { onSelect(row) },
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m)) {
+                            Text(row.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val details = stringResource(R.string.process_row_summary, row.pid,
+                                Format.percent(row.cpu, 1), Format.bytes(row.rssBytes))
+                            Text(details, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = Space.xs))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val Processes.Row.listKey get() = "$pid:$startTicks"
+
+@Composable
+private fun ProcessSettingsSheet(onDismiss: () -> Unit) {
+    val app = graph
+    val interval = pref(Settings.procSampleMs)
+    val limit = pref(Settings.procMax)
+    AppSheet(onDismiss = onDismiss, allowPartialExpansion = true) { _ ->
+        Column(Modifier.navigationBarsPadding().padding(horizontal = Space.gutter, vertical = Space.s)) {
+            Text(stringResource(R.string.process_settings), style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = Space.s, vertical = Space.s).semantics { heading() })
+            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.fillMaxWidth().padding(vertical = Space.xs)) {
+                    SliderRow(stringResource(R.string.sample_rate), interval.toFloat(), 500f..10_000f,
+                        { "${(it / 500).toLong() * 500} ms" }, horizontalPadding = Space.l,
+                        modifier = Modifier.searchDetail(R.string.sample_rate)) { value ->
+                        app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            app.settings.set(Settings.procSampleMs, (value / 500).toLong() * 500L)
+                        }
+                    }
+                    SliderRow(stringResource(R.string.max_processes), limit.toFloat(), 5f..200f,
+                        { it.toInt().toString() }, horizontalPadding = Space.l,
+                        modifier = Modifier.searchDetail(R.string.max_processes)) { value ->
+                        app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            app.settings.set(Settings.procMax, value.toInt())
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.s))
+        }
     }
 }
 

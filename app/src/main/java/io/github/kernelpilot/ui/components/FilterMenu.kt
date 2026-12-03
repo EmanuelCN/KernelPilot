@@ -49,13 +49,14 @@ internal fun ToolbarButton(
 
 @Composable
 fun <T> FilterMenu(icon: ImageVector, title: String, entries: List<T>,
-    selected: T, label: @Composable (T) -> String, onSelect: (T) -> Unit,
+    selected: T, label: @Composable (T) -> String, modifier: Modifier = Modifier,
+    buttonModifier: Modifier = Modifier, onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val transition = motion
     val scheme = MaterialTheme.motionScheme
-    Box {
-        ToolbarButton(onClick = { expanded = true }) {
+    Box(modifier) {
+        ToolbarButton(onClick = { expanded = true }, modifier = buttonModifier) {
             Icon(icon, null, Modifier.size(18.dp))
             AnimatedContent(title, Modifier.padding(start = Space.xs), label = "Filter label",
                 transitionSpec = {

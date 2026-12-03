@@ -21,6 +21,7 @@ import io.github.kernelpilot.monitor.SamplingDemand.Companion.DETAILS
 import io.github.kernelpilot.monitor.SamplingDemand.Companion.HISTORY
 import io.github.kernelpilot.monitor.SamplingDemand.Companion.READ
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,8 +34,11 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Samples with their monotonic times in ms. NaN marks a reading that was unavailable, never 0. */
 class Series(val times: LongArray, val values: FloatArray, val breaks: BooleanArray = BooleanArray(values.size)) {
@@ -619,8 +623,7 @@ class Monitor(
     private var packagesAt = Long.MIN_VALUE
 
     fun processes(sampleMs: Flow<Long>, pm: PackageManager): SharedFlow<ProcessSample> =
-        sampleMs.combine(rootAccess) { ms, granted -> ms to granted }
-            .flatMapLatest { (ms, granted) ->
+        rootAccess.flatMapLatest { granted ->
                 flow {
                     if (!granted) {
                         procPrevTotal = null
@@ -631,14 +634,25 @@ class Monitor(
                         emit(ProcessSample(emptyList(), false))
                         return@flow
                     }
-                    val interval = ms.coerceAtLeast(500)
-                    while (true) {
-                        val start = SystemClock.elapsedRealtime()
-                        val priming = procPrevTotal == null
-                        val sample = sampleProcesses(pm, start)
-                        if (sample.available || priming) emit(sample)
-                        val window = if (priming && sample.available) 500L else interval
-                        delay((window - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(100))
+                    coroutineScope {
+                        val interval = sampleMs.map { it.coerceIn(500L, 10_000L) }.stateIn(this)
+                        while (true) {
+                            val start = SystemClock.elapsedRealtime()
+                            val priming = procPrevTotal == null
+                            val sample = sampleProcesses(pm, start)
+                            if (sample.available || priming) emit(sample)
+                            val earliest = SystemClock.elapsedRealtime() + 100
+                            if (priming && sample.available) {
+                                delay((maxOf(start + 500, earliest) - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                            } else {
+                                // Recalculate the deadline when the preference changes without cancelling a sample.
+                                while (true) {
+                                    val current = interval.value
+                                    val remaining = maxOf(start + current, earliest) - SystemClock.elapsedRealtime()
+                                    if (remaining <= 0 || withTimeoutOrNull(remaining) { interval.first { it != current } } == null) break
+                                }
+                            }
+                        }
                     }
                 }
             }.shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 1500, replayExpirationMillis = 0), replay = 1)
