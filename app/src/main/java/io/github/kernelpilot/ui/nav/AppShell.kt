@@ -109,6 +109,7 @@ import io.github.kernelpilot.ui.screens.LiveMonitorScreen
 import io.github.kernelpilot.ui.screens.ManualFlasherScreen
 import io.github.kernelpilot.ui.screens.PerformanceComparisonScreen
 import io.github.kernelpilot.ui.screens.PerformanceRecordingScreen
+import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.ui.screens.PerformanceResultScreen
 import io.github.kernelpilot.ui.screens.PpmTunablesScreen
 import io.github.kernelpilot.ui.screens.ProfileEditorScreen
@@ -153,10 +154,13 @@ private fun Route?.isBatteryDestination() = when (this) {
 }
 
 @Composable
-fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
+internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpened: () -> Unit) {
     val initialStack = remember {
-        val initial = if (openPerfMon) LiveMonitor else start
-        if (initial == Dashboard) arrayOf<NavKey>(Dashboard) else arrayOf(Dashboard, initial)
+        when (overlayMenu) {
+            OverlayTile.PERF_MON -> arrayOf<NavKey>(Dashboard, LiveMonitor)
+            OverlayTile.RECORDING -> arrayOf<NavKey>(Dashboard, LiveMonitor, PerformanceRecording)
+            null -> if (start == Dashboard) arrayOf<NavKey>(Dashboard) else arrayOf(Dashboard, start)
+        }
     }
     val backStack = rememberNavBackStack(*initialStack)
     val snackbar = remember { SnackbarHostState() }
@@ -253,10 +257,18 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
     }
     val navigate: (Route) -> Unit = { open(it, fromToolbar = false) }
     val openFromToolbar: (Route) -> Unit = { route -> open(route, fromToolbar = true) }
-    LaunchedEffect(openPerfMon) {
-        if (openPerfMon) navigate(LiveMonitor)
+    LaunchedEffect(overlayMenu) {
+        when (overlayMenu) {
+            OverlayTile.PERF_MON -> navigate(LiveMonitor)
+            OverlayTile.RECORDING -> if (backStack.lastOrNull() != PerformanceRecording) {
+                navigate(LiveMonitor)
+                navigate(PerformanceRecording)
+            }
+            null -> Unit
+        }
     }
-    val showPerfMon = openPerfMon && backStack.lastOrNull()?.destination() == LiveMonitor
+    val showPerfMon = overlayMenu == OverlayTile.PERF_MON && backStack.lastOrNull()?.destination() == LiveMonitor
+    val showRecordingSetup = overlayMenu == OverlayTile.RECORDING && backStack.lastOrNull() == PerformanceRecording
     val currentRoute = backStack.asReversed().firstNotNullOfOrNull {
         when (val route = it.destination()) {
             is KernelSection, CpuGpu, GpuControl -> KernelSettings
@@ -297,12 +309,13 @@ fun AppShell(start: Route, openPerfMon: Boolean, onPerfMonOpened: () -> Unit) {
         entry<SettingsRoute> { SettingsScreen() }
         entry<About> { AboutScreen() }
         entry<LiveMonitor> {
-            LiveMonitorScreen(onPerfMonOpened = onPerfMonOpened.takeIf { showPerfMon }) { navigate(PerformanceRecording) }
+            LiveMonitorScreen(onPerfMonOpened = onOverlayMenuOpened.takeIf { showPerfMon }) { navigate(PerformanceRecording) }
         }
         entry<PerformanceRecording> {
             PerformanceRecordingScreen(
                 onResult = { navigate(PerformanceResult(it)) },
                 onCompare = { first, second -> navigate(PerformanceComparison(first, second)) },
+                onSetupOpened = onOverlayMenuOpened.takeIf { showRecordingSetup },
             )
         }
         entry<PerformanceResult> { PerformanceResultScreen(it.id) }

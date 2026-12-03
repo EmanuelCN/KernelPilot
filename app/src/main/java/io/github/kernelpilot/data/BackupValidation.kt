@@ -41,6 +41,7 @@ internal fun decodePreference(pref: Pref<*>, tagged: String): Any? {
         Settings.recordingWidthDp -> value is Int && value in RecordingOverlayAppearance.widthRange
         Settings.recordingHeightDp -> value is Int && value in RecordingOverlayAppearance.heightRange
         Settings.perfmonX, Settings.perfmonY -> value is Int && value in -32768..32768
+        Settings.recordingX, Settings.recordingY -> value is Int && value in -1..32768
         Settings.batteryPeriod -> value in setOf("SESSION", "DAY", "WEEK")
         Settings.resetLevel -> value is Int && value in 0..100
         Settings.idleDrainThreshold -> value is Float && value in 0f..100f

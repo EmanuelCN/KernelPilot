@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="perfmon_qs_label">PerfMon</string>
+    <string name="recording_qs_label">Perf Recording</string>
+    <string name="perfmon_qs_description">Toggle PerfMon from QS</string>
+    <string name="recording_qs_description">Toggle recording overlay from QS</string>
+    <string name="overlay_tile_title">Quick Settings tile</string>
+    <string name="overlay_tile_add">Add tile</string>
+    <string name="overlay_tile_added">Added</string>
+    <string name="overlay_tile_available">Available in Quick Settings</string>
+    <string name="overlay_tile_manual_title">Add Quick Settings tile</string>
+    <string name="overlay_tile_manual_steps">Swipe down twice to open Quick Settings. Tap Edit, then drag %1$s into your active tiles.</string>
+    <string name="overlay_tile_permission">Allow KernelPilot to display over other apps to use this overlay.</string>
+    <string name="overlay_tile_start_failed">Android could not open or close the overlay.</string>
     <string name="app_name">Kernel Pilot</string>
     <string name="about_summary">Monitor your device without root. Root unlocks kernel tuning, flashing and partition backups.</string>
     <string name="about_telegram">Telegram support group</string>

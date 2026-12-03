@@ -73,6 +73,13 @@ class Settings(context: Context) {
         }
     }
 
+    internal suspend fun setRecordingPosition(x: Int, y: Int) {
+        ds.edit { prefs ->
+            prefs[recordingX.key] = x
+            prefs[recordingY.key] = y
+        }
+    }
+
     internal suspend fun resetPerfMonAppearance() {
         ds.edit {
             it.remove(perfmonOpacity.key)
@@ -178,6 +185,8 @@ class Settings(context: Context) {
         val recordingHeightDp = pref(intPreferencesKey("recording_overlay_height"), 48)
         val recordingOpacity = pref(floatPreferencesKey("recording_overlay_opacity"), 1f)
         val recordingFpsOnly = pref(booleanPreferencesKey("recording_overlay_fps_only"), false)
+        internal val recordingX = pref(intPreferencesKey("recording_overlay_x"), -1)
+        internal val recordingY = pref(intPreferencesKey("recording_overlay_y"), -1)
 
         // Live monitor
         val monitorCpuGpuCompact = pref(booleanPreferencesKey("monitor_cpu_gpu_compact"), false)

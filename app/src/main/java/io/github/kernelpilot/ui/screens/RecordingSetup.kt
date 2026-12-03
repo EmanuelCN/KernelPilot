@@ -32,7 +32,9 @@ import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.RecordingOverlayAppearance
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
+import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.monitor.PerfMonService
+import io.github.kernelpilot.ui.components.OverlayTileRow
 import io.github.kernelpilot.monitor.recording.RecorderStatus
 import io.github.kernelpilot.monitor.recording.RecordingPhase
 import io.github.kernelpilot.ui.components.AppSwitch
@@ -74,6 +76,7 @@ internal fun RecordingOverlayCard(root: RootState, error: String?, onEnable: () 
             }
             Text("Open an app or game and tap Play to record.", style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
+            OverlayTileRow(OverlayTile.RECORDING)
             error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error) }
         }
     }

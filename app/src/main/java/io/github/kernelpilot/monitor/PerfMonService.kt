@@ -1,6 +1,7 @@
 package io.github.kernelpilot.monitor
 
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -24,12 +25,14 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.Trace
 import android.provider.Settings as AndroidSettings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -38,7 +41,6 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.graphics.toArgb
 import io.github.kernelpilot.BuildConfig
-import io.github.kernelpilot.MainActivity
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.Pref
@@ -55,6 +57,7 @@ import io.github.kernelpilot.monitor.recording.RecorderStatus
 import io.github.kernelpilot.monitor.recording.RecordingEnd
 import io.github.kernelpilot.monitor.recording.RecordingPhase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -78,21 +81,26 @@ import kotlin.math.sqrt
 /** Draggable always-on-top monitor. Plain Canvas text keeps its own cost negligible. */
 class PerfMonService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var view: OverlayView? = null
+    private var perfMonWindow: OverlayWindow? = null
+    private var recordingWindow: OverlayWindow? = null
     private lateinit var wm: WindowManager
     private lateinit var notifications: NotificationManager
-    private lateinit var params: WindowManager.LayoutParams
+    private lateinit var appOps: AppOpsManager
     private val interactive = MutableStateFlow(false)
-    private val recordingOverlay = MutableStateFlow(false)
-    private var recordingX: Int? = null
-    private var recordingY: Int? = null
-    private var receiverRegistered = false
-    private var applyConfiguration: (() -> Unit)? = null
+    private var foreground = false
+    private val permissionWatcher = AppOpsManager.OnOpChangedListener { _, _ ->
+        scope.launch {
+            if (!AndroidSettings.canDrawOverlays(this@PerfMonService)) {
+                closeRecording(RecordingEnd.SERVICE_ENDED)
+                closePerfMon()
+                stopSelf()
+            }
+        }
+    }
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             interactive.value = intent.action == Intent.ACTION_SCREEN_ON
-            if (!interactive.value) graph.recorder.stop(RecordingEnd.SCREEN_OFF)
-
+            if (!interactive.value && recordingWindow != null) graph.recorder.stop(RecordingEnd.SCREEN_OFF)
         }
     }
 
@@ -106,50 +114,90 @@ class PerfMonService : Service() {
         interactive.value = getSystemService(PowerManager::class.java).isInteractive
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        receiverRegistered = true
         wm = getSystemService(WindowManager::class.java)
+        appOps = getSystemService(AppOpsManager::class.java)
+        appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, permissionWatcher)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        when (action) {
-            ACTION_START, ACTION_RECORD -> {
-                if (view == null) {
-                    val state = graph.recorder.status.value
-                    val recording = if (action == ACTION_RECORD) NotificationState(state.phase, state.target?.label) else null
-                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(recording),
-                        if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
-                    if (!AndroidSettings.canDrawOverlays(this)) {
-                        stopSelf(startId)
-                        return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_START -> openOverlay(recording = false)
+            ACTION_RECORD -> openOverlay(recording = true)
+            ACTION_STOP -> closePerfMon()
+            ACTION_DISMISS -> {
+                closeRecording(RecordingEnd.SAVED)
+                if (perfMonWindow != null) notifications.notify(NOTIFICATION_ID, notification(null))
+            }
+        }
+        if (perfMonWindow == null && recordingWindow == null) stopSelf(startId)
+        return START_NOT_STICKY
+    }
+
+    private fun openOverlay(recording: Boolean) {
+        if ((if (recording) recordingWindow else perfMonWindow) != null) return
+        val initialNotification = if (recording) recordingNotificationState(graph.recorder.status.value) else null
+        try {
+            if (!foreground) {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(initialNotification),
+                    if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+                foreground = true
+            }
+            if (!AndroidSettings.canDrawOverlays(this)) {
+                Toast.makeText(this, R.string.overlay_tile_permission, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val window = show(recording)
+            if (recording) {
+                recordingWindow = window
+                graph.recorder.attach()
+                window.scope.launch {
+                    graph.recorder.status.map(::recordingNotificationState).distinctUntilChanged().collect {
+                        notifications.notify(NOTIFICATION_ID, notification(it))
                     }
                 }
-                if (action == ACTION_RECORD) {
-                    graph.recorder.attach()
-                    recordingOverlay.value = true
-                } else {
-                    standaloneRunning.value = true
-                }
-                if (view == null) show()
+            } else {
+                perfMonWindow = window
+                standaloneRunning.value = true
+                observePerfMon(window)
             }
-            ACTION_DISMISS -> {
-                if (!standaloneRunning.value) view?.visibility = View.GONE
-                graph.recorder.detach(RecordingEnd.SAVED)
-                recordingOverlay.value = false
-                if (!standaloneRunning.value) stopSelf(startId)
-            }
-            else -> if (view == null) stopSelf(startId)
+        } catch (e: RuntimeException) {
+            Log.w("PerfMonService", "Could not open overlay", e)
+            Toast.makeText(this, R.string.overlay_tile_start_failed, Toast.LENGTH_SHORT).show()
         }
-        return START_NOT_STICKY
+    }
+
+    private fun closePerfMon() {
+        perfMonWindow?.close()
+        perfMonWindow = null
+        standaloneRunning.value = false
+    }
+
+    private fun closeRecording(reason: RecordingEnd) {
+        val window = recordingWindow ?: return
+        window.close()
+        recordingWindow = null
+        graph.recorder.detach(reason)
+    }
+
+    private inner class OverlayWindow(
+        val view: OverlayView,
+        val scope: CoroutineScope,
+        val applyConfiguration: () -> Unit,
+        private val layout: Runnable,
+    ) {
+        fun close() {
+            scope.cancel()
+            view.removeCallbacks(layout)
+            runCatching { wm.removeViewImmediate(view) }
+        }
     }
 
     private data class NotificationState(val phase: RecordingPhase, val app: String?)
 
+    private fun recordingNotificationState(status: RecorderStatus) = NotificationState(status.phase, status.target?.label)
+
     private val openPerfMon by lazy {
-        PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java)
-                .setAction(MainActivity.ACTION_OPEN_PERFMON)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.getActivity(this, 0, OverlayTile.PERF_MON.menuIntent(this),
             PendingIntent.FLAG_IMMUTABLE)
     }
 
@@ -177,11 +225,10 @@ class PerfMonService : Service() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun show() {
+    private fun show(recording: Boolean): OverlayWindow {
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-        params = WindowManager.LayoutParams(
+        val params = WindowManager.LayoutParams(
             (Settings.perfmonWidthDp.default * resources.displayMetrics.density).toInt(),
             (Settings.perfmonHeightDp.default * resources.displayMetrics.density).toInt(), type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT,
@@ -190,20 +237,16 @@ class PerfMonService : Service() {
             setTitle(WINDOW_TITLE)
         }
         val v = OverlayView(this)
-        scope.launch {
-            combine(recordingOverlay, graph.recorder.status) { enabled, recorder ->
-                if (enabled) NotificationState(recorder.phase, recorder.target?.label) else null
-            }.distinctUntilChanged().collect { notifications.notify(NOTIFICATION_ID, notification(it)) }
-        }
         val st = graph.settings
         val prefs = graph.settingsSnapshot.value
         var downX = 0f
         var downY = 0f
         var startX = 0
         var startY = 0
-        var targetX = prefs?.get(Settings.perfmonX.key) ?: Settings.perfmonX.default
-        var targetY = prefs?.get(Settings.perfmonY.key) ?: Settings.perfmonY.default
-        var standalonePosition = targetX to targetY
+        val xPref = if (recording) Settings.recordingX else Settings.perfmonX
+        val yPref = if (recording) Settings.recordingY else Settings.perfmonY
+        var savedX = prefs?.get(xPref.key) ?: xPref.default
+        val savedY = prefs?.get(yPref.key) ?: yPref.default
         var widthDp = widthPreview.value
             ?: prefs?.get(Settings.perfmonWidthDp.key)?.takeIf { it > 0 } ?: Settings.perfmonWidthDp.default
         var heightDp = heightPreview.value
@@ -214,18 +257,16 @@ class PerfMonService : Service() {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var positioned = false
         var scheduled = false
-        var bounds = availableBounds()
+        var bounds = availableBounds(v)
         fun recordingEdgeX() = bounds.width() -
             ((recordingAppearance.widthDp + 8) * resources.displayMetrics.density).toInt()
-        fun positionRecording() {
-            targetX = recordingX ?: recordingEdgeX()
-            targetY = recordingY ?: (resources.displayMetrics.density * 8).toInt()
-        }
+        var targetX = if (recording && savedX < 0) recordingEdgeX() else savedX
+        var targetY = if (recording && savedY < 0) (resources.displayMetrics.density * 8).toInt() else savedY
         val apply = Runnable {
             scheduled = false
             val density = resources.displayMetrics.density
-            val width = ((if (recordingOverlay.value) recordingAppearance.widthDp else widthDp) * density).toInt().coerceIn(1, bounds.width())
-            val height = ((if (recordingOverlay.value) recordingAppearance.heightDp else heightDp) * density).toInt().coerceIn(1, bounds.height())
+            val width = ((if (recording) recordingAppearance.widthDp else widthDp) * density).toInt().coerceIn(1, bounds.width())
+            val height = ((if (recording) recordingAppearance.heightDp else heightDp) * density).toInt().coerceIn(1, bounds.height())
             val x = targetX.coerceIn(0, bounds.width() - width)
             val y = targetY.coerceIn(0, bounds.height() - height)
             if (x != params.x || y != params.y || width != params.width || height != params.height) {
@@ -233,7 +274,7 @@ class PerfMonService : Service() {
                 params.y = y
                 params.width = width
                 params.height = height
-                if (view === v) wm.updateViewLayout(v, params)
+                if (v.isAttachedToWindow) wm.updateViewLayout(v, params)
             }
         }
         fun scheduleLayout() {
@@ -242,9 +283,9 @@ class PerfMonService : Service() {
                 v.postOnAnimation(apply)
             }
         }
-        applyConfiguration = {
-            bounds = availableBounds()
-            if (recordingOverlay.value && recordingX == null && !dragging) targetX = recordingEdgeX()
+        val applyConfiguration = {
+            bounds = availableBounds(v)
+            if (recording && savedX < 0 && !dragging) targetX = recordingEdgeX()
             scheduleLayout()
         }
         v.setOnTouchListener { _, e ->
@@ -262,7 +303,7 @@ class PerfMonService : Service() {
                 }
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (dragging) {
                     moved = moved || maxOf(kotlin.math.abs(e.rawX - downX), kotlin.math.abs(e.rawY - downY)) >= touchSlop
-                    if (moved || !recordingOverlay.value) {
+                    if (moved || !recording) {
                         targetX = startX + (e.rawX - downX).toInt()
                         targetY = startY + (e.rawY - downY).toInt()
                     }
@@ -275,14 +316,11 @@ class PerfMonService : Service() {
                         targetY = params.y
                         val x = targetX
                         val y = targetY
-                        if (!moved && recordingOverlay.value) v.performClick()
+                        if (!moved && recording) v.performClick()
                         if (x != startX || y != startY) {
-                            if (recordingOverlay.value) {
-                                recordingX = x
-                                recordingY = y
-                            } else {
-                                standalonePosition = x to y
-                                scope.launch { st.setPerfMonPosition(x, y) }
+                            savedX = x
+                            graph.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                if (recording) st.setRecordingPosition(x, y) else st.setPerfMonPosition(x, y)
                             }
                         }
                     }
@@ -295,12 +333,10 @@ class PerfMonService : Service() {
             }
             true
         }
-        v.setOnClickListener { if (recordingOverlay.value) graph.recorder.toggle() }
         v.perfMonBackgroundOpacity =
             windowOpacity(opacityPreview.value ?: prefs?.get(Settings.perfmonOpacity.key) ?: Settings.perfmonOpacity.default)
-        val recording = recordingOverlay.value
         if (recording) {
-            positionRecording()
+            v.setOnClickListener { graph.recorder.toggle() }
             v.fpsOnly = recordingAppearance.fpsOnly
             v.recordingBackgroundOpacity = recordingAppearance.opacity
             v.recording = graph.recorder.status.value
@@ -309,82 +345,72 @@ class PerfMonService : Service() {
         v.visibility = if (interactive.value) View.VISIBLE else View.GONE
         apply.run()
         wm.addView(v, params)
-        view = v
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope.launch { interactive.collect { visible -> v.visibility = if (visible) View.VISIBLE else View.GONE } }
         scope.launch {
-            combine(interactive, recordingOverlay, standaloneRunning) { screenOn, recorder, monitor ->
-                screenOn && (recorder || monitor)
-            }.distinctUntilChanged().collect { visible -> v.visibility = if (visible) View.VISIBLE else View.GONE }
+            val (x, y) = st.observe { prefs ->
+                (prefs[xPref.key] ?: xPref.default) to (prefs[yPref.key] ?: yPref.default)
+            }.first()
+            if (!positioned) {
+                savedX = x
+                targetX = if (recording && x < 0) recordingEdgeX() else x
+                targetY = if (recording && y < 0) (resources.displayMetrics.density * 8).toInt() else y
+                scheduleLayout()
+            }
         }
-        scope.launch {
-            combine(recordingOverlay, graph.recorder.status) { active, state -> state.takeIf { active } }
-                .collect { state ->
-                    val changedMode = (state == null) != (v.recording == null)
-                    v.recording = state
-                    v.isClickable = state != null
-                    if (changedMode) {
-                        if (state != null) positionRecording() else {
-                            targetX = standalonePosition.first
-                            targetY = standalonePosition.second
-                        }
-                        v.removeCallbacks(apply)
-                        apply.run()
+
+        if (recording) {
+            scope.launch { graph.recorder.status.collect { v.recording = it } }
+            scope.launch {
+                combine(graph.settingsSnapshot, recordingAppearancePreview) { _, _ ->
+                    currentRecordingAppearance(graph.settingsSnapshot.value)
+                }.distinctUntilChanged().collect { next ->
+                    val resized = next.widthDp != recordingAppearance.widthDp || next.heightDp != recordingAppearance.heightDp
+                    recordingAppearance = next
+                    v.fpsOnly = next.fpsOnly
+                    v.recordingBackgroundOpacity = next.opacity
+                    if (resized) {
+                        if (savedX < 0 && !dragging) targetX = recordingEdgeX()
+                        scheduleLayout()
                     }
                 }
-        }
-        scope.launch {
-            val saved = st.observe { prefs ->
-                (prefs[Settings.perfmonX.key] ?: Settings.perfmonX.default) to
-                    (prefs[Settings.perfmonY.key] ?: Settings.perfmonY.default)
-            }.first()
-            if (!positioned) standalonePosition = saved
-            if (!positioned && !recordingOverlay.value) {
-                targetX = saved.first
-                targetY = saved.second
-                scheduleLayout()
             }
-        }
-        scope.launch {
-            val size = st.observe { prefs ->
-                (prefs[Settings.perfmonWidthDp.key] ?: Settings.perfmonWidthDp.default).takeIf { it > 0 } to
-                    (prefs[Settings.perfmonHeightDp.key] ?: Settings.perfmonHeightDp.default).takeIf { it > 0 }
-            }
-            combine(size, widthPreview, heightPreview) { (w, h), previewW, previewH ->
-                (previewW ?: w ?: Settings.perfmonWidthDp.default) to
-                    (previewH ?: h ?: Settings.perfmonHeightDp.default)
-            }.distinctUntilChanged().collect { (w, h) ->
-                widthDp = w
-                heightDp = h
-                scheduleLayout()
-            }
-        }
-        scope.launch {
-            combine(graph.settingsSnapshot, recordingAppearancePreview) { _, _ ->
-                // Read the latest pair so releasing a draft cannot expose an older saved value.
-                currentRecordingAppearance(graph.settingsSnapshot.value)
-            }.distinctUntilChanged().collect { next ->
-                val resized = next.widthDp != recordingAppearance.widthDp || next.heightDp != recordingAppearance.heightDp
-                recordingAppearance = next
-                v.fpsOnly = next.fpsOnly
-                v.recordingBackgroundOpacity = next.opacity
-                if (resized && recordingOverlay.value) {
-                    if (recordingX == null && !dragging) targetX = recordingEdgeX()
+        } else {
+            scope.launch {
+                val size = st.observe { prefs ->
+                    (prefs[Settings.perfmonWidthDp.key] ?: Settings.perfmonWidthDp.default).takeIf { it > 0 } to
+                        (prefs[Settings.perfmonHeightDp.key] ?: Settings.perfmonHeightDp.default).takeIf { it > 0 }
+                }
+                combine(size, widthPreview, heightPreview) { (w, h), previewW, previewH ->
+                    (previewW ?: w ?: Settings.perfmonWidthDp.default) to
+                        (previewH ?: h ?: Settings.perfmonHeightDp.default)
+                }.distinctUntilChanged().collect { (w, h) ->
+                    widthDp = w
+                    heightDp = h
                     scheduleLayout()
                 }
             }
-        }
-        scope.launch {
-            combine(st.flow(Settings.perfmonOpacity), opacityPreview) { saved, preview ->
-                windowOpacity(preview ?: saved)
-            }.distinctUntilChanged().collect { v.perfMonBackgroundOpacity = it }
+            scope.launch {
+                combine(st.flow(Settings.perfmonOpacity), opacityPreview) { saved, preview ->
+                    windowOpacity(preview ?: saved)
+                }.distinctUntilChanged().collect { v.perfMonBackgroundOpacity = it }
+            }
         }
         scope.launch {
             combine(st.flow(Settings.dynamicColor), st.flow(Settings.theme), ::Pair).collectLatest { (dynamic, theme) ->
                 v.setPalette(dynamic, theme)
             }
         }
+        return OverlayWindow(v, scope, applyConfiguration, apply)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun observePerfMon(window: OverlayWindow) {
+        val scope = window.scope
+        val st = graph.settings
         val config = st.observe(::overlayConfig).distinctUntilChanged()
-        val visibleConfig = combine(config, interactive, recordingOverlay, standaloneRunning) { cfg, on, recording, monitor ->
-            cfg.takeIf { on && !recording && monitor }
+        val visibleConfig = combine(config, interactive) { cfg, on ->
+            cfg.takeIf { on }
         }.distinctUntilChanged()
         val cadence = st.flow(Settings.refreshMs).map { it.coerceAtLeast(250) }.distinctUntilChanged()
         val fps = MutableStateFlow<Float?>(null)
@@ -446,24 +472,16 @@ class PerfMonService : Service() {
         }.distinctUntilChanged()
         scope.launch {
             combine(rows, fpsRow) { values, rate -> if (rate == null) values else values + rate }.collect {
-                if (interactive.value && !recordingOverlay.value) v.lines = it
-            }
-        }
-        scope.launch {
-            interactive.collectLatest { on ->
-                if (on) while (isActive) {
-                    if (!AndroidSettings.canDrawOverlays(this@PerfMonService)) stopSelf()
-                    delay(5000)
-                }
+                if (interactive.value) window.view.lines = it
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun availableBounds(): Rect {
+    private fun availableBounds(view: View): Rect {
         if (Build.VERSION.SDK_INT < 30) {
             val frame = Rect()
-            view?.getWindowVisibleDisplayFrame(frame)
+            if (view.isAttachedToWindow) view.getWindowVisibleDisplayFrame(frame)
             if (!frame.isEmpty) return frame
             return Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
         }
@@ -477,16 +495,16 @@ class PerfMonService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applyConfiguration?.invoke()
+        perfMonWindow?.applyConfiguration?.invoke()
+        recordingWindow?.applyConfiguration?.invoke()
     }
 
     override fun onDestroy() {
-        standaloneRunning.value = false
-        if (receiverRegistered) unregisterReceiver(screenReceiver)
-        if (recordingOverlay.value) graph.recorder.detach(RecordingEnd.SERVICE_ENDED)
-        view?.let { runCatching { wm.removeViewImmediate(it) } }
-        applyConfiguration = null
         scope.cancel()
+        appOps.stopWatchingMode(permissionWatcher)
+        unregisterReceiver(screenReceiver)
+        closeRecording(RecordingEnd.SERVICE_ENDED)
+        closePerfMon()
         super.onDestroy()
     }
 
@@ -714,6 +732,7 @@ class PerfMonService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 40
         private const val ACTION_START = "io.github.kernelpilot.START_PERFMON"
+        private const val ACTION_STOP = "io.github.kernelpilot.STOP_PERFMON"
         private const val ACTION_RECORD = "io.github.kernelpilot.RECORD_PERFORMANCE"
         private const val ACTION_DISMISS = "io.github.kernelpilot.DISMISS_RECORDER"
         internal const val WINDOW_TITLE = "KernelPilot PerfMon"
@@ -863,8 +882,7 @@ class PerfMonService : Service() {
 
         fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, PerfMonService::class.java).setAction(ACTION_START))
         fun stop(ctx: Context) {
-            standaloneRunning.value = false
-            if (!graph.recorder.status.value.enabled) ctx.stopService(Intent(ctx, PerfMonService::class.java))
+            ctx.startService(Intent(ctx, PerfMonService::class.java).setAction(ACTION_STOP))
         }
 
         internal fun enableRecordingOverlay(ctx: Context) = ContextCompat.startForegroundService(

@@ -52,6 +52,19 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".monitor.OverlayTileActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:taskAffinity=""
+            android:theme="@style/Theme.KernelPilot.Tile">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.flash-log"
@@ -96,6 +109,19 @@
         <receiver android:name=".scripts.ScriptTilesUpdated" android:exported="false">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
+
+        <service android:name=".monitor.PerfMonTileService" android:exported="true"
+            android:icon="@drawable/ic_qs_perfmon" android:label="@string/perfmon_qs_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+        <service android:name=".monitor.RecordingTileService" android:exported="true"
+            android:icon="@drawable/ic_qs_recording" android:label="@string/recording_qs_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
 
         <!-- Keep the original three component names and defaults for in-place upgrades. -->
         <service android:name=".scripts.ScriptTile1" android:exported="true"
