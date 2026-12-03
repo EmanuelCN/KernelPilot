@@ -168,4 +168,104 @@ class SamsungGedTest {
         assertEquals(List(2) { WriteOutcome.Applied("700000") } +
             listOf(WriteOutcome.Applied("955000"), WriteOutcome.Applied("850000")), results)
     }
+
+    @Test fun usesIndependentGedBottomFloorThatSurvivesPowerHalResets() = runTest {
+        samsungNodes()
+        gedNodes()
+        val gedBridge = "/proc/ged"
+        val bottomFreq = "/sys/module/ged/parameters/gpu_bottom_freq"
+        val helper = File(kernel.root, "libkernelpilot_ged.so").apply { writeText("") }
+        kernel.file(gedBridge, "").file(bottomFreq, "390000").file(floor, "3").file(minClock, "390000")
+
+        val gedCalls = mutableListOf<Int>()
+        var overrideBottom: String? = null
+        var failHelper = false
+        val helperPrefix = "${q(helper.absolutePath)} boost-gpu-freq "
+        val shell = HostShell { script ->
+            if (script.startsWith(helperPrefix)) {
+                val level = script.removePrefix(helperPrefix).trim().toInt()
+                gedCalls += level
+                if (failHelper) return@HostShell "echo 'GED bridge rejected boost request (1)' >&2; exit 1"
+                val oppIdx = (opps.size - 1) - level
+                val khz = overrideBottom ?: opps[oppIdx]
+                val custKhz = opps[kernel.read(floor).toInt()].toLong()
+                val effective = maxOf(khz.toLong(), custKhz).toString()
+                return@HostShell write(bottomFreq, khz) + "\n" + write(minClock, effective)
+            }
+            val maxIndex = opps.indexOfFirst { script == write(maxClock, it) }
+            if (maxIndex >= 0) {
+                writes += maxClock to opps[maxIndex]
+                return@HostShell write(ceiling, maxIndex.toString())
+            }
+            script
+        }
+
+        val io = kernel.io(shell, direct = false, gedExecutable = helper)
+        val nodes = requireNotNull(Gpu.discover(io))
+        val specs = Gpu.controlSpecs(io, nodes)
+        val repo = TunableRepository(io)
+        suspend fun live() = repo.load(specs).associateBy { it.spec.id }
+
+        val initial = live()
+        val min = initial.getValue("gpu.min").spec
+        val max = initial.getValue("gpu.max").spec
+        assertEquals(Availability.WRITABLE, initial.getValue("gpu.min").availability)
+        assertTrue(min.allowBoot && max.allowBoot)
+        assertEquals("390000", initial.getValue("gpu.min").value)
+
+        // Setting 850 MHz (opp index 1 of 4) sends inverted level (3 - 1 = 2) via /proc/ged.
+        assertEquals(WriteOutcome.Applied("850000"), repo.apply(min, "850000"))
+        assertEquals(listOf(2), gedCalls)
+        assertEquals("850000", kernel.read(bottomFreq))
+        assertEquals("850000", kernel.read(minClock))
+        assertEquals("3", kernel.read(floor))
+
+        // Simulate PowerHAL boost (opp 0 = 955 MHz) followed by release (opp 3 = 390 MHz):
+        // g_bottom_freq_id keeps the user's 850 MHz floor intact and max control compares against it.
+        kernel.file(floor, "0").file(minClock, "955000")
+        assertEquals("850000", live().getValue("gpu.min").value)
+        assertEquals("955000", live().getValue("gpu.effective.min").value)
+        assertEquals(WriteOutcome.Applied("850000"), repo.apply(max, "850000"))
+        assertTrue(repo.apply(max, "700000") is WriteOutcome.Failed)
+
+        kernel.file(floor, "3").file(minClock, "850000")
+        assertEquals("850000", live().getValue("gpu.min").value)
+        assertEquals("850000", live().getValue("gpu.effective.min").value)
+
+        // Clearing back to lowest freq sends level 0.
+        assertEquals(WriteOutcome.Applied("390000"), repo.apply(min, "390000"))
+        assertEquals(listOf(2, 0), gedCalls)
+        assertEquals("390000", kernel.read(bottomFreq))
+
+        // Boot/profile applyAll preserves raise and lower ordering across max and min.
+        assertEquals(WriteOutcome.Applied("955000"), repo.apply(max, "955000"))
+        val ordered = mutableListOf<WriteOutcome>()
+        repo.applyAll(listOf(max to "700000", min to "700000")) { _, res -> ordered += res }
+        repo.applyAll(listOf(min to "850000", max to "955000")) { _, res -> ordered += res }
+        assertEquals(
+            listOf(
+                WriteOutcome.Applied("700000"), WriteOutcome.Applied("700000"),
+                WriteOutcome.Applied("955000"), WriteOutcome.Applied("850000"),
+            ),
+            ordered,
+        )
+
+        // Overridden readback and ioctl errors are reported cleanly.
+        overrideBottom = "700000"
+        assertEquals(WriteOutcome.Overridden("850000", "700000"), repo.apply(min, "850000"))
+        overrideBottom = null
+        failHelper = true
+        assertEquals(WriteOutcome.Failed("GED bridge rejected boost request (1)", 1), repo.apply(min, "850000"))
+
+        // Non-root exposes NEEDS_ROOT; invalid gpu_bottom_freq falls back to gpu_min_clock.
+        val noRootIo = kernel.io(HostShell(root = false), direct = true, gedExecutable = helper)
+        val noRootMin = TunableRepository(noRootIo).load(Gpu.controlSpecs(noRootIo, nodes)).single { it.spec.id == "gpu.min" }
+        assertEquals(Availability.NEEDS_ROOT, noRootMin.availability)
+        assertEquals("700000", noRootMin.value)
+
+        kernel.file(bottomFreq, "0")
+        val fallbackMin = Gpu.controlSpecs(io, nodes).single { it.id == "gpu.min" }
+        assertTrue(fallbackMin.requiresWritablePath)
+        assertFalse(shell.log.any { "chmod" in it })
+    }
 }

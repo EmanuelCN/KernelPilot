@@ -227,4 +227,215 @@ class MediaTekCompatibilityTest {
         assertTrue(MediaTek.ppmSpecs(io).filter { it.path == status }.all { it.readOnly })
         assertNull(MediaTek.ppmSpecs(io).firstOrNull { it.path == dump })
     }
+
+    @Test fun gedKpiToggleSwitchesTimerBasedAndForceLoadingBaseAcrossGenerations() = runTest {
+        val kpi = "/sys/module/ged/parameters/is_GED_KPI_enabled"
+        val timer = "/sys/module/ged/parameters/g_gpu_timer_based_emu"
+        val forceLb = "/sys/kernel/ged/hal/force_loading_base"
+
+        // 6.1 / 6.6 (Rothko MT6989 / Goya): force_loading_base uses 1/0.
+        kernel.file(kpi, "1").file(timer, "0").file(forceLb, "force_loading_base is disabled")
+        var honorTimer = true
+        val shell = HostShell { script ->
+            when {
+                script.startsWith("printf ") && script.endsWith("$forceLb'") -> {
+                    val state = if ("'0'" in script) "force_loading_base is disabled" else "force_loading_base is enabled"
+                    "printf '%s\\n' '$state' > ${q("${kernel.root}$forceLb")}"
+                }
+                script.startsWith("printf ") && script.endsWith("$timer'") && !honorTimer -> "true"
+                else -> script
+            }
+        }
+        val io = kernel.io(shell)
+        val repo = TunableRepository(io)
+        val spec = MediaTek.specs(io).single { it.id == "mtk.ged.kpi" }
+        assertEquals("1", repo.load(listOf(spec)).single().value)
+        assertEquals(WriteOutcome.Applied("0"), repo.apply(spec, "0"))
+        assertEquals("0", kernel.read(kpi))
+        assertEquals("1", kernel.read(timer))
+        assertEquals("force_loading_base is enabled", kernel.read(forceLb))
+        assertEquals("0", repo.load(listOf(spec)).single().value)
+
+        // Re-enabling restores is_GED_KPI_enabled, force_loading_base, and g_gpu_timer_based_emu.
+        assertEquals(WriteOutcome.Applied("1"), repo.apply(spec, "1"))
+        assertEquals("1", kernel.read(kpi))
+        assertEquals("0", kernel.read(timer))
+        assertEquals("force_loading_base is disabled", kernel.read(forceLb))
+        assertEquals("1", repo.load(listOf(spec)).single().value)
+
+        // Stale partial state (KPI=0 while timer policy still active) reports active until all nodes switch.
+        kernel.file(kpi, "0").file(timer, "0").file(forceLb, "force_loading_base is disabled")
+        assertEquals("1", repo.load(listOf(spec)).single().value)
+        honorTimer = false
+        assertEquals(WriteOutcome.Overridden("0", "1"), repo.apply(spec, "0"))
+
+        // 6.12 (Warhol): force_loading_base requires 256 (bit 8) instead of 1, and MFRC active state is untouched.
+        honorTimer = true
+        kernel.file(kpi, "1").file(timer, "0").file(forceLb, "force_loading_base & MFRC dvfs policy is disabled")
+        val warholShell = HostShell { script ->
+            if (script.startsWith("printf ") && script.endsWith("$forceLb'")) {
+                val state = when {
+                    "'256'" in script -> "force_loading_base is enabled"
+                    "'0'" in script -> "force_loading_base & MFRC dvfs policy is disabled"
+                    else -> ""
+                }
+                "printf '%s\\n' '$state' > ${q("${kernel.root}$forceLb")}"
+            } else script
+        }
+        val warholIo = kernel.io(warholShell)
+        val warholRepo = TunableRepository(warholIo)
+        val warholSpec = MediaTek.specs(warholIo).single { it.id == "mtk.ged.kpi" }
+        assertEquals(WriteOutcome.Applied("0"), warholRepo.apply(warholSpec, "0"))
+        assertTrue(warholShell.log.any { "'256' > " in it && it.endsWith("$forceLb'") })
+        assertEquals("force_loading_base is enabled", kernel.read(forceLb))
+        assertEquals(WriteOutcome.Applied("1"), warholRepo.apply(warholSpec, "1"))
+        assertEquals("force_loading_base & MFRC dvfs policy is disabled", kernel.read(forceLb))
+
+        // Active MFRC mode must not be overwritten.
+        kernel.file(kpi, "1").file(timer, "0").file(forceLb, "MFRC dvfs policy is enabled , MFRC dvfs margin 20")
+        val mfrcSpec = MediaTek.specs(warholIo).single { it.id == "mtk.ged.kpi" }
+        assertEquals(WriteOutcome.Applied("0"), warholRepo.apply(mfrcSpec, "0"))
+        assertEquals("MFRC dvfs policy is enabled , MFRC dvfs margin 20", kernel.read(forceLb))
+        assertEquals("1", kernel.read(timer))
+        assertEquals("0", kernel.read(kpi))
+
+        // Legacy 4.14 without ENABLE_TIMER_BACKUP boots with KPI=1 and timer_based_emu=1.
+        File(kernel.root, forceLb.removePrefix("/")).delete()
+        kernel.file(kpi, "1").file(timer, "1")
+        val legacySpec = MediaTek.specs(kernel.io()).single { it.id == "mtk.ged.kpi" }
+        assertEquals("1", TunableRepository(kernel.io()).load(listOf(legacySpec)).single().value)
+    }
+
+    @Test fun fixedGpuFrequencyHandlesActiveCapsDualIndexFallbackAndLegacyV2Strings() = runTest {
+        val fixed = "/proc/gpufreqv2/fix_target_opp_index"
+        val disabledDual = "[GPUFREQ-DEBUG] fix GPU/STACK OPP index is disabled"
+        kernel.file(MediaTek.OPP, """
+            [00] freq: 1352000, volt:  90000, vsram:  75000
+            [01] freq: 1352000, volt:  90000, vsram:  75000
+            [02] freq:  520000, volt:  60000, vsram:  75000
+            [03] freq:  260000, volt:  50000, vsram:  75000
+        """.trimIndent())
+            .file(MediaTek.STACK_OPP, """
+                [00] freq: 1300000, volt:  85000, vsram:  75000
+                [01] freq:  988000, volt:  75000, vsram:  75000
+                [02] freq:  260000, volt:  50000, vsram:  75000
+                [03] freq:  260000, volt:  50000, vsram:  75000
+            """.trimIndent())
+            .file(count, "4")
+            .file(ceiling, "1") // Active vendor/user ceiling must not block DVFS_FIX_OPP.
+            .file("/sys/module/ged/parameters/gpu_cust_upbound_freq", "988000")
+            .file(fixed, disabledDual)
+
+        // Simulate a dual-buck driver that requires "<gpu> <stack>" (and "-1 -1" to release).
+        val dualOnlyShell = HostShell { script ->
+            if (script.startsWith("printf ") && script.endsWith("$fixed'")) {
+                when {
+                    "'1 1' > " in script -> "printf '%s\\n' '[GPUFREQ-DEBUG] fix GPU/STACK OPP index: 1/1' > ${q("${kernel.root}$fixed")}"
+                    "'-1 -1' > " in script -> "printf '%s\\n' '$disabledDual' > ${q("${kernel.root}$fixed")}"
+                    else -> "exit 22"
+                }
+            } else script
+        }
+        val io = kernel.io(dualOnlyShell)
+        val repo = TunableRepository(io)
+        val lock = MediaTek.specs(io).single { it.id == "mtk.gpu.fixed" }
+        assertEquals("1300 MHz", lock.valueLabels["0"])
+        assertEquals("988 MHz", lock.valueLabels["1"])
+        assertEquals("260 MHz (GPU 520 MHz)", lock.valueLabels["2"])
+        assertEquals("260 MHz (GPU 260 MHz)", lock.valueLabels["3"])
+
+        assertEquals(WriteOutcome.Applied("1"), repo.apply(lock, "1"))
+        assertTrue(dualOnlyShell.log.any { "'1 1' > " in it && it.endsWith("$fixed'") })
+        assertEquals(WriteOutcome.Applied("-1"), repo.apply(lock, "-1"))
+        assertTrue(dualOnlyShell.log.any { "'-1 -1' > " in it && it.endsWith("$fixed'") })
+
+        // Shorter GPU table than STACK table clamps GPU OPP index directly to avoid EINVAL.
+        kernel.file(MediaTek.OPP, "[00] freq: 1352000, volt: 90000\n[01] freq: 780000, volt: 70000")
+            .file(fixed, disabledDual)
+        val clampShell = HostShell { script ->
+            if (script.startsWith("printf ") && script.endsWith("$fixed'") && "'1 3' > " in script) {
+                "printf '%s\\n' '[GPUFREQ-DEBUG] fix GPU/STACK OPP index: 1/3' > ${q("${kernel.root}$fixed")}"
+            } else script
+        }
+        val clampIo = kernel.io(clampShell)
+        val clampLock = MediaTek.specs(clampIo).single { it.id == "mtk.gpu.fixed" }
+        assertEquals(WriteOutcome.Applied("3"), TunableRepository(clampIo).apply(clampLock, "3"))
+        assertTrue(clampShell.log.any { "'1 3' > " in it && it.endsWith("$fixed'") })
+
+        // 5.15 (corot) uses "[GPUFREQ-DEBUG] fix OPP index is disabled".
+        File(kernel.root, MediaTek.STACK_OPP.removePrefix("/")).delete()
+        kernel.file(fixed, "[GPUFREQ-DEBUG] fix OPP index is disabled")
+        val corotShell = HostShell { script ->
+            if (script.startsWith("printf ") && script.endsWith("$fixed'")) {
+                val out = if ("'-1'" in script) "[GPUFREQ-DEBUG] fix OPP index is disabled" else "[GPUFREQ-DEBUG] fix OPP index: 1"
+                "printf '%s\\n' '$out' > ${q("${kernel.root}$fixed")}"
+            } else script
+        }
+        val corotIo = kernel.io(corotShell)
+        val corotLock = MediaTek.specs(corotIo).single { it.id == "mtk.gpu.fixed" }
+        assertEquals(WriteOutcome.Applied("1"), TunableRepository(corotIo).apply(corotLock, "1"))
+        assertEquals(WriteOutcome.Applied("-1"), TunableRepository(corotIo).apply(corotLock, "-1"))
+    }
+
+    @Test fun legacyGedUsesIndependentBottomFloorWhenGedBridgeIsAvailable() = runTest {
+        val opps = listOf("950000", "850000", "299000")
+        val helper = File(kernel.root, "libkernelpilot_ged.so").apply { writeText("") }
+        kernel.file(floor, "2", writable = false)
+            .file(ceiling, "0")
+            .file(count, "3")
+            .file("/sys/module/ged/parameters/gpu_cust_boost_freq", "299000")
+            .file("/sys/module/ged/parameters/gpu_cust_upbound_freq", "950000")
+            .file(MediaTek.GED_BRIDGE, "")
+            .file(MediaTek.BOTTOM_KHZ, "299000")
+            .file(MediaTek.LEGACY_OPP, """
+                [0] freq = 950000, volt = 81875, vsram = 91875, gpufreq_power = 1435
+                [1] freq = 850000, volt = 70000, vsram = 85000, gpufreq_power = 1005
+                [2] freq = 299000, volt = 61250, vsram = 85000, gpufreq_power = 242
+            """.trimIndent())
+
+        val gedCalls = mutableListOf<Int>()
+        val helperPrefix = "${q(helper.absolutePath)} boost-gpu-freq "
+        val capKhzPath = "/sys/module/ged/parameters/gpu_cust_upbound_freq"
+        val shell = HostShell { script ->
+            if (script.startsWith(helperPrefix)) {
+                val level = script.removePrefix(helperPrefix).trim().toInt()
+                gedCalls += level
+                val khz = opps[(opps.size - 1) - level]
+                return@HostShell "printf '%s\\n' ${q(khz)} > ${q("${kernel.root}${MediaTek.BOTTOM_KHZ}")}"
+            }
+            if (script.startsWith("printf ") && script.endsWith("$ceiling'")) {
+                val idx = opps.indices.firstOrNull { "'$it' > " in script }
+                if (idx != null) {
+                    return@HostShell "$script && printf '%s\\n' ${q(opps[idx])} > ${q("${kernel.root}$capKhzPath")}"
+                }
+            }
+            script
+        }
+        val io = kernel.io(shell, gedExecutable = helper)
+        val repo = TunableRepository(io)
+        val specs = MediaTek.specs(io).associateBy { it.id }
+        val floorSpec = specs.getValue("mtk.ged.floor")
+        val capSpec = specs.getValue("mtk.ged.cap")
+
+        assertEquals("2", repo.load(listOf(floorSpec)).single().value)
+        assertEquals(WriteOutcome.Applied("1"), repo.apply(floorSpec, "1"))
+        assertEquals(listOf(1), gedCalls)
+        assertEquals("850000", kernel.read(MediaTek.BOTTOM_KHZ))
+
+        // Transient PowerHAL boost/reset on custom_boost_gpu_freq neither resets the floor nor blocks cap.
+        assertTrue(File(kernel.root, floor.removePrefix("/")).setWritable(true))
+        kernel.file(floor, "0", writable = false)
+            .file("/sys/module/ged/parameters/gpu_cust_boost_freq", "950000")
+        assertEquals("1", repo.load(listOf(floorSpec)).single().value)
+        assertEquals(WriteOutcome.Applied("1"), repo.apply(capSpec, "1"))
+        assertTrue(repo.apply(capSpec, "2") is WriteOutcome.Failed)
+
+        assertTrue(File(kernel.root, floor.removePrefix("/")).setWritable(true))
+        kernel.file(floor, "2", writable = false)
+            .file("/sys/module/ged/parameters/gpu_cust_boost_freq", "299000")
+        assertEquals("1", repo.load(listOf(floorSpec)).single().value)
+        assertEquals(WriteOutcome.Applied("2"), repo.apply(floorSpec, "2"))
+        assertEquals(listOf(1, 0), gedCalls)
+        assertFalse(shell.log.any { "chmod" in it })
+    }
 }

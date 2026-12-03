@@ -77,9 +77,12 @@ limiter can set a minimum or maximum frequency separately from a fixed
 clock.
 
 Samsung's MediaTek GED variant exposes kHz requests with indexed
-readback. The app verifies the request against the working OPP table.
-Effective limits can differ where the GPU driver or vendor power
-policy applies additional votes.
+readback. When `/proc/ged` and `/sys/module/ged/parameters/gpu_bottom_freq`
+are present, legacy GED minimum-frequency controls use the independent GED
+bottom-frequency floor (`GED_BRIDGE_COMMAND_BOOST_GPU_FREQ`) so vendor
+PowerHAL boosts on `custom_boost_gpu_freq` do not reset the user floor while
+max and thermal ceilings still apply. Effective limits can differ where the
+GPU driver or vendor power policy applies additional votes.
 
 ## MediaTek PPM
 

@@ -216,7 +216,17 @@ val buildBootctlHelper = tasks.register<BuildNativePie>("buildBootctlHelper") {
     libraries.set(layout.buildDirectory.dir("generated/bootctlHelper"))
 }
 
+val buildGedHelper = tasks.register<BuildNativePie>("buildGedHelper") {
+    source.set(layout.projectDirectory.file("src/main/cpp/ged_ioctl.cpp"))
+    binaryName.set("libkernelpilot_ged.so")
+    extraArgs.set(emptyList())
+    ndk.set(androidComponents.sdkComponents.ndkDirectory)
+    toolchainVersion.set(android.ndkVersion)
+    libraries.set(layout.buildDirectory.dir("generated/gedHelper"))
+}
+
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildNativePie::libraries)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildBootctlHelper, BuildNativePie::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildGedHelper, BuildNativePie::libraries)
 }

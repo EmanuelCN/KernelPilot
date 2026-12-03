@@ -52,7 +52,10 @@ class KernelIo(
     private val readTimeoutMs: Long = READ_TIMEOUT_MS,
     private val unverifiedTimeoutMs: Long = UNVERIFIED_TIMEOUT_MS,
     monitorExecutable: File? = null,
+    private val gedExecutable: File? = null,
 ) {
+
+    internal val hasGedHelper: Boolean get() = gedExecutable != null
 
     private val shellTextPaths = TEXT_READ_PATHS.joinToString("|") { "*MIRBSD*:${q(prefix)}$it" }
 
@@ -638,6 +641,21 @@ class KernelIo(
         writeError(value, script)?.let { return it }
         val readback = fresh { readMany(listOf(path), bounded = true, classified = true)[path] }
         return WriteOutcome.Requested(value, readback?.let(parse))
+    }
+
+    /**
+     * Sets the independent GED bottom-frequency floor via /proc/ged ioctl
+     * (`GED_BRIDGE_COMMAND_BOOST_GPU_FREQ`), leaving `custom_boost_gpu_freq` to vendor services.
+     */
+    internal suspend fun writeGedBottomFloor(
+        level: Int, expected: String, readback: suspend () -> String?,
+    ): WriteOutcome {
+        require(level >= 0) { "GED bottom-floor level must be non-negative" }
+        val helper = gedExecutable ?: return WriteOutcome.Failed("GED bridge helper is unavailable")
+        writeError(expected, "${q(helper.absolutePath)} boost-gpu-freq $level")?.let { return it }
+        val actual = fresh { readback() }
+            ?: return WriteOutcome.Failed("Kernel did not provide a verifiable value")
+        return if (actual == expected) WriteOutcome.Applied(actual) else WriteOutcome.Overridden(expected, actual)
     }
 
     /** GED has a store handler even when another tuner removed all the write bits. */

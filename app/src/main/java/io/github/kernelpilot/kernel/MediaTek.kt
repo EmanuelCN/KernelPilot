@@ -15,21 +15,25 @@ object MediaTek {
     private const val FIX = "/proc/gpufreqv2/fix_target_opp_index"
     internal const val LEGACY_OPP = "/proc/gpufreq/gpufreq_opp_dump"
     private const val LEGACY_FIX = "/proc/gpufreq/gpufreq_opp_freq"
+    internal const val GED_BRIDGE = "/proc/ged"
+    internal const val BOTTOM_KHZ = "/sys/module/ged/parameters/gpu_bottom_freq"
     private const val FLOOR_KHZ = "/sys/module/ged/parameters/gpu_cust_boost_freq"
     private const val CAP_KHZ = "/sys/module/ged/parameters/gpu_cust_upbound_freq"
-    private val frequencyNodes = listOf(OPP, STACK_OPP, FIX, LEGACY_OPP, LEGACY_FIX, FLOOR_KHZ, CAP_KHZ)
+    private val frequencyNodes = listOf(OPP, STACK_OPP, FIX, LEGACY_OPP, LEGACY_FIX, BOTTOM_KHZ, FLOOR_KHZ, CAP_KHZ)
     private const val FBT = "/sys/kernel/fpsgo/fbt/enable_ceiling"
     private const val PPM = "/proc/ppm/enabled"
     private const val POLICIES = "/proc/ppm/policy_status"
     private val fpsgo = listOf("/sys/kernel/fpsgo/common/force_onoff", "/sys/kernel/debug/fpsgo/common/force_onoff")
     private val policyRow = Regex("""^\[(\d+)\]\s+(PPM_POLICY_[A-Z0-9_]+):\s+(enabled|disabled)$""")
     private val kpi = "/sys/module/ged/parameters/is_GED_KPI_enabled"
+    private const val TIMER_BASED_EMU = "/sys/module/ged/parameters/g_gpu_timer_based_emu"
+    private val forceLoadingBase = hal.map { "$it/force_loading_base" }
     private val dcs = hal.map { "$it/dcs_mode" }
     private val floors = hal.map { "$it/custom_boost_gpu_freq" }
     private val caps = hal.map { "$it/custom_upbound_gpu_freq" }
     private val counts = hal.map { "$it/total_gpu_freq_level_count" }
     private val oppRow = Regex("""^\[\s*(\d+)\]\s+freq\s*[:=]\s*(\d+),""")
-    private val fixedRow = Regex("""^\[GPUFREQ-DEBUG\] fix (?:GPU )?OPP index: (\d+)$""")
+    private val fixedRow = Regex("""^\[GPUFREQ-DEBUG\] fix(?:ed)? (?:GPU )?OPP index: (\d+)$""")
     private val dualFixedRow = Regex("""^\[GPUFREQ-DEBUG\] fix GPU/STACK OPP index: \d+/(\d+)$""")
     private val legacyFixedKhz = Regex("""(?m)^(?:\[\s*\d+\]\s+)?freq\s*=\s*(\d+)(?:,|$)""")
     private val legacyFixedHeaders = listOf("Keeping OPP frequency is", "[GPU-DVFS] fixed OPP is", "gpufreq keep opp frequency")
@@ -46,11 +50,33 @@ object MediaTek {
     private fun gedIndex(raw: String?): String? = raw?.lineSequence()?.firstOrNull()?.trim()
         ?.toIntOrNull()?.takeIf { it >= 0 }?.toString()
 
+    private fun gedBool(raw: String?): String? = when (raw?.trim()) {
+        "Y", "1" -> "1"
+        "N", "0" -> "0"
+        else -> null
+    }
+
+    private fun forceLoadingBaseState(raw: String?): String? = when (raw?.lineSequence()?.firstOrNull()?.trim()) {
+        "force_loading_base is enabled" -> "1"
+        "force_loading_base is disabled",
+        "force_loading_base & MFRC dvfs policy is disabled" -> "0"
+        else -> null
+    }
+
+    private fun forceLoadingBaseEnableInput(raw: String?): String? = when (raw?.lineSequence()?.firstOrNull()?.trim()) {
+        "force_loading_base is disabled" -> "1"
+        "force_loading_base & MFRC dvfs policy is disabled" -> "256"
+        else -> null
+    }
+
     private fun fixedIndex(raw: String?): String? = when (val text = raw?.trim()) {
+        "[GPUFREQ-DEBUG] fix OPP index is disabled",
         "[GPUFREQ-DEBUG] fix GPU OPP index is disabled",
         "[GPUFREQ-DEBUG] fix GPU/STACK OPP index is disabled",
         "[GPUFREQ-DEBUG] fixed OPP index is disabled" -> "-1"
-        else -> text?.let { (fixedRow.matchEntire(it) ?: dualFixedRow.matchEntire(it))?.groupValues?.get(1) }
+        else -> text?.let {
+            (fixedRow.matchEntire(it) ?: dualFixedRow.matchEntire(it))?.groupValues?.get(1)?.toIntOrNull()?.toString()
+        }
     }
 
     private fun legacyFixed(raw: String?): String? {
@@ -110,7 +136,7 @@ object MediaTek {
     suspend fun ppmAvailable(io: KernelIo): Boolean = io.scan(ppmPaths, limit = 1).isNotEmpty()
 
     suspend fun specs(io: KernelIo, includeGpu: Boolean = true): List<TunableSpec> = io.batch {
-        val gpuPaths = if (includeGpu) frequencyNodes + kpi + dcs + floors + caps + counts else emptyList()
+        val gpuPaths = if (includeGpu) frequencyNodes + kpi + TIMER_BASED_EMU + forceLoadingBase + dcs + floors + caps + counts else emptyList()
         val paths = sharedPaths + gpuPaths
         val raw = io.readMany(paths)
         val writable = io.writable(paths.filter { raw[it] != null })
@@ -132,6 +158,17 @@ object MediaTek {
             }
             return gedTable(values, index)
         }
+        val hasGedBridge = v2Table(raw) == null && io.hasGedHelper && io.exists(GED_BRIDGE)
+        val floorIndex = floors.indices.firstOrNull { i ->
+            val table = floorTable(raw, i)
+            table.isNotEmpty() && (
+                floors[i] in writable ||
+                    io.priv.isRoot && hasSegmentIndexedFloor(raw, i) ||
+                    hasGedBridge && bottomFloorKey(raw[BOTTOM_KHZ], table) != null
+                )
+        }
+        val legacyBottomFloor = independentFloor == null && floorIndex != null && hasGedBridge &&
+            bottomFloorKey(raw[BOTTOM_KHZ], floorTable(raw, floorIndex)) != null
         val capIndex = caps.indices.firstOrNull { i ->
             caps[i] in writable && gedIndex(raw[caps[i]]) in capTable(raw, i)
         }
@@ -147,14 +184,18 @@ object MediaTek {
                     val live = access.readMany(frequencyNodes + listOf(floor, cap, counts[capIndex]))
                     val limits = capTable(live, capIndex)
                     val gedMinimum = limits[gedIndex(live[floor])]
-                    val minimum = if (independentFloor != null) {
-                        val table = orderedOpps(v2Table(live))
-                        val manual = readLimiters(access).singleOrNull { it.name == "FIXCMD" }
-                        // GED reports its last boost request even when the app manages its floor
-                        // through FIXCMD. Keep the legacy GED check if the limiter table is absent.
-                        if (manual == null) gedMinimum
-                        else limits[manual.floor.toString()].takeIf { manual.floorOn && limits.keys == table.keys }
-                    } else gedMinimum
+                    val minimum = when {
+                        independentFloor != null -> {
+                            val table = orderedOpps(v2Table(live))
+                            val manual = readLimiters(access).singleOrNull { it.name == "FIXCMD" }
+                            // GED reports its last boost request even when the app manages its floor
+                            // through FIXCMD. Keep the legacy GED check if the limiter table is absent.
+                            if (manual == null) gedMinimum
+                            else limits[manual.floor.toString()].takeIf { manual.floorOn && limits.keys == table.keys }
+                        }
+                        legacyBottomFloor -> live[BOTTOM_KHZ]?.toLongOrNull()?.takeIf { it > 0 } ?: gedMinimum
+                        else -> gedMinimum
+                    }
                     val requested = limits[value]
                     val fixedConflict = fixedOppConflict(live)
                     when {
@@ -166,10 +207,6 @@ object MediaTek {
                     }
                 })
         }
-        val floorIndex = floors.indices.firstOrNull { i ->
-            (floors[i] in writable || io.priv.isRoot && hasSegmentIndexedFloor(raw, i)) &&
-                floorTable(raw, i).isNotEmpty()
-        }
         if (independentFloor != null) {
             specs += independentFloor
         } else if (floorIndex != null) {
@@ -177,25 +214,56 @@ object MediaTek {
             val ceiling = caps[floorIndex]
             val opps = floorTable(raw, floorIndex)
             val label = if (raw[STACK_OPP] == null) "Min freq" else "Stack min freq"
-            specs += TunableSpec("mtk.ged.floor", floor, label, ValueKind.CHOICE, "MediaTek GPU",
-                staticChoices = opps.keys.toList(), valueLabels = opps.mapValues { Format.mhzFromKhz(it.value) },
-                note = if (v2Table(raw) == null) "Select the lowest operating point to clear the limit."
-                    else "Select the lowest operating point to clear the limit. The vendor power service can change the setting.",
-                reader = Reader { gedIndex(it.read(floor)) },
-                writer = Writer { access, _, value ->
-                    val live = access.readMany(frequencyNodes + listOf(floor, ceiling, counts[floorIndex]))
-                    val available = floorTable(live, floorIndex)
-                    val requested = available[value]
-                    val max = available[gedIndex(live[ceiling])]
-                    val fixedConflict = fixedOppConflict(live)
-                    when {
-                        requested == null || max == null -> WriteOutcome.Failed("GPU operating point is unavailable")
-                        fixedConflict != null -> fixedConflict
-                        requested > max -> WriteOutcome.Failed("Minimum GPU frequency must be at or below the maximum")
-                        else -> writeGedFloor(access, floor, value, available, v2Table(live) != null,
-                            hasSegmentIndexedFloor(live, floorIndex))
-                    }
-                })
+            if (legacyBottomFloor) {
+                specs += TunableSpec("mtk.ged.floor", floor, label, ValueKind.CHOICE, "MediaTek GPU",
+                    staticChoices = opps.keys.toList(), valueLabels = opps.mapValues { Format.mhzFromKhz(it.value) },
+                    note = "Select the lowest operating point to clear the limit. Uses the GED bottom floor so vendor power boosts do not reset it; thermal and max limits still apply.",
+                    readDependencies = listOf(BOTTOM_KHZ),
+                    reader = Reader { access -> bottomFloorKey(access.read(BOTTOM_KHZ), opps) },
+                    writer = Writer { access, _, value ->
+                        val live = access.readMany(frequencyNodes + listOf(floor, ceiling, counts[floorIndex]))
+                        val available = floorTable(live, floorIndex)
+                        val descending = orderedOpps(live[LEGACY_OPP])
+                        val requested = available[value]
+                        val max = available[gedIndex(live[ceiling])]
+                        val descendingIdx = requested?.let { khz ->
+                            descending.entries.singleOrNull { it.value == khz }?.key?.toIntOrNull()
+                        }
+                        val fixedConflict = fixedOppConflict(live)
+                        when {
+                            requested == null || max == null || descendingIdx == null ->
+                                WriteOutcome.Failed("GPU operating point is unavailable")
+                            fixedConflict != null -> fixedConflict
+                            requested > max -> WriteOutcome.Failed("Minimum GPU frequency must be at or below the maximum")
+                            else -> {
+                                val bottomLevel = (descending.size - 1) - descendingIdx
+                                access.writeGedBottomFloor(bottomLevel, value) {
+                                    bottomFloorKey(access.read(BOTTOM_KHZ), available)
+                                }
+                            }
+                        }
+                    })
+            } else {
+                specs += TunableSpec("mtk.ged.floor", floor, label, ValueKind.CHOICE, "MediaTek GPU",
+                    staticChoices = opps.keys.toList(), valueLabels = opps.mapValues { Format.mhzFromKhz(it.value) },
+                    note = if (v2Table(raw) == null) "Select the lowest operating point to clear the limit."
+                        else "Select the lowest operating point to clear the limit. The vendor power service can change the setting.",
+                    reader = Reader { gedIndex(it.read(floor)) },
+                    writer = Writer { access, _, value ->
+                        val live = access.readMany(frequencyNodes + listOf(floor, ceiling, counts[floorIndex]))
+                        val available = floorTable(live, floorIndex)
+                        val requested = available[value]
+                        val max = available[gedIndex(live[ceiling])]
+                        val fixedConflict = fixedOppConflict(live)
+                        when {
+                            requested == null || max == null -> WriteOutcome.Failed("GPU operating point is unavailable")
+                            fixedConflict != null -> fixedConflict
+                            requested > max -> WriteOutcome.Failed("Minimum GPU frequency must be at or below the maximum")
+                            else -> writeGedFloor(access, floor, value, available, v2Table(live) != null,
+                                hasSegmentIndexedFloor(live, floorIndex))
+                        }
+                    })
+            }
         }
         dcs.firstOrNull { it in writable && dcsState(raw[it]) != null && dcsCode.containsMatchIn(raw[it].orEmpty()) }?.let { path ->
             specs += TunableSpec("mtk.ged.dcs", path, "DCS policy", ValueKind.BOOL, "MediaTek GPU",
@@ -208,13 +276,52 @@ object MediaTek {
                     else verifiedWrite(access, path, if (enabled) code else "0", if (enabled) "1" else "0", parse = ::dcsState)
                 })
         }
-        if (kpi in writable && raw[kpi] in setOf("Y", "N", "0", "1")) {
+        if (kpi in writable && gedBool(raw[kpi]) != null) {
+            val timerPath = TIMER_BASED_EMU.takeIf { it in writable && gedBool(raw[it]) != null }
+            val loadingBasePath = forceLoadingBase.firstOrNull { it in writable && forceLoadingBaseState(raw[it]) != null }
             specs += TunableSpec("mtk.ged.kpi", kpi, "GED KPI", ValueKind.BOOL, "MediaTek GPU",
-                note = "Enables GED frame KPI accounting.",
+                note = "Controls GED frame-time DVFS and KPI accounting. Disabling switches GED to loading-based scaling.",
+                readDependencies = listOfNotNull(timerPath, loadingBasePath),
+                reader = Reader { access ->
+                    val live = access.readMany(listOfNotNull(kpi, timerPath, loadingBasePath))
+                    val kpiState = gedBool(live[kpi]) ?: return@Reader null
+                    if (kpiState == "1") return@Reader "1"
+                    val timerActive = timerPath?.let { gedBool(live[it]) }
+                    val loadingForced = loadingBasePath?.let { forceLoadingBaseState(live[it]) }
+                    if (timerActive == "0" || loadingForced == "0") "1" else "0"
+                },
                 writer = Writer { access, _, input ->
                     val enabled = input == "1" || input == "Y"
-                    verifiedWrite(access, kpi, if (enabled) "1" else "0", if (enabled) "1" else "0") {
-                        when (it) { "Y", "1" -> "1"; "N", "0" -> "0"; else -> null }
+                    val target = if (enabled) "1" else "0"
+                    val live = access.readMany(listOf(kpi, TIMER_BASED_EMU) + forceLoadingBase)
+                    val canWrite = access.writable(live.keys.filter { live[it] != null })
+                    val timer = TIMER_BASED_EMU.takeIf { it in canWrite && gedBool(live[it]) != null }
+                    val loadingBase = forceLoadingBase.firstOrNull { it in canWrite && forceLoadingBaseState(live[it]) != null }
+                    if (!enabled) {
+                        if (loadingBase != null && forceLoadingBaseState(live[loadingBase]) == "0") {
+                            val enableArg = forceLoadingBaseEnableInput(live[loadingBase])
+                            if (enableArg != null) {
+                                val res = verifiedWrite(access, loadingBase, enableArg, "1", parse = ::forceLoadingBaseState)
+                                if (res !is WriteOutcome.Applied) return@Writer mapKpiCompanionOutcome(res, target)
+                            }
+                        }
+                        if (timer != null && gedBool(live[timer]) != "1") {
+                            val res = verifiedWrite(access, timer, "1", "1", parse = ::gedBool)
+                            if (res !is WriteOutcome.Applied) return@Writer mapKpiCompanionOutcome(res, target)
+                        }
+                        verifiedWrite(access, kpi, "0", "0", parse = ::gedBool)
+                    } else {
+                        val kpiRes = verifiedWrite(access, kpi, "1", "1", parse = ::gedBool)
+                        if (kpiRes !is WriteOutcome.Applied) return@Writer kpiRes
+                        if (loadingBase != null && forceLoadingBaseState(live[loadingBase]) == "1") {
+                            val res = verifiedWrite(access, loadingBase, "0", "0", parse = ::forceLoadingBaseState)
+                            if (res !is WriteOutcome.Applied) return@Writer mapKpiCompanionOutcome(res, target)
+                        }
+                        if (timer != null && gedBool(live[timer]) == "1") {
+                            val res = verifiedWrite(access, timer, "0", "0", parse = ::gedBool)
+                            if (res !is WriteOutcome.Applied) return@Writer mapKpiCompanionOutcome(res, target)
+                        }
+                        WriteOutcome.Applied("1")
                     }
                 })
         }
@@ -271,6 +378,38 @@ object MediaTek {
         specs
     }
 
+    private fun mapKpiCompanionOutcome(result: WriteOutcome, target: String): WriteOutcome =
+        if (result is WriteOutcome.Overridden) WriteOutcome.Overridden(target, if (target == "0") "1" else "0") else result
+
+    private fun fixedValueLabels(opps: Map<String, Long>, gpuOpps: Map<String, Long>, hasStack: Boolean): Map<String, String> {
+        val duplicateFreqs = if (hasStack && gpuOpps.isNotEmpty()) {
+            opps.values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        } else emptySet()
+        return opps.mapValues { (idx, khz) ->
+            val base = Format.mhzFromKhz(khz)
+            val gpuKhz = gpuOpps[idx]
+            if (khz in duplicateFreqs && gpuKhz != null) "$base (GPU ${Format.mhzFromKhz(gpuKhz)})" else base
+        }
+    }
+
+    private suspend fun writeV2FixedOpp(
+        access: KernelIo, live: Map<String, String?>, value: String,
+    ): WriteOutcome {
+        val dual = live[FIX]?.contains("GPU/STACK") == true
+        val gpuOpps = if (dual) orderedOpps(live[OPP]).filterKeys { it.length <= 2 } else emptyMap()
+        if (dual && value != "-1" && gpuOpps.isNotEmpty() && value !in gpuOpps) {
+            // Stack table has more working entries than GPU table; single-index would exceed opp_num_gpu.
+            val gpuIdx = gpuOpps.keys.last()
+            return verifiedWrite(access, FIX, "$gpuIdx $value", value, parse = ::fixedIndex)
+        }
+        val first = verifiedWrite(access, FIX, value, value, parse = ::fixedIndex)
+        if (first is WriteOutcome.Applied || first is WriteOutcome.NoRoot || !dual) return first
+        // Dual-buck gpufreqv2 drivers also accept "<gpu_oppidx> <stack_oppidx>" via CMD_FIX_DUAL_TARGET_OPPIDX.
+        val dualInput = if (value == "-1") "-1 -1" else "$value $value"
+        val fallback = verifiedWrite(access, FIX, dualInput, value, parse = ::fixedIndex)
+        return if (fallback is WriteOutcome.Applied) fallback else first
+    }
+
     private fun fixedSpec(raw: Map<String, String?>, writable: Set<String>): TunableSpec? {
         val path = when {
             FIX in writable && fixedIndex(raw[FIX]) != null -> FIX
@@ -286,31 +425,27 @@ object MediaTek {
         val opps = choices(raw)
         val current = parse(raw[path])
         if (opps.isEmpty() || (current != "-1" && current !in opps)) return null
+        val labels = fixedValueLabels(opps, if (legacy) emptyMap() else orderedOpps(raw[OPP]), raw[STACK_OPP] != null)
         return TunableSpec("mtk.gpu.fixed", path, "Fixed GPU frequency", ValueKind.CHOICE, "MediaTek GPU",
-            staticChoices = listOf("-1") + opps.keys, valueLabels = opps.mapValues { Format.mhzFromKhz(it.value) } + ("-1" to "Automatic"),
+            staticChoices = listOf("-1") + opps.keys, valueLabels = labels + ("-1" to "Automatic"),
             note = "Selects a fixed operating point while the GPU is active.",
             reader = Reader { parse(it.read(path)) },
             writer = Writer { access, _, value ->
-                val live = access.readMany(frequencyNodes + floors + caps + counts)
+                val live = access.readMany(frequencyNodes)
                 val entries = choices(live)
-                val capKhz = caps.indices.firstNotNullOfOrNull { i ->
-                    val level = gedIndex(live[caps[i]])
-                    gedTable(live, i)[level] ?: if (!legacy) entries[level] else null
-                } ?: live[CAP_KHZ]?.toLongOrNull()
                 when {
                     parse(live[path]) == null || (value != "-1" && value !in entries) ->
                         WriteOutcome.Failed("GPU operating point is unavailable")
-                    value != "-1" && capKhz != null && capKhz < (entries.values.maxOrNull() ?: 0) ->
-                        WriteOutcome.Failed("Clear the maximum GPU frequency limit first")
-                    else -> {
-                        val input = if (legacy && value == "-1") "0" else value
+                    legacy -> {
+                        val input = if (value == "-1") "0" else value
                         val result = verifiedWrite(access, path, input, value, parse = parse)
                         // Some legacy handlers clear the lock on 0 but return EFAULT.
-                        if (legacy && value == "-1" && result is WriteOutcome.Failed &&
+                        if (value == "-1" && result is WriteOutcome.Failed &&
                             access.fresh { legacyFixed(access.read(path)) } == "-1") {
                             WriteOutcome.Applied("-1")
                         } else result
                     }
+                    else -> writeV2FixedOpp(access, live, value)
                 }
             })
     }
@@ -381,6 +516,12 @@ object MediaTek {
         gedTable(values, i).takeIf { table ->
             gedIndex(values[floors[i]]) in table && gedIndex(values[caps[i]]) in table
         }.orEmpty()
+
+    private fun bottomFloorKey(raw: String?, table: Map<String, Long>): String? {
+        if (table.isEmpty() || table.values.distinct().size != table.size) return null
+        val khz = raw?.trim()?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return table.entries.singleOrNull { it.value == khz }?.key
+    }
 
     private data class Limiter(
         val id: Int, val name: String, val priority: Int, val ceiling: Int, val floor: Int,

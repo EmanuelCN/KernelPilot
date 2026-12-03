@@ -85,7 +85,14 @@ class AppGraph(context: Context) {
     private val monitorExecutable = if (Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" && android.os.Process.is64Bit()) {
         File(app.applicationInfo.nativeLibraryDir, "libkernelpilot_monitor.so").takeIf(File::isFile)
     } else null
-    val io = KernelIo(priv, prefix = fixturePrefix, guard = nodeGuard, monitorExecutable = monitorExecutable)
+    private val gedExecutable = File(app.applicationInfo.nativeLibraryDir, "libkernelpilot_ged.so").takeIf(File::isFile)
+    val io = KernelIo(
+        priv,
+        prefix = fixturePrefix,
+        guard = nodeGuard,
+        monitorExecutable = monitorExecutable,
+        gedExecutable = gedExecutable,
+    )
     val tunables = TunableRepository(io)
     internal val prefetch = DestinationPrefetch()
     internal val kernelModules = KernelModules.Repository(priv)

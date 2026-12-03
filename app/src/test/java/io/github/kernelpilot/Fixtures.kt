@@ -109,7 +109,8 @@ class FakeKernel {
     fun read(path: String) = File(root, path.removePrefix("/")).readText().trim()
 
     /** [direct] false simulates SELinux denying plain reads, so everything goes through root. */
-    fun io(shell: Privileged = HostShell(), direct: Boolean = true) = KernelIo(shell, root.absolutePath, direct)
+    fun io(shell: Privileged = HostShell(), direct: Boolean = true, gedExecutable: File? = null) =
+        KernelIo(shell, root.absolutePath, direct, gedExecutable = gedExecutable)
 
     fun cleanup() = root.deleteRecursively()
 }

@@ -363,7 +363,7 @@ object Gpu {
 
     /** Tunables shown in "GPU control". */
     suspend fun specs(io: KernelIo, n: GpuNodes, extraPaths: List<String> = emptyList()): List<TunableSpec> = io.batch {
-        if (n.adapter == GpuAdapter.SAMSUNG_GED) return@batch SamsungGed.specs(n)
+        if (n.adapter == GpuAdapter.SAMSUNG_GED) return@batch SamsungGed.specs(io, n)
         val kgslDir = n.extraDir?.takeIf { n.adapter == GpuAdapter.KGSL }
         val extras = kgslDir?.let { d -> kgslControls.map { "$d/${it.first}" } + "$d/thermal_pwrlevel" }.orEmpty()
         val present = io.readMany(listOfNotNull(n.maxLimit, n.minLimit, n.governor, n.governors,
