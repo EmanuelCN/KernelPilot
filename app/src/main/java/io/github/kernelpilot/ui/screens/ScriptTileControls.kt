@@ -1,0 +1,242 @@
+package io.github.kernelpilot.ui.screens
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.kernelpilot.R
+import io.github.kernelpilot.data.ScriptTileConfig
+import io.github.kernelpilot.data.ScriptTileIcon
+import io.github.kernelpilot.scripts.scriptTileIconRes
+import io.github.kernelpilot.ui.components.AppSheet
+import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.theme.Space
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun ScriptTileCard(
+    tile: ScriptTileConfig,
+    available: Boolean,
+    modifier: Modifier,
+    onEdit: () -> Unit,
+    onAdd: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scriptName = tile.script.removeSuffix(".sh")
+    val detail = when {
+        !available -> stringResource(R.string.script_tile_missing, scriptName)
+        tile.reviewRequired -> stringResource(R.string.script_tile_review)
+        tile.name != scriptName -> scriptName
+        else -> null
+    }
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 100.dp).padding(bottom = Space.s)) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = Space.m),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Icon(painterResource(tile.icon.scriptTileIconRes), null, Modifier.size(20.dp))
+                if (available && !tile.reviewRequired) {
+                    ToolOverflow(
+                        R.string.script_tile_edit to onEdit,
+                        R.string.script_tile_add_to_qs to onAdd,
+                        R.string.script_tile_delete to onDelete,
+                    )
+                } else {
+                    ToolOverflow(R.string.script_tile_edit to onEdit, R.string.script_tile_delete to onDelete)
+                }
+            }
+            Column(Modifier.padding(horizontal = Space.m)) {
+                Text(tile.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (detail != null) {
+                    Text(detail, style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ScriptTileSheet(
+    slot: Int?,
+    existing: ScriptTileConfig?,
+    initialScript: String,
+    filenames: List<String>,
+    onDismiss: () -> Unit,
+    onSave: suspend (Int?, ScriptTileConfig) -> Int,
+    onCreated: (Int, ScriptTileConfig) -> Unit,
+) {
+    var script by rememberSaveable(slot, initialScript) { mutableStateOf(initialScript) }
+    var name by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.name ?: initialScript.removeSuffix(".sh")) }
+    var icon by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.icon ?: ScriptTileIcon.TERMINAL) }
+    var pickingScript by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val genericError = stringResource(R.string.save_failed)
+    val title = stringResource(if (slot == null) R.string.script_tile_add else R.string.script_tile_edit)
+    val available = script in filenames
+    val enabled = available && ScriptTileConfig.validName(name.trim()) && !saving
+
+    AppSheet(onDismiss = onDismiss) { close ->
+        if (pickingScript) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.script_tile_assigned_script), Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = { pickingScript = false }) { Text(stringResource(R.string.cancel)) }
+            }
+            LazyColumn(Modifier.heightIn(max = 360.dp).padding(bottom = Space.m)) {
+                itemsIndexed(filenames, key = { _, file -> file }, contentType = { _, _ -> "script" }) { index, file ->
+                    Segment(index, filenames.size, file.removeSuffix(".sh"),
+                        leading = { RadioButton(selected = file == script, onClick = null) },
+                        onClick = {
+                            if (name == script.removeSuffix(".sh")) name = file.removeSuffix(".sh")
+                            script = file
+                            pickingScript = false
+                        })
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.gutter)
+                    .padding(bottom = Space.l),
+                verticalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.script_tile_assigned_script), style = MaterialTheme.typography.labelMedium)
+                FilledTonalButton(
+                    onClick = { pickingScript = true }, modifier = Modifier.fillMaxWidth(),
+                    enabled = filenames.isNotEmpty() && !saving, shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(painterResource(R.drawable.ic_qs_terminal), null, Modifier.size(18.dp))
+                    val displayScript = script.removeSuffix(".sh")
+                    Text(
+                        if (available) displayScript else stringResource(R.string.script_tile_missing, displayScript),
+                        Modifier.weight(1f).padding(start = Space.s), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
+                }
+                if (existing?.reviewRequired == true) {
+                    Text(stringResource(R.string.script_tile_review_note), style = MaterialTheme.typography.bodySmall)
+                }
+                ToolNameField(name, { name = it }, stringResource(R.string.script_tile_name),
+                    name.isNotEmpty() && !ScriptTileConfig.validName(name.trim()))
+
+                Text(stringResource(R.string.script_tile_icon), style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    ScriptTileIcon.entries.forEach { option ->
+                        val selected = option == icon
+                        val colors = MaterialTheme.colorScheme
+                        Surface(
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            color = if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
+                            contentColor = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Box(
+                                Modifier.selectable(selected, enabled = !saving, role = Role.RadioButton) { icon = option },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(painterResource(option.scriptTileIconRes), stringResource(option.label), Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+                Text(stringResource(R.string.script_tile_preview), style = MaterialTheme.typography.labelMedium)
+                Surface(
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = MaterialTheme.shapes.large,
+                ) {
+                    Row(
+                        Modifier.heightIn(min = 48.dp).padding(horizontal = Space.m, vertical = Space.s),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    ) {
+                        Icon(painterResource(icon.scriptTileIconRes), null, Modifier.size(20.dp))
+                        Text(name.ifBlank { script.removeSuffix(".sh") }, style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                Button(
+                    onClick = {
+                        if (!saving) {
+                            saving = true
+                            error = null
+                            val config = ScriptTileConfig(script, name.trim(), icon)
+                            scope.launch {
+                                try {
+                                    val saved = onSave(slot, config)
+                                    close { if (slot == null) onCreated(saved, config) }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.message ?: genericError
+                                    saving = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = enabled, modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(if (slot == null) R.string.script_tile_create_and_add else R.string.save))
+                }
+            }
+        }
+    }
+}
+
+@get:StringRes
+private val ScriptTileIcon.label: Int get() = when (this) {
+    ScriptTileIcon.TERMINAL -> R.string.script_tile_icon_terminal
+    ScriptTileIcon.BOLT -> R.string.script_tile_icon_bolt
+    ScriptTileIcon.CHIP -> R.string.script_tile_icon_chip
+    ScriptTileIcon.GAME -> R.string.script_tile_icon_game
+    ScriptTileIcon.BATTERY -> R.string.script_tile_icon_battery
+    ScriptTileIcon.ROCKET -> R.string.script_tile_icon_rocket
+}

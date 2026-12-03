@@ -14,6 +14,8 @@ import io.github.kernelpilot.data.KernelSourceConfig
 import io.github.kernelpilot.data.ProfilesConfig
 import io.github.kernelpilot.data.PropConfig
 import io.github.kernelpilot.data.QuickTiles
+import io.github.kernelpilot.data.ScriptTileConfig
+import io.github.kernelpilot.data.ScriptTileIcon
 import io.github.kernelpilot.data.SavedProp
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.SpecialParams
@@ -37,7 +39,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsBackupTest {
-    @Test fun v2ArchiveRoundTripsEveryConfigurationGroupAndPreferenceType() {
+    @Test fun archiveRoundTripsEveryConfigurationGroupAndPreferenceType() {
         val prefs = portablePreferences.associate {
             it.key.name to "${preferenceTag(it.default)}:${it.default}"
         } + mapOf("theme" to "s:dark", "perfmon_opacity" to "f:0.25", "proc_sample" to "l:5000",
@@ -49,7 +51,9 @@ class SettingsBackupTest {
         val custom = CustomTunables(listOf(CustomTunable("/proc/sys/vm/swappiness", "Swap", "40")))
         val boot = BootConfig(mapOf("cpu.policy0.max" to "1800000"))
         val props = PropConfig(mapOf("debug.example" to SavedProp("", false), "persist.example" to SavedProp("true", true)))
-        val tiles = QuickTiles(listOf("game.sh", null, "low power.sh"))
+        val tiles = QuickTiles(QuickTiles.slots.associateWith { slot ->
+            ScriptTileConfig("game.sh", "Profile ${slot + 1}", ScriptTileIcon.entries[slot % ScriptTileIcon.entries.size])
+        })
         val source = KernelSourceConfig(KernelSource("Fixture", "r4", "https://example.org/kernel.zip"),
             configUrl = "https://example.org/config.json")
         val storeJson = JsonObject(mapOf(
@@ -63,7 +67,7 @@ class SettingsBackupTest {
         ))
 
         val document = BackupDocument.read(BackupDocument.encode(prefs, storeJson).inputStream())
-        assertEquals(2, document.version)
+        assertEquals(3, document.version)
         assertEquals(prefs, document.prefs!!.mapValues { it.value.jsonPrimitive.content })
         assertTrue(portablePreferences.all { decodePreference(it, prefs.getValue(it.key.name)) != null })
         assertFalse("boot_in_progress" in prefs)
@@ -76,6 +80,18 @@ class SettingsBackupTest {
         assertEquals(governors, AppJson.decodeFromJsonElement(GovernorProfiles.serializer(), stores.getValue("governor_profiles")))
         assertEquals(tiles, AppJson.decodeFromJsonElement(QuickTiles.serializer(), stores.getValue("tiles")))
         assertEquals(source, AppJson.decodeFromJsonElement(KernelSourceConfig.serializer(), stores.getValue("kernel_source")))
+    }
+
+    @Test fun installedLegacyAssignmentsKeepTheirComponentSlotsAndReviewState() {
+        val migrated = AppJson.decodeFromString(QuickTiles.serializer(),
+            """{"scripts":["game.sh",null,"game.sh"],"pending":[2]}""").migrated()
+        assertEquals(mapOf(
+            0 to ScriptTileConfig("game.sh", "game"),
+            2 to ScriptTileConfig("game.sh", "game", reviewRequired = true),
+        ), migrated.configured)
+        assertTrue(migrated.scripts.isEmpty())
+        assertTrue(migrated.pending.isEmpty())
+        assertEquals(migrated, migrated.migrated())
     }
 
     @Test fun legacyArchiveKeepsValidSiblingsAndUsesTypedPreferences() {
@@ -92,7 +108,7 @@ class SettingsBackupTest {
 
     @Test fun invalidArchivesAreRejectedBeforeConfigurationIsRead() {
         for (text in listOf(
-            "{", "[]", """{"version":3,"prefs":{}}""", """{"version":"2","prefs":{}}""",
+            "{", "[]", """{"version":4,"prefs":{}}""", """{"version":"2","prefs":{}}""",
             """{"version":2,"prefs":null}""",
             """{"version":2,"prefs":{},"unknown":""" + "[".repeat(40) + "]".repeat(40) + "}",
         )) assertThrows(InvalidBackup::class.java) { BackupDocument.parse(text) }

@@ -18,6 +18,7 @@ import io.github.kernelpilot.kernel.khz
 import io.github.kernelpilot.kernel.migrateSaved
 import io.github.kernelpilot.profiles.PerAppService
 import io.github.kernelpilot.profiles.ProfileControls
+import io.github.kernelpilot.scripts.SCRIPT_SIZE_LIMIT
 import io.github.kernelpilot.ui.validCustomPath
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -56,7 +57,7 @@ internal class InvalidBackup(message: String) : IllegalArgumentException(message
 
 internal class BackupDocument private constructor(val version: Int, val prefs: JsonObject?, val stores: JsonObject?) {
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
         internal const val LIMIT = 4 * 1024 * 1024
 
         fun read(input: InputStream): BackupDocument {
@@ -127,6 +128,7 @@ internal class SettingsBackup(private val graph: AppGraph) {
         lock.withLock {
             val prefs = graph.settings.export()
             val (kernel, url) = KernelUpdates.exportConfiguration(graph)
+            val (library, tiles) = graph.scripts.backupSnapshot()
             val stores = buildJsonObject {
                 put("boot", buildJsonObject {
                     put("values", JsonObject(graph.boot.value.values.mapValues { JsonPrimitive(it.value) }))
@@ -138,15 +140,11 @@ internal class SettingsBackup(private val graph: AppGraph) {
                         buildJsonObject { put("props", (it as JsonObject).getValue("props")) }
                     })
                 put("governor_profiles", AppJson.encodeToJsonElement(GovernorProfiles.serializer(), graph.governorProfiles.value))
-                val tiles = graph.tiles.value
                 put("tiles", buildJsonObject {
-                    put("scripts", JsonArray(tiles.scripts.map { it?.let(::JsonPrimitive) ?: JsonNull }))
-                    put("digests", buildJsonObject {
-                        for (slot in tiles.scripts.indices) {
-                            val digest = tiles.activeScript(slot)?.let(graph.scripts::fingerprint)
-                            if (digest != null) put(slot.toString(), digest)
-                        }
-                    })
+                    put("library", JsonObject(library.mapValues { JsonPrimitive(it.value) }))
+                    put("configured", JsonObject(tiles.mapKeys { it.key.toString() }.mapValues {
+                        AppJson.encodeToJsonElement(ScriptTileConfig.serializer(), it.value)
+                    }))
                 })
                 put("kernel_source", buildJsonObject {
                     put("kernel", kernel?.let { AppJson.encodeToJsonElement(KernelSource.serializer(), it) } ?: JsonNull)
@@ -196,7 +194,7 @@ internal class SettingsBackup(private val graph: AppGraph) {
                         "profiles" -> restoreProfiles(group, target, document.version)
                         "props" -> restoreProperties(group, target)
                         "governor_profiles" -> restoreGovernors(group, target)
-                        "tiles" -> restoreTiles(group)
+                        "tiles" -> restoreTiles(group, document.version)
                         "kernel_source" -> {
                             restoreKernelSource(group, document.version)
                             refreshKernelChecks = true
@@ -446,36 +444,58 @@ internal class SettingsBackup(private val graph: AppGraph) {
         else presets.keys.forEach { restored(it, "Governor preset") }
     }
 
-    private suspend fun RestoreReport.restoreTiles(group: JsonObject) {
-        val slots = group.array("scripts")
-        if (slots.size != 3) invalid("Expected three Quick Settings tile slots")
-        val digests = group["digests"] as? JsonObject
-        val review = mutableSetOf<Int>()
-        val values = mutableMapOf<Int, String?>()
-        for ((index, element) in slots.withIndex()) {
-            val name = (element as? JsonPrimitive).backupString()
-            val label = "Quick Settings tile ${index + 1}"
-            when {
-                element == JsonNull -> { values[index] = null; restored(label) }
-                name == null || !name.endsWith(".sh") || !graph.scripts.validName(name.removeSuffix(".sh")) ->
-                    failed(label, "Invalid script name")
-                else -> {
-                    values[index] = name
-                    val expected = (digests?.get(index.toString()) as? JsonPrimitive).backupString()
-                    val actual = graph.scripts.fingerprint(name)
-                    if (actual != null && actual == expected) restored(label)
-                    else {
-                        review += index
-                        add(RestoreStatus.UNAVAILABLE, label, if (actual == null) "Assignment saved; script is missing"
-                        else "Assignment saved; select the script to confirm it on this device")
-                    }
+    private suspend fun RestoreReport.restoreTiles(group: JsonObject, version: Int) {
+        val library = linkedMapOf<String, String>()
+        val configured = linkedMapOf<Int, ScriptTileConfig>()
+        val legacyDigests = if (version < 3) mutableMapOf<Int, String>() else null
+        if (legacyDigests != null) {
+            val slots = group.array("scripts")
+            if (slots.size > QuickTiles.CAPACITY) invalid("Too many Quick Settings tiles")
+            val digests = group["digests"] as? JsonObject
+            for ((slot, entry) in slots.withIndex()) {
+                if (entry == JsonNull) continue
+                val script = (entry as? JsonPrimitive).backupString()
+                if (script == null || !graph.scripts.validFilename(script)) {
+                    failed("Quick Settings tile ${slot + 1}", "Invalid script name")
+                    continue
                 }
+                configured[slot] = ScriptTileConfig(script, script.removeSuffix(".sh"))
+                (digests?.get(slot.toString()) as? JsonPrimitive).backupString()?.let { legacyDigests[slot] = it }
+            }
+        } else {
+            for ((name, value) in group.obj("library")) {
+                val content = (value as? JsonPrimitive).backupString()
+                if (!graph.scripts.validFilename(name) || content == null ||
+                    content.length > SCRIPT_SIZE_LIMIT || '\u0000' in content
+                ) failed(name, "Invalid script name or contents")
+                else library[name] = content
+            }
+            for ((key, value) in group.obj("configured")) {
+                val slot = key.toIntOrNull()?.takeIf { it in QuickTiles.slots && it.toString() == key }
+                val tile = runCatching { AppJson.decodeFromJsonElement(ScriptTileConfig.serializer(), value) }.getOrNull()
+                if (slot == null || tile == null || !graph.scripts.validFilename(tile.script) ||
+                    !ScriptTileConfig.validName(tile.name)
+                ) failed("Quick Settings tile ($key)", "Invalid tile configuration")
+                else configured[slot] = tile
             }
         }
-        if (values.isNotEmpty()) graph.tiles.restore { old ->
-            QuickTiles(List(3) { if (it in values) values[it] else old.scripts.getOrNull(it) },
-                pending = (old.pending - values.keys) + review)
-        }
+
+        graph.scripts.restoreBackup(library, configured, legacyDigests,
+            scriptRestored = { original, saved ->
+                restored(original, if (original == saved) "Script saved" else "Script saved as $saved")
+            },
+            tileRestored = { requested, saved, tile ->
+                val label = "Quick Settings tile ${requested + 1} / ${tile.name}"
+                when {
+                    saved == null -> add(RestoreStatus.UNAVAILABLE, label, "All tile components are configured")
+                    !graph.scripts.available(tile.script) ->
+                        add(RestoreStatus.UNAVAILABLE, label, "Assignment saved; script is missing")
+                    tile.reviewRequired ->
+                        add(RestoreStatus.UNAVAILABLE, label, "Assignment saved; review it in Scripts Manager")
+                    else -> restored(label, if (requested == saved) null else "Saved to tile ${saved + 1}")
+                }
+            },
+        )
     }
 
     private suspend fun RestoreReport.restoreKernelSource(group: JsonObject, version: Int) {
