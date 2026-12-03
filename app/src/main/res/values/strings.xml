@@ -90,6 +90,7 @@
     <string name="search_apps">Search apps</string>
     <string name="search_props">Search properties</string>
     <string name="search_log">Search log</string>
+    <string name="process_settings">Process settings</string>
     <string name="kernel_log_clear_search">Clear log search</string>
     <string name="kernel_log_match_count">%1$d/%2$d</string>
     <string name="kernel_log_previous_match">Previous match</string>
