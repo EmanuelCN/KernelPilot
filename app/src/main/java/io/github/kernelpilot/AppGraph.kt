@@ -39,6 +39,7 @@ import io.github.kernelpilot.monitor.Monitor
 import io.github.kernelpilot.monitor.recording.PerformanceRecorder
 import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.BatteryStatsAccess
+import io.github.kernelpilot.flash.BootSlotControl
 import io.github.kernelpilot.flash.Flasher
 import io.github.kernelpilot.scripts.Scripts
 import io.github.kernelpilot.flash.FlashOps
@@ -94,8 +95,14 @@ class AppGraph(context: Context) {
         "$kernelIdentity\u0000$bootCount\u0000$moduleNames"
     }
     val batteryUsage = BatteryUsage(priv, adb = { BatteryStatsAccess.adbGranted(app) })
+    private val bootctlExecutable = File(app.applicationInfo.nativeLibraryDir, "libkernelpilot_bootctl.so").takeIf(File::isFile)
     val flasher = Flasher(app, priv)
     val flashOps = FlashOps(app, scope) { flasher.logsDir }
+    val bootSlots = BootSlotControl(
+        priv,
+        flashBusy = { flashOps.current.value?.running == true },
+        aidlHelperPath = bootctlExecutable?.absolutePath,
+    )
 
     private fun file(name: String) = File(app.filesDir, name)
     val boot = JsonStore(file("boot.json"), BootConfig.serializer(), BootConfig())
@@ -182,6 +189,7 @@ class AppGraph(context: Context) {
                 io.invalidateMonitoring()
                 monitor.invalidate()
                 sections.clear()
+                bootSlots.invalidateCapabilities()
             }
         }
     }

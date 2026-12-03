@@ -1,3 +1,4 @@
+import java.io.OutputStream
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -121,11 +122,17 @@ dependencies {
     testImplementation(libs.coroutines.test)
 }
 
-abstract class BuildMonitorWorker @Inject constructor(
+abstract class BuildNativePie @Inject constructor(
     private val exec: ExecOperations,
 ) : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val source: RegularFileProperty
+
+    @get:Input
+    abstract val binaryName: Property<String>
+
+    @get:Input
+    abstract val extraArgs: ListProperty<String>
 
     @get:Input
     abstract val toolchainVersion: Property<String>
@@ -139,32 +146,77 @@ abstract class BuildMonitorWorker @Inject constructor(
     @TaskAction
     fun compile() {
         val prebuilt = ndk.dir("toolchains/llvm/prebuilt").get().asFile
-        val bin = prebuilt.listFiles()?.singleOrNull()?.resolve("bin")
+        val hostDir = prebuilt.listFiles()?.singleOrNull()
             ?: error("No host LLVM toolchain in the Android NDK at " + prebuilt)
-        val clang = bin.resolve("clang++.exe").takeIf { it.isFile } ?: bin.resolve("clang++")
+        val bin = hostDir.resolve("bin")
+        val ndkClang = bin.resolve("clang++.exe").takeIf { it.isFile } ?: bin.resolve("clang++")
+        val useNdkClang = runCatching {
+            exec.exec {
+                commandLine(ndkClang, "--version")
+                isIgnoreExitValue = true
+                standardOutput = OutputStream.nullOutputStream()
+                errorOutput = OutputStream.nullOutputStream()
+            }.exitValue == 0
+        }.getOrDefault(false)
+        val sysroot = hostDir.resolve("sysroot")
+        val resourceDir = hostDir.resolve("lib/clang").listFiles()?.firstOrNull { it.isDirectory }
+        val systemClang = File("/usr/bin/clang++")
         val targets = mapOf(
             "arm64-v8a" to "aarch64", "armeabi-v7a" to "armv7a",
             "x86" to "i686", "x86_64" to "x86_64",
         )
+        val outputName = binaryName.get()
+        val extras = extraArgs.get()
         for ((abi, target) in targets) {
-            val worker = libraries.file("$abi/libkernelpilot_monitor.so").get().asFile
-            worker.parentFile.mkdirs()
-            exec.exec {
-                commandLine(clang, "--target=$target-linux-android24", "-std=c++17", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie", "-static-libstdc++",
-                    "-Wl,-z,max-page-size=16384", source.get().asFile, "-o", worker)
+            val out = libraries.file("$abi/$outputName").get().asFile
+            out.parentFile.mkdirs()
+            val args = ArrayList<Any>()
+            if (useNdkClang) {
+                args.add(ndkClang)
+            } else {
+                check(systemClang.isFile && resourceDir != null) {
+                    "NDK clang++ cannot execute in this environment and no fallback /usr/bin/clang++ was found"
+                }
+                args.addAll(listOf(
+                    systemClang,
+                    "--sysroot=${sysroot.absolutePath}",
+                    "-isystem", sysroot.resolve("usr/include/c++/v1").absolutePath,
+                    "-resource-dir", resourceDir.absolutePath,
+                    "-fuse-ld=lld",
+                    "-stdlib=libc++",
+                ))
             }
+            args.addAll(listOf(
+                "--target=$target-linux-android24", "-std=c++17", "-O2",
+                "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie", "-static-libstdc++",
+                "-Wl,-z,max-page-size=16384", source.get().asFile,
+            ))
+            args.addAll(extras)
+            args.addAll(listOf("-o", out))
+            exec.exec { commandLine(args) }
         }
     }
 }
 
-val buildMonitorWorker = tasks.register<BuildMonitorWorker>("buildMonitorWorker") {
+val buildMonitorWorker = tasks.register<BuildNativePie>("buildMonitorWorker") {
     source.set(layout.projectDirectory.file("src/main/cpp/monitor_worker.cpp"))
+    binaryName.set("libkernelpilot_monitor.so")
+    extraArgs.set(emptyList())
     ndk.set(androidComponents.sdkComponents.ndkDirectory)
     toolchainVersion.set(android.ndkVersion)
     libraries.set(layout.buildDirectory.dir("generated/monitorWorker"))
 }
 
+val buildBootctlHelper = tasks.register<BuildNativePie>("buildBootctlHelper") {
+    source.set(layout.projectDirectory.file("src/main/cpp/bootctl_aidl.cpp"))
+    binaryName.set("libkernelpilot_bootctl.so")
+    extraArgs.set(listOf("-ldl"))
+    ndk.set(androidComponents.sdkComponents.ndkDirectory)
+    toolchainVersion.set(android.ndkVersion)
+    libraries.set(layout.buildDirectory.dir("generated/bootctlHelper"))
+}
+
 androidComponents.onVariants { variant ->
-    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildMonitorWorker::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildNativePie::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildBootctlHelper, BuildNativePie::libraries)
 }

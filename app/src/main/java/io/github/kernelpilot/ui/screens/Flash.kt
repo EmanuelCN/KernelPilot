@@ -71,7 +71,6 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.data.KernelSource
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.flash.KernelUpdates
-import io.github.kernelpilot.flash.Partitions
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.IconAction
@@ -180,7 +179,6 @@ fun FlasherScreen() {
     val showHelp by graph.settings.flow(Settings.flashShowHelp).collectAsStateWithLifecycle(true)
     val daily by graph.settings.flow(Settings.dailyKernelCheck).collectAsStateWithLifecycle(false)
     val operation by graph.flashOps.current.collectAsStateWithLifecycle()
-    val slot by produceState("") { value = withContext(Dispatchers.IO) { Partitions.prop("ro.boot.slot_suffix").removePrefix("_").uppercase() } }
     var action by remember { mutableStateOf<KernelAction?>(null) }
     var progress by remember { mutableStateOf<Float?>(null) }
     var removeAsk by remember { mutableStateOf(false) }
@@ -204,9 +202,7 @@ fun FlasherScreen() {
     }
     val importConfig = { importer.launch(arrayOf("application/json", "text/plain", "*/*")) }
     FlashPage {
-        SubmenuHeading(stringResource(R.string.flash_title), context = slot.takeIf(String::isNotEmpty)?.let {
-            stringResource(R.string.flash_active_slot_value, it)
-        }, horizontalPadding = 0.dp)
+        SubmenuHeading(stringResource(R.string.flash_title), horizontalPadding = 0.dp)
         Surface(onClick = { navigate(ManualFlasher) }, modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             shape = MaterialTheme.shapes.large) {
@@ -220,6 +216,7 @@ fun FlasherScreen() {
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
             }
         }
+        BootSlotsSection(flashRunning = operation?.running == true)
         src.kernel?.let { k ->
             Box(Modifier.searchAnchor(R.string.flash_kernel_updates)) { FlashSection(R.string.flash_kernel_updates) }
             KernelUpdateCard(k, action, progress, operation?.running != true,
