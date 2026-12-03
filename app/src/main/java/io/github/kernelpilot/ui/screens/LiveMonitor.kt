@@ -119,7 +119,9 @@ import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.ui.theme.motionFrameRate
 import io.github.kernelpilot.ui.theme.motion
 import io.github.kernelpilot.ui.nav.LocalSearchLanding
@@ -585,7 +587,7 @@ private fun CompactUtilizationPlot(
 }
 
 @Composable
-private fun line(label: String, data: () -> Series) = ChartLine(label, AppTheme.ext.chartLine, data)
+private fun line(label: String, data: () -> Series) = ChartLine(label, AppTheme.ext.chartLine, data = data)
 
 @Composable
 private fun clockReadings(current: String, min: Long?, max: Long?): List<GraphDetail> =
@@ -655,7 +657,7 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
     val hasGpu by remember(graphics) { derivedStateOf { graphics.value?.value != null } }
     val usage = stringResource(R.string.usage)
     val frequency = stringResource(R.string.frequency)
-    val clockColor = MaterialTheme.colorScheme.tertiary
+    val clockColor = AppTheme.ext.chartAlternate
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(start = Space.gutter + Space.xs, end = Space.gutter, top = Space.xxs),
@@ -929,7 +931,9 @@ private fun DramIoTab() {
             val rate = (storage?.readBps ?: 0.0) + (storage?.writeBps ?: 0.0)
             MetricChartCard(stringResource(R.string.chart_io), ChartMath.format(ChartUnit.BYTES_PER_SEC, rate),
                 listOf(ChartLine(read, colors.primary) { storage?.readHistory ?: Series.EMPTY },
-                    ChartLine(write, colors.tertiary) { storage?.writeHistory ?: Series.EMPTY }),
+                    ChartLine(write, AppTheme.ext.chartAlternate, dashed = LocalThemeAppearance.current == ThemeAppearance.Amoled) {
+                        storage?.writeHistory ?: Series.EMPTY
+                    }),
                 ChartUnit.BYTES_PER_SEC, window,
                 listOf(GraphDetail(stringResource(R.string.storage_busy), Format.percent(storage?.busy)),
                     GraphDetail(read, ChartMath.format(ChartUnit.BYTES_PER_SEC, storage?.readBps ?: Double.NaN)),

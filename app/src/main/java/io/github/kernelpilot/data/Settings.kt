@@ -30,6 +30,27 @@ private fun Context.settingsStore(): DataStore<Preferences> {
 /** A typed preference with its default, so screens never repeat defaults. */
 class Pref<T>(val key: Preferences.Key<T>, val default: T)
 
+internal enum class ThemeMode(val id: String) {
+    SYSTEM("system"), LIGHT("light"), DARK("dark"), AMOLED("amoled");
+
+    companion object {
+        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+internal data class OverlayPalette(val dynamic: Boolean, val theme: String) {
+    companion object {
+        fun from(prefs: Preferences?): OverlayPalette {
+            fun <T> value(pref: Pref<T>) = prefs?.get(pref.key) ?: pref.default
+            return if (value(Settings.theme) == ThemeMode.AMOLED.id) {
+                OverlayPalette(value(Settings.overlayDynamicColor), value(Settings.overlayTheme))
+            } else {
+                OverlayPalette(value(Settings.dynamicColor), value(Settings.theme))
+            }
+        }
+    }
+}
+
 internal data class RecordingOverlayAppearance(
     val widthDp: Int,
     val heightDp: Int,
@@ -61,6 +82,18 @@ class Settings(context: Context) {
     fun <T> flow(p: Pref<T>): Flow<T> = observe { it[p.key] ?: p.default }.distinctUntilChanged()
     suspend fun <T> get(p: Pref<T>): T = flow(p).first()
     suspend fun <T> set(p: Pref<T>, v: T) { ds.edit { it[p.key] = v } }
+
+    internal suspend fun selectTheme(mode: ThemeMode) {
+        ds.edit { prefs ->
+            val previous = ThemeMode.fromId(prefs[theme.key])
+            if (mode == ThemeMode.AMOLED && previous != ThemeMode.AMOLED) {
+                // Keep the existing PerfMon and recording palettes when entering AMOLED.
+                prefs[overlayTheme.key] = previous.id
+                prefs[overlayDynamicColor.key] = prefs[dynamicColor.key] ?: dynamicColor.default
+            }
+            prefs[theme.key] = mode.id
+        }
+    }
 
     suspend fun toggle(p: Pref<Boolean>) {
         ds.edit { it[p.key] = !(it[p.key] ?: p.default) }
@@ -143,8 +176,7 @@ class Settings(context: Context) {
         val ALL: List<Pref<*>> get() = all
 
         // Interface
-        /** "system", "light", "dark" */
-        val theme = pref(stringPreferencesKey("theme"), "system")
+        val theme = pref(stringPreferencesKey("theme"), ThemeMode.SYSTEM.id)
         val dynamicColor = pref(booleanPreferencesKey("dynamic_color"), true)
         val startPage = pref(stringPreferencesKey("start_page"), "dashboard")
         val liveMonitorStartTab = pref(intPreferencesKey("live_monitor_tab"), 0)
@@ -165,6 +197,8 @@ class Settings(context: Context) {
         val bootDisabledReason = pref(stringPreferencesKey("boot_disabled_reason"), "")
 
         // PerfMon floating window
+        internal val overlayTheme = pref(stringPreferencesKey("overlay_theme"), ThemeMode.SYSTEM.id)
+        internal val overlayDynamicColor = pref(booleanPreferencesKey("overlay_dynamic_color"), true)
         val perfmonOpacity = pref(floatPreferencesKey("perfmon_opacity"), 0.8f)
         val perfmonWidthDp = pref(intPreferencesKey("perfmon_width"), 150)
         val perfmonHeightDp = pref(intPreferencesKey("perfmon_height"), 192)

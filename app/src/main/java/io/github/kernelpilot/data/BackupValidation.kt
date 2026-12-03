@@ -28,7 +28,8 @@ internal fun decodePreference(pref: Pref<*>, tagged: String): Any? {
         else -> raw.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
     }
     val valid = when (pref) {
-        Settings.theme -> value in setOf("system", "light", "dark")
+        Settings.theme -> ThemeMode.entries.any { it.id == value }
+        Settings.overlayTheme -> ThemeMode.entries.any { it != ThemeMode.AMOLED && it.id == value }
         Settings.startPage -> value in startPages.keys
         // 4, 6 and 8 are legacy aliases handled by MonitorPage.
         Settings.liveMonitorStartTab -> value is Int && value in 0..11

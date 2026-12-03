@@ -3,6 +3,6 @@ Lio/github/kernelpilot/KernelPilotApp;
 HSPLio/github/kernelpilot/KernelPilotApp;->onCreate()V
 Lio/github/kernelpilot/MainActivity;
 HSPLio/github/kernelpilot/MainActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLio/github/kernelpilot/ui/theme/ThemeKt;->KernelTheme(ZZZLkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
+HSPLio/github/kernelpilot/ui/theme/ThemeKt;->KernelTheme(Lio/github/kernelpilot/ui/theme/ThemeAppearance;ZZLkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
 HSPLio/github/kernelpilot/ui/nav/AppShellKt;->AppShell(Lio/github/kernelpilot/ui/nav/Route;Landroidx/compose/runtime/Composer;I)V
 HSPLio/github/kernelpilot/ui/screens/DashboardKt;->DashboardScreen(ZZLkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V

@@ -19,6 +19,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,54 +75,73 @@ object Space {
 @Immutable
 data class Extended(
     val chartLine: Color,
+    val chartAlternate: Color,
     val chartFill: Color,
     val chartGrid: Color,
     val batteryScreenOn: Color,
     val batteryPluggedIn: Color,
     val success: Color,
     val warning: Color,
+    val floatingNavigationContainer: Color,
     val mono: TextStyle,
     val monoSmall: TextStyle,
 )
 
 val LocalExtended = staticCompositionLocalOf<Extended> { error("No theme") }
+internal enum class ThemeAppearance { Light, Dark, Amoled }
+internal val LocalThemeAppearance = staticCompositionLocalOf { ThemeAppearance.Light }
 
 object AppTheme {
     val ext: Extended @Composable get() = LocalExtended.current
 }
 
 @Composable
-fun KernelTheme(dark: Boolean, dynamic: Boolean, reduceAppMotion: Boolean, content: @Composable () -> Unit) {
+internal fun KernelTheme(appearance: ThemeAppearance, dynamic: Boolean, reduceAppMotion: Boolean, content: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    val palette: ColorScheme = when {
-        dynamic && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> DarkScheme
-        else -> LightScheme
-    }
-    val scheme = remember(palette, dark) {
-        if (dark) palette else palette.copy(
-            surfaceContainerLow = lerp(palette.surface, palette.onSurface, 0.055f),
-            surfaceContainer = lerp(palette.surface, palette.onSurface, 0.085f),
-            surfaceContainerHigh = lerp(palette.surface, palette.onSurface, 0.11f),
-            surfaceContainerHighest = lerp(palette.surface, palette.onSurface, 0.145f),
-            outlineVariant = lerp(palette.outlineVariant, palette.onSurface, 0.16f),
-        )
+    val configuration = LocalConfiguration.current
+    val dark = appearance != ThemeAppearance.Light
+    val amoled = appearance == ThemeAppearance.Amoled
+    val scheme = remember(ctx, configuration, appearance, dynamic) {
+        val palette: ColorScheme = when {
+            dynamic && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            dark -> DarkScheme
+            else -> LightScheme
+        }
+        when {
+            amoled -> amoledColorScheme(palette)
+            dark -> palette
+            else -> palette.copy(
+                surfaceContainerLow = lerp(palette.surface, palette.onSurface, 0.055f),
+                surfaceContainer = lerp(palette.surface, palette.onSurface, 0.085f),
+                surfaceContainerHigh = lerp(palette.surface, palette.onSurface, 0.11f),
+                surfaceContainerHighest = lerp(palette.surface, palette.onSurface, 0.145f),
+                outlineVariant = lerp(palette.outlineVariant, palette.onSurface, 0.16f),
+            )
+        }
     }
     val systemRemovesAnimations = remember(ctx) {
         runCatching { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
     }
     val reduceMotion = reduceAppMotion || systemRemovesAnimations
-    val ext = Extended(
-        chartLine = scheme.primary,
-        chartFill = scheme.primary.copy(alpha = 0.22f),
-        chartGrid = scheme.outlineVariant.copy(alpha = 0.6f),
-        batteryScreenOn = if (dark) Color(0xFF75B9FF) else Color(0xFF1765A1),
-        batteryPluggedIn = if (dark) Color(0xFFF2BD64) else Color(0xFF935A00),
-        success = if (dark) Color(0xFF7DDC9A) else Color(0xFF1E6B36),
-        warning = if (dark) Color(0xFFF5C26B) else Color(0xFF7A5900),
-        mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
-        monoSmall = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
-    )
+    val ext = remember(scheme, appearance) {
+        val alternate = if (amoled) amoledChartAlternate(scheme) else scheme.tertiary
+        val success = if (dark) Color(0xFF7DDC9A) else Color(0xFF1E6B36)
+        val warning = if (dark) Color(0xFFF5C26B) else Color(0xFF7A5900)
+        Extended(
+            chartLine = scheme.primary,
+            chartAlternate = alternate,
+            chartFill = scheme.primary.copy(alpha = if (amoled) 0.15f else 0.22f),
+            chartGrid = scheme.outlineVariant.copy(alpha = if (amoled) 0.95f else 0.6f),
+            batteryScreenOn = if (amoled) scheme.primary else if (dark) Color(0xFF75B9FF) else Color(0xFF1765A1),
+            batteryPluggedIn = if (amoled) alternate else if (dark) Color(0xFFF2BD64) else Color(0xFF935A00),
+            success = if (amoled) success.amoledAccent() else success,
+            warning = if (amoled) warning.amoledAccent() else warning,
+            floatingNavigationContainer = if (amoled) scheme.surfaceContainerHighest
+                else lerp(scheme.surfaceContainerHigh, scheme.secondaryContainer, 0.6f),
+            mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
+            monoSmall = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+        )
+    }
     MaterialExpressiveTheme(
         colorScheme = scheme,
         motionScheme = remember(reduceMotion) { if (reduceMotion) ReducedAppMotionScheme() else AppMotionScheme() },
@@ -140,6 +160,7 @@ fun KernelTheme(dark: Boolean, dynamic: Boolean, reduceAppMotion: Boolean, conte
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalExtended provides ext,
+            LocalThemeAppearance provides appearance,
             LocalReducedMotion provides reduceMotion,
             LocalSystemRemovesAnimations provides systemRemovesAnimations,
         ) {
