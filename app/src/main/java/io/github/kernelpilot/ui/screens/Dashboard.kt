@@ -1,77 +1,33 @@
 package io.github.kernelpilot.ui.screens
 
 import android.content.Context
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.Typeface
-import android.os.Build
 import android.os.SystemClock
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.layout.FirstBaseline
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
-import java.util.Locale
-import kotlin.math.roundToInt
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import io.github.kernelpilot.monitor.BusSample
-import io.github.kernelpilot.monitor.CpuSample
-import io.github.kernelpilot.monitor.GpuSample
-import io.github.kernelpilot.monitor.SwapKind
-import io.github.kernelpilot.ui.nav.KernelPage
-import io.github.kernelpilot.ui.nav.sharedContainer
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Layers
@@ -80,59 +36,87 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.kernelpilot.R
 import io.github.kernelpilot.AppGraph
-import io.github.kernelpilot.kernel.Bus
-import io.github.kernelpilot.kernel.KernelInfo
-import io.github.kernelpilot.core.parse.Format
+import io.github.kernelpilot.R
 import io.github.kernelpilot.core.io.ReadIssue
+import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
+import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.GlInfo
+import io.github.kernelpilot.kernel.KernelInfo
 import io.github.kernelpilot.kernel.PowerSupply
 import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
+import io.github.kernelpilot.monitor.BusSample
+import io.github.kernelpilot.monitor.CpuSample
+import io.github.kernelpilot.monitor.GpuSample
+import io.github.kernelpilot.monitor.SwapKind
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.revealInitialValue
 import io.github.kernelpilot.ui.nav.BatteryMonitor
+import io.github.kernelpilot.ui.nav.KernelPage
 import io.github.kernelpilot.ui.nav.KernelSection
 import io.github.kernelpilot.ui.nav.LocalNavigate
-import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.nav.sharedContainer
 import io.github.kernelpilot.ui.search.SearchLazyColumn
 import io.github.kernelpilot.ui.search.searchCardColor
+import io.github.kernelpilot.ui.theme.Space
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -232,14 +216,16 @@ internal fun gpuMetric(value: String, issue: ReadIssue?): String = when (issue) 
 /** Shared spacing and typography for Dashboard cards. */
 private object DashboardLayout {
     val padding = Space.l
+    val footerVerticalPadding = Space.m
     val cardGap = Space.s
     val groupGap = Space.m
     val columnGap = Space.m
     val rowGap = Space.m
     val labelGap = Space.xxs
+    val barGap = 6.dp
     val iconBox = 36.dp
     val icon = 20.dp
-    val indicator = 8.dp
+    val indicator = 6.dp
 
     val title: TextStyle
         @Composable get() = MaterialTheme.typography.titleMediumEmphasized
@@ -304,54 +290,83 @@ fun DashboardScreen() {
                 }
                 item("cpu", contentType = "dashboard_card") {
                     val cpu by samples.cpu.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-                    DashboardCard(R.string.cpu, Icons.Rounded.DeveloperBoard, Modifier.sharedContainer(cpuSettings, dashboardCard = true),
-                        percentage = cpu?.totalLoad?.let { Format.percent(it) }, endDetail = governor,
-                        onClick = { navigate(cpuSettings) }) {
-                        CpuReadings(cpu)
+                    val topology = graph.cachedTopology()
+                    val limits = cpu?.clusterMax ?: topology?.clusters.orEmpty().map { it.name to null }
+                    DashboardCard(
+                        title = R.string.cpu,
+                        icon = Icons.Rounded.DeveloperBoard,
+                        modifier = Modifier.sharedContainer(cpuSettings, dashboardCard = true),
+                        percentage = cpu?.totalLoad?.let { Format.percent(it) },
+                        endDetail = governor,
+                        onClick = { navigate(cpuSettings) },
+                        footer = limits.takeIf { it.isNotEmpty() }?.let { { CpuClusterLimits(it) } },
+                    ) {
+                        CpuReadings(cpu, topology?.possible)
                     }
                 }
                 item("gpu", contentType = "dashboard_card") {
                     val gpu by samples.gpu.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-                    DashboardCard(R.string.gpu, Icons.Rounded.ViewInAr, Modifier.sharedContainer(gpuSettings, dashboardCard = true),
-                        percentage = gpu?.load?.let { Format.percent(it) }, onClick = { navigate(gpuSettings) }) {
-                        GpuReadings(gpu, graphics ?: GlInfo.lastKnown())
+                    val gl = graphics ?: GlInfo.lastKnown()
+                    val gpuSpec = remember(gl?.vendor, gl?.renderer, gl?.version) { gpuSpecLines(gl) }
+                    DashboardCard(
+                        title = R.string.gpu,
+                        icon = Icons.Rounded.ViewInAr,
+                        modifier = Modifier.sharedContainer(gpuSettings, dashboardCard = true),
+                        percentage = gpu?.load?.let { Format.percent(it) },
+                        onClick = { navigate(gpuSettings) },
+                        footer = gpuSpec?.let { (hardware, version) -> { GpuIdentification(hardware, version) } },
+                    ) {
+                        GpuReadings(gpu)
                     }
                 }
                 item("mem", contentType = "dashboard_card") {
                     val mem by samples.memory.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     val swaps by samples.swaps.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     val zram = swaps?.devices?.firstOrNull { it.kind == SwapKind.ZRAM }
-                    DashboardCard(R.string.memory, Icons.Rounded.Memory, Modifier.sharedContainer(memorySettings, dashboardCard = true),
-                        onClick = { navigate(memorySettings) }) {
-                        val ram = MemoryUse(R.string.tab_ram, mem?.totalKb, mem?.let { m -> m.availKb?.let { m.totalKb?.minus(it) } })
-                        MemoryReadings(ram, mem == null,
-                            zram?.let { MemoryUse(R.string.tab_zram, it.totalKb, it.usedKb) }, swaps == null)
+                    val ramUsed = mem?.let { m -> m.availKb?.let { m.totalKb?.minus(it) } }
+                    val ram = MemoryUse(R.string.tab_ram, mem?.totalKb, ramUsed)
+                    val zramUse = zram?.let { MemoryUse(R.string.tab_zram, it.totalKb, it.usedKb) }
+                    val aggregated = aggregatedMemoryFraction(ramUsed, mem?.totalKb, zram?.usedKb, zram?.totalKb)
+                    DashboardCard(
+                        title = R.string.memory,
+                        icon = Icons.Rounded.Memory,
+                        modifier = Modifier.sharedContainer(memorySettings, dashboardCard = true),
+                        percentage = aggregated?.let { Format.percent(it * 100f) },
+                        onClick = { navigate(memorySettings) },
+                    ) {
+                        MemoryReadings(ram, mem == null, zramUse)
                     }
                 }
                 if (interconnect != null) item("ddr", contentType = "dashboard_card") {
                     val bus by samples.bus.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     val onClick = if (interconnect.cur != null || interconnect.qualcomm.isNotEmpty()) ({ navigate(ddrSettings) }) else null
-                    DashboardCard(R.string.memory_interconnect, Icons.Rounded.Layers,
+                    DashboardCard(
+                        title = R.string.memory_interconnect,
+                        icon = Icons.Rounded.Layers,
                         modifier = if (onClick != null) Modifier.sharedContainer(ddrSettings, dashboardCard = true) else Modifier,
-                        onClick = onClick) {
+                        onClick = onClick,
+                    ) {
                         InterconnectReadings(interconnect, bus)
                     }
                 }
                 item("battery", contentType = "dashboard_card") {
                     val fahrenheit by graph.settings.flow(Settings.batteryFahrenheit).collectAsStateWithLifecycle(Settings.batteryFahrenheit.default)
                     val battery = batteryFacts
-                    DashboardCard(R.string.battery, Icons.Rounded.BatteryFull,
+                    DashboardCard(
+                        title = R.string.battery,
+                        icon = Icons.Rounded.BatteryFull,
                         modifier = Modifier.sharedContainer(BatteryMonitor, dashboardCard = true),
-                        headerDetail = battery?.designMah?.let { "$it mAh" },
-                        onClick = { navigate(BatteryMonitor) }) {
+                        percentage = battery?.now?.level?.let { "${it.roundToInt()}%" },
+                        endDetail = battery?.designMah?.let { "$it mAh" },
+                        onClick = { navigate(BatteryMonitor) },
+                    ) {
                         BatteryReadings(battery, fahrenheit)
                     }
                 }
                 item("system", contentType = "dashboard_card") {
                     DashboardCard(R.string.system, Icons.Rounded.PhoneAndroid) {
                         val system = facts.value
-                        RuntimeMetrics(system.uptimeMs, system.deepSleepMs)
-                        KernelMetadata(system.kernel, system.wireguard)
+                        SystemMetadata(system.kernel, system.wireguard, system.uptimeMs, system.deepSleepMs)
                     }
                 }
             }
@@ -361,116 +376,208 @@ fun DashboardScreen() {
 
 @Composable
 private fun DashboardCard(
-    title: Int, icon: ImageVector, modifier: Modifier = Modifier,
-    percentage: String? = null, headerDetail: String? = null, endDetail: String? = null,
-    onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit,
+    title: Int,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    percentage: String? = null,
+    endDetail: String? = null,
+    onClick: (() -> Unit)? = null,
+    footer: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = MaterialTheme.shapes.extraLarge
+    val shapes = MaterialTheme.shapes
     val colors = MaterialTheme.colorScheme
-    val click = if (onClick != null) Modifier.clip(shape).clickable(role = Role.Button, onClick = onClick) else Modifier
-    Surface(
-        modifier.fillMaxWidth().then(click), shape = shape,
-        color = searchCardColor(colors.surfaceContainer),
-        contentColor = colors.onSurface,
-    ) {
-        Column(Modifier.padding(DashboardLayout.padding), verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(DashboardLayout.iconBox).clip(MaterialTheme.shapes.medium).background(colors.primaryContainer),
-                    contentAlignment = Alignment.Center) {
-                    Icon(icon, null, Modifier.size(DashboardLayout.icon), tint = colors.onPrimaryContainer)
+    val cardColor = searchCardColor(colors.surfaceContainer)
+    val outerShape = shapes.extraLarge
+    val click = if (onClick != null) Modifier.clip(outerShape).clickable(role = Role.Button, onClick = onClick) else Modifier
+
+    if (footer == null) {
+        Surface(
+            modifier.fillMaxWidth().then(click),
+            shape = outerShape,
+            color = cardColor,
+            contentColor = colors.onSurface,
+        ) {
+            Column(
+                Modifier.padding(DashboardLayout.padding),
+                verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap),
+            ) {
+                DashboardCardHeader(title, icon, percentage, endDetail, showChevron = onClick != null)
+                content()
+            }
+        }
+    } else {
+        val topShape = RoundedCornerShape(
+            topStart = outerShape.topStart,
+            topEnd = outerShape.topEnd,
+            bottomStart = shapes.extraSmall.bottomStart,
+            bottomEnd = shapes.extraSmall.bottomEnd,
+        )
+        val bottomShape = RoundedCornerShape(
+            topStart = shapes.extraSmall.topStart,
+            topEnd = shapes.extraSmall.topEnd,
+            bottomStart = outerShape.bottomStart,
+            bottomEnd = outerShape.bottomEnd,
+        )
+        Column(
+            modifier.fillMaxWidth().then(click),
+            verticalArrangement = Arrangement.spacedBy(Space.segment),
+        ) {
+            Surface(
+                Modifier.fillMaxWidth(),
+                shape = topShape,
+                color = cardColor,
+                contentColor = colors.onSurface,
+            ) {
+                Column(
+                    Modifier.padding(DashboardLayout.padding),
+                    verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap),
+                ) {
+                    DashboardCardHeader(title, icon, percentage, endDetail, showChevron = onClick != null)
+                    content()
                 }
-                val titleText = stringResource(title)
-                val titleStyle = DashboardLayout.title
+            }
+            Surface(
+                Modifier.fillMaxWidth(),
+                shape = bottomShape,
+                color = cardColor,
+                contentColor = colors.onSurface,
+            ) {
+                Column(
+                    Modifier.padding(
+                        horizontal = DashboardLayout.padding,
+                        vertical = DashboardLayout.footerVerticalPadding,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap),
+                    content = footer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardCardHeader(
+    title: Int,
+    icon: ImageVector,
+    percentage: String?,
+    endDetail: String?,
+    showChevron: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val titleText = stringResource(title)
+    val titleStyle = DashboardLayout.title
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(DashboardLayout.iconBox)
+                .clip(MaterialTheme.shapes.medium)
+                .background(colors.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(DashboardLayout.icon), tint = colors.onPrimaryContainer)
+        }
+        BoxWithConstraints(Modifier.weight(1f).padding(horizontal = Space.m)) {
+            val detailMaxWidth = maxWidth * 0.45f
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
-                    Modifier.weight(1f).padding(horizontal = Space.m),
+                    Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(Space.s),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.s),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        val titleAlignment = if (percentage == null && headerDetail != null) Modifier.alignByBaseline() else Modifier
-                        DashboardText(titleText, Modifier.weight(1f, fill = false).then(titleAlignment).semantics { heading() }, style = titleStyle)
-                        if (percentage != null) {
-                            val offset = percentageVerticalOffset(titleText, titleStyle)
-                            DashboardText(percentage, Modifier.offset(y = offset),
-                                style = titleStyle.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum"), color = colors.primary)
-                        } else if (headerDetail != null) {
-                            // Capacity is supporting detail: smaller, regular weight, secondary color.
-                            DashboardText("· $headerDetail", Modifier.weight(1f, fill = false).alignByBaseline(),
-                                style = DashboardLayout.value.copy(fontWeight = FontWeight.Normal), color = colors.onSurfaceVariant)
-                        }
-                    }
-                    if (endDetail != null) {
-                        DashboardText(endDetail, Modifier.weight(1f), style = DashboardLayout.meta,
-                            color = colors.onSurfaceVariant, textAlign = TextAlign.End)
+                    DashboardText(
+                        titleText,
+                        Modifier.weight(1f, fill = false).alignByBaseline().semantics { heading() },
+                        style = titleStyle,
+                    )
+                    if (percentage != null) {
+                        DashboardText(
+                            percentage,
+                            Modifier.alignByBaseline(),
+                            style = titleStyle.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum"),
+                            color = colors.primary,
+                        )
                     }
                 }
-                if (onClick != null) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp),
-                        tint = colors.onSurfaceVariant)
+                if (endDetail != null) {
+                    DashboardText(
+                        endDetail,
+                        Modifier.widthIn(max = detailMaxWidth),
+                        style = DashboardLayout.meta.copy(fontFeatureSettings = "tnum"),
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                    )
                 }
             }
-            content()
+        }
+        if (showChevron) {
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                null,
+                Modifier.size(20.dp),
+                tint = colors.onSurfaceVariant,
+            )
         }
     }
 }
 
-/** Match the visible centers in the platform font while keeping the header's line height. */
 @Composable
-private fun percentageVerticalOffset(title: String, style: TextStyle): Dp {
-    val density = LocalDensity.current
-    return remember(title, style.fontSize, style.fontWeight, density) {
-        val weight = style.fontWeight ?: FontWeight.Normal
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = with(density) { style.fontSize.toPx() }
-            typeface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                Typeface.create(Typeface.DEFAULT, weight.weight, false)
-            } else {
-                Typeface.create(Typeface.DEFAULT, if (weight >= FontWeight.SemiBold) Typeface.BOLD else Typeface.NORMAL)
-            }
-        }
-        val bounds = Rect()
-        paint.getTextBounds(title, 0, title.length, bounds)
-        val titleCenter = bounds.exactCenterY()
-        // Digits share the same height, so this stays stable as telemetry updates.
-        paint.getTextBounds("0%", 0, 2, bounds)
-        with(density) { (titleCenter - bounds.exactCenterY()).toDp() }
-    }
-}
-
-@Composable
-private fun CpuReadings(cpu: CpuSample?) {
-    val topology = graph.cachedTopology()
+private fun CpuReadings(cpu: CpuSample?, possible: List<Int>?) {
     val cores = cpu?.cores
-    val ids = topology?.possible ?: cores.orEmpty().map { it.cpu }
+    val ids = possible ?: cores.orEmpty().map { it.cpu }
     val byCpu = remember(cores) { cores.orEmpty().associateBy { it.cpu } }
     MetricGrid(ids.size, maxColumns = 4, cellWidth = 72.dp) { index ->
         val id = ids[index]
         val core = byCpu[id]
-        val value = if (core?.online == false) stringResource(R.string.offline) else Format.mhzFromKhz(core?.freqKhz)
+        val offline = core?.online == false
+        val value = if (offline) stringResource(R.string.offline) else Format.mhzFromKhz(core?.freqKhz)
         Column(
             Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
             verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap),
-            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            DashboardText(stringResource(R.string.dashboard_core, id), style = DashboardLayout.label,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            DashboardText(if (cpu == null) "" else nbsp(value), Modifier.revealInitialValue(cpu == null),
-                style = DashboardLayout.value, textAlign = TextAlign.Center)
+            MetricLabel(stringResource(R.string.dashboard_core, id))
+            DashboardValue(
+                value = if (cpu == null) "" else value,
+                modifier = Modifier.revealInitialValue(cpu == null),
+                emphasized = !offline,
+                mutedWeight = FontWeight.Medium,
+            )
         }
     }
-    val limits = cpu?.clusterMax ?: topology?.clusters.orEmpty().map { it.name to null }
-    CpuClusterSummary(limits, DashboardLayout.meta)
 }
 
 @Composable
-private fun GpuReadings(gpu: GpuSample?, gl: GlInfo.Strings?) {
+private fun CpuClusterLimits(limits: List<Pair<String, Long?>>) {
+    MetricGrid(
+        size = limits.size,
+        maxColumns = maxOf(3, limits.size).coerceAtMost(4),
+        cellWidth = 78.dp,
+        minColumns = 3,
+    ) { index ->
+        val (name, khz) = limits[index]
+        val formatted = Format.mhzFromKhz(khz)
+        val description = stringResource(R.string.dashboard_cluster_description, name, formatted)
+        Column(
+            Modifier.clearAndSetSemantics { contentDescription = description },
+            verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap),
+        ) {
+            MetricLabel(stringResource(R.string.dashboard_cluster_max, name))
+            DashboardValue(formatted)
+        }
+    }
+}
+
+@Composable
+private fun GpuReadings(gpu: GpuSample?) {
     val stackLimits = gpu?.stackMinKhz != null || gpu?.stackMaxKhz != null
     val hardwareRange = !stackLimits && gpu?.minKhz == null && gpu?.maxKhz == null && gpu?.supportedMinKhz != null
     val (minLabel, maxLabel) = when {
         stackLimits -> R.string.stack_min_freq to R.string.stack_max_freq
         hardwareRange -> R.string.gpu_hardware_min_freq to R.string.gpu_hardware_max_freq
-        else -> R.string.min_freq to R.string.max_freq
+        else -> R.string.dashboard_min to R.string.dashboard_max
     }
     val (min, max) = when {
         stackLimits -> gpu.stackMinKhz to gpu.stackMaxKhz
@@ -484,55 +591,66 @@ private fun GpuReadings(gpu: GpuSample?, gl: GlInfo.Strings?) {
     )
     MetricGrid(frequencies.size, maxColumns = 3, cellWidth = 78.dp) { index ->
         val (label, value) = frequencies[index]
-        Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+        Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap)) {
             MetricLabel(stringResource(label))
-            DashboardFrequency(value)
+            DashboardValue(value)
         }
     }
-    GpuIdentification(gl)
+}
+
+private fun gpuSpecLines(gl: GlInfo.Strings?): Pair<String, String?>? {
+    val hardware = listOfNotNull(gl?.vendor, gl?.renderer).filter { it.isNotBlank() }.joinToString(" · ")
+    val version = GlInfo.displayVersion(gl?.version, gl?.renderer)
+    if (hardware.isEmpty() && version == null) return null
+    return hardware to version
 }
 
 @Composable
-private fun GpuIdentification(gl: GlInfo.Strings?) {
-    val hardware = remember(gl?.vendor, gl?.renderer) {
-        listOfNotNull(gl?.vendor, gl?.renderer).filter { it.isNotBlank() }.joinToString(" · ")
+private fun GpuIdentification(hardware: String, version: String?) {
+    val colors = MaterialTheme.colorScheme
+    if (hardware.isNotEmpty()) {
+        DashboardText(
+            hardware,
+            style = DashboardLayout.meta.copy(fontWeight = FontWeight.Medium),
+            color = colors.onSurface,
+        )
     }
-    val version = remember(gl?.version, gl?.renderer) { GlInfo.displayVersion(gl?.version, gl?.renderer) }
-    if (hardware.isEmpty() && version == null) return
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-        if (hardware.isNotEmpty()) DashboardText(hardware,
-            style = DashboardLayout.value.copy(fontWeight = FontWeight.Medium), color = secondary)
-        if (version != null) DashboardText(version, style = DashboardLayout.meta, color = secondary)
+    if (version != null) {
+        DashboardText(version, style = DashboardLayout.meta, color = colors.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun DashboardFrequency(
+private fun DashboardValue(
     value: String,
     modifier: Modifier = Modifier,
     emphasized: Boolean = true,
+    mutedWeight: FontWeight = FontWeight.Normal,
     textAlign: TextAlign = TextAlign.Start,
 ) {
     val colors = MaterialTheme.colorScheme
     val unitSize = DashboardLayout.label.fontSize
     val text = remember(value, unitSize, colors.onSurfaceVariant) {
-        val unit = value.substringAfterLast(' ', "")
-        when (unit) {
-            "MHz", "kHz", "MB/s", "MT/s" -> buildAnnotatedString {
-                append(value.substringBeforeLast(' '))
+        val (lead, unit) = splitMetricUnit(value)
+        buildAnnotatedString {
+            append(lead)
+            if (unit != null) {
                 withStyle(SpanStyle(color = colors.onSurfaceVariant, fontSize = unitSize, fontWeight = FontWeight.Normal)) {
-                    append('\u00A0')
                     append(unit)
                 }
             }
-            else -> buildAnnotatedString { append(value) }
         }
     }
-    Text(text, modifier, textAlign = textAlign,
+    Text(
+        text,
+        modifier,
+        textAlign = textAlign,
         color = if (emphasized) colors.onSurface else colors.onSurfaceVariant,
-        style = DashboardLayout.value.copy(fontFamily = FontFamily.Default,
-            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal))
+        style = DashboardLayout.value.copy(
+            fontFamily = FontFamily.Default,
+            fontWeight = if (emphasized) FontWeight.SemiBold else mutedWeight,
+        ),
+    )
 }
 
 /** Used and total capacity in KiB; one fraction drives both the percentage and the indicator. */
@@ -540,34 +658,58 @@ private data class MemoryUse(val title: Int, val totalKb: Long?, val usedKb: Lon
     val fraction: Float? get() = if (totalKb != null && usedKb != null && totalKb > 0)
         (usedKb.toFloat() / totalKb).coerceIn(0f, 1f) else null
 
+    val percentText: String? get() = fraction?.let { "${(it * 100).roundToInt()}%" }
+
     val summary: String get() {
         val total = totalKb ?: return "—"
         val used = usedKb ?: return "—"
         val gib = total >= 1_048_576
         fun amount(kib: Long) = if (gib) String.format(Locale.US, "%.1f", kib / 1_048_576.0) else (kib / 1024).toString()
-        val percent = fraction?.let { " (${(it * 100).roundToInt()}%)" }.orEmpty()
-        return "${amount(used)} / ${amount(total)} ${if (gib) "GiB" else "MiB"}$percent"
+        val unit = if (gib) "GiB" else "MiB"
+        return "${amount(used)}\u00A0/\u00A0${amount(total)} $unit"
     }
 }
 
 @Composable
-private fun MemoryReadings(ram: MemoryUse, ramPending: Boolean, zram: MemoryUse?, zramPending: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap * 2)) {
-        MemoryReading(ram, ramPending, Modifier.weight(1f))
-        // Keep both column anchors even before swap discovery and on devices without ZRAM.
-        Box(Modifier.weight(1f)) {
-            val reveal = Modifier.revealInitialValue(zramPending)
-            if (zram != null) MemoryReading(zram, false, reveal.fillMaxWidth())
+private fun MemoryReadings(ram: MemoryUse, ramPending: Boolean, zram: MemoryUse?) {
+    if (zram != null) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {
+            MemoryReading(ram, ramPending, showPercent = true, Modifier.weight(1f))
+            MemoryReading(zram, pending = false, showPercent = true, Modifier.weight(1f))
         }
+    } else {
+        MemoryReading(ram, ramPending, showPercent = false, Modifier.fillMaxWidth())
     }
 }
 
 @Composable
-private fun MemoryReading(use: MemoryUse, pending: Boolean, modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap)) {
-        Metric(stringResource(use.title), use.summary, waiting = pending)
-        Spacer(Modifier.height(DashboardLayout.labelGap))
+private fun MemoryReading(use: MemoryUse, pending: Boolean, showPercent: Boolean, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier.semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(DashboardLayout.barGap),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MetricLabel(stringResource(use.title))
+            if (showPercent && !pending) {
+                use.percentText?.let { pct ->
+                    DashboardText(
+                        pct,
+                        style = DashboardLayout.label.copy(fontFeatureSettings = "tnum"),
+                        color = colors.primary,
+                    )
+                }
+            }
+        }
         UsageIndicator(use.fraction)
+        DashboardValue(
+            value = if (pending) "" else use.summary,
+            modifier = Modifier.revealInitialValue(pending),
+        )
     }
 }
 
@@ -656,25 +798,39 @@ private fun InterconnectTable(rows: List<InterconnectReading>) {
         1 -> maximumHeadings.single()
         else -> R.string.dashboard_maximum
     }
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {
-            DashboardText(stringResource(R.string.dashboard_domain), Modifier.weight(0.8f).alignByBaseline(),
-                style = DashboardLayout.meta, color = secondary)
-            DashboardText(stringResource(liveHeading), Modifier.weight(1f).alignByBaseline(),
-                style = DashboardLayout.meta, color = secondary, textAlign = TextAlign.End)
-            if (maximumHeading != null) DashboardText(stringResource(maximumHeading), Modifier.weight(1.2f).alignByBaseline(),
-                style = DashboardLayout.meta, color = secondary, textAlign = TextAlign.End)
+            MetricLabel(stringResource(R.string.dashboard_domain), Modifier.weight(1f).alignByBaseline())
+            MetricLabel(stringResource(liveHeading), Modifier.weight(1f).alignByBaseline())
+            if (maximumHeading != null) {
+                MetricLabel(stringResource(maximumHeading), Modifier.weight(1f).alignByBaseline())
+            }
         }
         rows.forEach { reading ->
-            Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {
-                MetricLabel(stringResource(reading.name), Modifier.weight(0.8f).alignByBaseline())
-                InterconnectCell(reading.live, reading.liveHeading.takeIf { liveHeadings.size > 1 }, Modifier.weight(1f).alignByBaseline(), emphasized = reading.live != "—")
+            Row(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap),
+            ) {
+                DashboardText(
+                    stringResource(reading.name),
+                    Modifier.weight(1f).alignByBaseline(),
+                    style = DashboardLayout.value.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                )
+                InterconnectCell(
+                    reading.live,
+                    reading.liveHeading.takeIf { liveHeadings.size > 1 },
+                    Modifier.weight(1f).alignByBaseline(),
+                    emphasized = reading.live != "—",
+                )
                 if (maximumHeading != null) {
-                    InterconnectCell(reading.maximum.takeIf { reading.maximumHeading != null } ?: "—",
+                    InterconnectCell(
+                        reading.maximum.takeIf { reading.maximumHeading != null } ?: "—",
                         reading.maximumHeading.takeIf { maximumHeadings.size > 1 },
-                        Modifier.weight(1.2f).alignByBaseline(), emphasized = false)
+                        Modifier.weight(1f).alignByBaseline(),
+                        emphasized = false,
+                    )
                 }
             }
         }
@@ -684,12 +840,16 @@ private fun InterconnectTable(rows: List<InterconnectReading>) {
 @Composable
 private fun InterconnectCell(value: String, qualifier: Int?, modifier: Modifier, emphasized: Boolean) {
     if (qualifier == null) {
-        DashboardFrequency(value, modifier, emphasized, TextAlign.End)
+        DashboardValue(value, modifier, emphasized)
     } else {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            DashboardFrequency(value, Modifier.fillMaxWidth(), emphasized, TextAlign.End)
-            DashboardText(stringResource(qualifier), Modifier.fillMaxWidth(), style = DashboardLayout.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+            DashboardValue(value, Modifier.fillMaxWidth(), emphasized)
+            DashboardText(
+                stringResource(qualifier),
+                Modifier.fillMaxWidth(),
+                style = DashboardLayout.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -699,17 +859,6 @@ private fun BatteryReadings(battery: BatteryFacts?, fahrenheit: Boolean) {
     val now = battery?.now
     val capacity = battery?.designMah
     val health = if (battery?.fullMah != null && capacity != null) battery.fullMah * 100 / capacity else null
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap),
-        verticalAlignment = Alignment.CenterVertically) {
-        val level = now?.level?.roundToInt()
-        DashboardText(if (battery == null) "" else level?.let { "$it%" } ?: "—",
-            Modifier.revealInitialValue(battery == null),
-            style = MaterialTheme.typography.titleLargeEmphasized
-                .copy(fontFeatureSettings = "tnum"),
-            color = colors.primary)
-        UsageIndicator(level?.let { it / 100f }, Modifier.weight(1f))
-    }
     val status = stringResource(when {
         now == null -> R.string.status
         now.charging -> R.string.charging
@@ -730,146 +879,26 @@ private fun BatteryReadings(battery: BatteryFacts?, fahrenheit: Boolean) {
 }
 
 @Composable
-private fun KernelMetadata(version: String?, wireguard: String?) {
+private fun SystemMetadata(version: String?, wireguard: String?, uptimeMs: Long?, deepSleepMs: Long?) {
     val release = remember { System.getProperty("os.version") }
     val rawKernel = version ?: release.orEmpty()
     val kernel = remember(rawKernel) { KernelInfo.buildDetails(rawKernel) }
+    val uptime = Format.duration(uptimeMs, compact = true)
+    val deepSleep = remember(deepSleepMs) { Format.duration(deepSleepMs, compact = true) }
     val rows = buildList {
         add(stringResource(R.string.kernel) to (release ?: kernel.release ?: "—"))
+        val clang = kernel.clang?.let { version -> kernel.clangName?.let { "$it $version" } ?: version }
         when {
-            kernel.clang != null && kernel.lld != null -> add(stringResource(R.string.kernel_clang_lld) to "${kernel.clang} / ${kernel.lld}")
-            kernel.clang != null -> add(stringResource(R.string.kernel_clang) to kernel.clang)
+            clang != null && kernel.lld != null -> add(stringResource(R.string.kernel_clang_lld) to "$clang / ${kernel.lld}")
+            clang != null -> add(stringResource(R.string.kernel_clang) to clang)
             kernel.lld != null -> add(stringResource(R.string.kernel_lld) to kernel.lld)
         }
         kernel.compiledOn?.let { add(stringResource(R.string.kernel_compiled_on) to it.replace('\n', ' ')) }
         wireguard?.let { add(stringResource(R.string.wireguard) to it) }
+        add(stringResource(R.string.uptime) to uptime)
+        add(stringResource(R.string.deep_sleep) to deepSleep)
     }
     LabelValueBlock(rows)
-}
-
-@Composable
-private fun RuntimeMetrics(uptimeMs: Long?, deepSleepMs: Long?) {
-    Column(verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap)) {
-        RuntimeDurations(
-            Format.duration(uptimeMs, compact = true),
-            remember(deepSleepMs) { Format.duration(deepSleepMs, compact = true) },
-        )
-        val awakeFraction = if (uptimeMs != null && uptimeMs > 0 && deepSleepMs != null && deepSleepMs in 0L..uptimeMs) {
-            (uptimeMs - deepSleepMs).toDouble() / uptimeMs
-        } else null
-        RuntimeDistribution(awakeFraction)
-    }
-}
-
-@Composable
-private fun RuntimeDurations(uptime: String, deepSleep: String) {
-    val labels = listOf(stringResource(R.string.uptime), stringResource(R.string.deep_sleep))
-    val values = listOf(uptime, deepSleep)
-    val icons = listOf(Icons.Rounded.Schedule, Icons.Outlined.Bedtime)
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    val iconSize = 12.dp
-    val labelStyle = DashboardLayout.meta.copy(fontFamily = FontFamily.Default)
-    val valueStyle = DashboardLayout.value.copy(fontWeight = FontWeight.SemiBold)
-    val placeholder = with(LocalDensity.current) {
-        Placeholder((iconSize + Space.xs).toSp(), iconSize.toSp(), PlaceholderVerticalAlign.TextCenter)
-    }
-    Layout(
-        modifier = Modifier.fillMaxWidth(),
-        content = {
-            for (column in labels.indices) {
-                val label = labels[column]
-                val value = values[column]
-                val textAlign = if (column == 0) TextAlign.Start else TextAlign.End
-                val labelText = remember(label) {
-                    buildAnnotatedString {
-                        appendInlineContent("icon")
-                        append('\u2060')
-                        append(label)
-                    }
-                }
-                Text(
-                    labelText,
-                    Modifier.clearAndSetSemantics { contentDescription = "$label, $value" },
-                    style = labelStyle,
-                    color = tint,
-                    textAlign = textAlign,
-                    inlineContent = mapOf("icon" to InlineTextContent(placeholder) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                            Icon(icons[column], null, Modifier.size(iconSize), tint = tint)
-                        }
-                    }),
-                )
-                DashboardText(value, Modifier.clearAndSetSemantics { }, style = valueStyle, textAlign = textAlign)
-            }
-        },
-    ) { measurables, constraints ->
-        val columnGap = DashboardLayout.columnGap.roundToPx()
-        val leftWidth = (constraints.maxWidth - columnGap).coerceAtLeast(0) / 2
-        val starts = intArrayOf(0, leftWidth + columnGap)
-        val textWidths = intArrayOf(leftWidth, constraints.maxWidth - starts[1])
-        val textConstraints = textWidths.map { Constraints(maxWidth = it) }
-        val labels = List(2) { measurables[it * 2].measure(textConstraints[it]) }
-        val values = List(2) { measurables[it * 2 + 1].measure(textConstraints[it]) }
-        val labelBaseline = labels.maxOf { it[FirstBaseline] }
-        val labelBottom = labelBaseline + labels.maxOf { it.height - it[FirstBaseline] }
-        val valueBaseline = labelBottom + Space.xs.roundToPx() + values.maxOf { it[FirstBaseline] }
-        val valueBottom = valueBaseline + values.maxOf { it.height - it[FirstBaseline] }
-        layout(constraints.maxWidth, valueBottom) {
-            for (column in starts.indices) {
-                val start = starts[column]
-                val end = start + textWidths[column]
-                val labelX = if (column == 0) start else end - labels[column].width
-                val valueX = if (column == 0) start else end - values[column].width
-                labels[column].placeRelative(labelX, labelBaseline - labels[column][FirstBaseline])
-                values[column].placeRelative(valueX, valueBaseline - values[column][FirstBaseline])
-            }
-        }
-    }
-}
-
-@Composable
-private fun RuntimeDistribution(awakeFraction: Double?) {
-    val colors = MaterialTheme.colorScheme
-    val asleepColor = lerp(colors.surfaceContainer, colors.onSurfaceVariant, 0.24f)
-    val awakePercent = awakeFraction?.let { (it * 100).roundToInt() }
-    val asleepPercent = awakePercent?.let { 100 - it }
-    val style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
-    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        Canvas(Modifier.fillMaxWidth().height(DashboardLayout.indicator)) {
-            fun segment(color: Color, start: Float, width: Float) {
-                if (width <= 0f) return
-                val x = if (layoutDirection == LayoutDirection.Ltr) start else size.width - start - width
-                drawRoundRect(color, Offset(x, 0f), Size(width, size.height), CornerRadius(size.height / 2))
-            }
-
-            if (awakeFraction == null) {
-                segment(colors.surfaceContainerHighest, 0f, size.width)
-            } else {
-                val gap = if (awakeFraction > 0.0 && awakeFraction < 1.0) {
-                    Space.segment.toPx().coerceAtMost(size.width)
-                } else 0f
-                val available = size.width - gap
-                val awakeWidth = (available * awakeFraction).toFloat()
-                segment(colors.primary, 0f, awakeWidth)
-                segment(asleepColor, awakeWidth + gap, available - awakeWidth)
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {
-            DashboardText(
-                stringResource(R.string.dashboard_awake_share, awakePercent?.let { "$it%" } ?: "—"),
-                Modifier.weight(1f).alignByBaseline(),
-                style = style,
-                color = colors.primary,
-            )
-            DashboardText(
-                stringResource(R.string.dashboard_asleep_share, asleepPercent?.let { "$it%" } ?: "—"),
-                Modifier.weight(1f).alignByBaseline(),
-                style = style,
-                color = colors.onSurfaceVariant,
-                textAlign = TextAlign.End,
-            )
-        }
-    }
 }
 
 /**
@@ -880,13 +909,14 @@ private fun RuntimeDistribution(awakeFraction: Double?) {
 private fun LabelValueBlock(rows: List<Pair<String, String>>) {
     val density = LocalDensity.current
     val gap = with(density) { DashboardLayout.columnGap.roundToPx() }
-    val rowGap = with(density) { Space.s.roundToPx() }
+    val rowGap = with(density) { DashboardLayout.barGap.roundToPx() }
     val colors = MaterialTheme.colorScheme
+    val valueStyle = DashboardLayout.meta.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
     Layout(
         content = {
             rows.forEach { (label, value) ->
                 DashboardText(label, style = DashboardLayout.meta, color = colors.onSurfaceVariant)
-                DashboardText(value, style = DashboardLayout.meta, color = colors.onSurface)
+                DashboardText(value, style = valueStyle, color = colors.onSurface)
             }
         },
         modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
@@ -937,17 +967,13 @@ private fun MetricLabel(label: String, modifier: Modifier = Modifier) {
     DashboardText(label, modifier, style = DashboardLayout.label, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Keeps a number with its unit when a reading wraps. */
-private fun nbsp(value: String) = value.replace(" MHz", " MHz").replace(" kHz", " kHz")
-    .replace(" mA", " mA").replace(" GiB", " GiB").replace(" MiB", " MiB")
-
 @Composable
 private fun Metric(label: String, value: String, description: String? = null, waiting: Boolean = false) {
     val semantics = if (description != null) Modifier.clearAndSetSemantics { contentDescription = description }
         else Modifier.semantics(mergeDescendants = true) {}
     Column(semantics, verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap)) {
         MetricLabel(label)
-        DashboardText(if (waiting) "" else nbsp(value), Modifier.revealInitialValue(waiting), style = DashboardLayout.value)
+        DashboardValue(if (waiting) "" else value, Modifier.revealInitialValue(waiting))
     }
 }
 
@@ -956,12 +982,19 @@ private fun fittingColumns(maxColumns: Int, width: Dp, cellWidth: Dp, fontScale:
 
 /** Rows of equal-width cells, balanced so 6 cores use 3+3 rather than 4+2. */
 @Composable
-private fun MetricGrid(size: Int, maxColumns: Int, cellWidth: Dp, cell: @Composable (Int) -> Unit) {
+private fun MetricGrid(
+    size: Int,
+    maxColumns: Int,
+    cellWidth: Dp,
+    minColumns: Int = 1,
+    cell: @Composable (Int) -> Unit,
+) {
     if (size == 0) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fit = minOf(size, fittingColumns(maxColumns, maxWidth, cellWidth, LocalDensity.current.fontScale))
-        val rows = (size + fit - 1) / fit
-        val count = (size + rows - 1) / rows
+        val fit = fittingColumns(maxColumns, maxWidth, cellWidth, LocalDensity.current.fontScale)
+        val effectiveFit = minOf(maxOf(size, minColumns), fit)
+        val rows = (size + effectiveFit - 1) / effectiveFit
+        val count = if (rows == 1) maxOf(size, minOf(minColumns, fit)) else (size + rows - 1) / rows
         Column(verticalArrangement = Arrangement.spacedBy(DashboardLayout.rowGap)) {
             for (first in 0 until size step count) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {

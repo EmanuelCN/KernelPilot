@@ -635,8 +635,10 @@ class KernelBackendTest {
             "(Android (+pgo, +bolt, +lto, +mlgo, based on r563880c) clang version 21.0.0 " +
             "(https://android.googlesource.com/toolchain/llvm-project 5e96669f), LLD 21.0.0 (/build/llvm)) " +
             "#1 SMP PREEMPT Wed Nov  5 01:36:39 UTC 2026"
-        assertEquals(KernelInfo.BuildDetails("5.15.225-vendor", "21.0.0", "21.0.0", "Nov 5, 2026\n01:36:39 UTC"),
+        assertEquals(KernelInfo.BuildDetails("5.15.225-vendor", "21.0.0", "21.0.0", "Nov 5, 2026\n01:36:39 UTC", "Android"),
             KernelInfo.buildDetails(raw))
+        assertEquals(KernelInfo.BuildDetails("6.6.90", "19.0.1", null, null, "Proton"),
+            KernelInfo.buildDetails("Linux version 6.6.90 (builder@host) (Proton clang version 19.0.1) #1"))
         assertEquals(KernelInfo.BuildDetails("4.14.190-custom", null, null, null),
             KernelInfo.buildDetails("Linux version 4.14.190-custom (gcc version 4.9.4) #3"))
         assertEquals(KernelInfo.BuildDetails("6.1.57-custom-2026-11-25", null, null, null),

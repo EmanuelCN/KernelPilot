@@ -166,8 +166,6 @@
     <string name="stats_options">Stats &amp; options</string>
     <string name="uptime">Uptime</string>
     <string name="deep_sleep">Deep sleep</string>
-    <string name="dashboard_awake_share">%1$s awake</string>
-    <string name="dashboard_asleep_share">%1$s asleep</string>
     <string name="kernel">Kernel</string>
     <string name="kernel_clang">Clang</string>
     <string name="kernel_lld">LLD</string>
@@ -937,6 +935,7 @@
     <string name="dashboard_max_freq">Max frequency</string>
     <string name="dashboard_health">~%1$d%%</string>
     <string name="dashboard_health_description">Estimated %1$d%%</string>
+    <string name="dashboard_cluster_max">%1$s max</string>
     <string name="dashboard_cluster_description">%1$s cluster maximum frequency, %2$s</string>
     <string name="kernel_clang_lld">Clang / LLD</string>
     <string name="wireguard">WireGuard</string>
@@ -1097,7 +1096,7 @@
     <string name="devfreq_minimum">Devfreq min</string>
     <string name="devfreq_maximum">Devfreq max</string>
     <string name="clusters_max_freq">Clusters max freq</string>
-    <string name="memory_interconnect">Memory Hardware</string>
+    <string name="memory_interconnect">Memory hardware</string>
     <string name="ddr_clock_vote">DDR vote</string>
     <string name="llcc_clock_vote">LLCC vote</string>
     <string name="llcc_bandwidth_vote">LLCC bandwidth vote</string>

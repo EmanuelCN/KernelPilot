@@ -85,20 +85,41 @@ object KernelInfo {
         """\b(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?)?\s*$"""
     )
 
-    data class BuildDetails(val release: String?, val clang: String?, val lld: String?, val compiledOn: String?)
+    data class BuildDetails(
+        val release: String?,
+        val clang: String?,
+        val lld: String?,
+        val compiledOn: String?,
+        val clangName: String? = null,
+    )
 
     fun buildDetails(raw: String): BuildDetails {
         val text = raw.trim()
         val version = versionToken.find(text) ?: return BuildDetails(null, null, null, null)
         val release = version.groupValues[1].replace(buildSuffix, "")
         val metadata = text.substring(version.range.last + 1)
-        val tools = toolVersion.findAll(metadata).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+        val tools = toolVersion.findAll(metadata).associateBy { it.groupValues[1].lowercase() }
+        val clang = tools["clang"]
         val compiledOn = linuxBuildStamp.find(metadata)?.destructured?.let { (month, day, time, zone, year) ->
             "$month $day, $year\n$time $zone".trimEnd()
         } ?: isoBuildStamp.find(metadata)?.destructured?.let { (date, time, zone) ->
             if (time.isEmpty()) date else "$date\n$time ${if (zone == "Z") "UTC" else zone}".trimEnd()
         }
-        return BuildDetails(release, tools["clang"], tools["lld"], compiledOn)
+        return BuildDetails(release, clang?.groupValues?.get(2), tools["lld"]?.groupValues?.get(2), compiledOn,
+            clang?.let { clangName(metadata, it.range.first) })
+    }
+
+    private fun clangName(metadata: String, start: Int): String? {
+        // Android Clang can put build flags in parentheses between the distribution and "clang".
+        var nested = 0
+        for (index in start - 1 downTo 0) {
+            when (metadata[index]) {
+                ')' -> nested++
+                '(' -> if (nested > 0) nested-- else
+                    return metadata.substring(index + 1, start).substringBefore('(').trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
     }
 
     /** "5.15.225-xyz" -> (5, 15). */

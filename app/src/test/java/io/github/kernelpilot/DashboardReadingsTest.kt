@@ -5,9 +5,11 @@ import io.github.kernelpilot.monitor.CoreSample
 import io.github.kernelpilot.monitor.CpuSample
 import io.github.kernelpilot.monitor.GpuSample
 import io.github.kernelpilot.monitor.Series
+import io.github.kernelpilot.ui.screens.aggregatedMemoryFraction
 import io.github.kernelpilot.ui.screens.dashboardState
 import io.github.kernelpilot.ui.screens.resumeDashboardCpu
 import io.github.kernelpilot.ui.screens.resumeDashboardGpu
+import io.github.kernelpilot.ui.screens.splitMetricUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -91,6 +93,35 @@ class DashboardReadingsTest {
         advanceTimeBy(750)
         runCurrent()
         assertEquals(gpu(500000L), state.value)
+    }
+
+    @Test fun aggregatedMemoryCombinesRamAndZramWhenPresent() {
+        assertEquals(
+            0.55f,
+            aggregatedMemoryFraction(5_400_000L, 8_000_000L, 1_200_000L, 4_000_000L)!!,
+            0.001f,
+        )
+        assertEquals(
+            0.533f,
+            aggregatedMemoryFraction(3_200_000L, 6_000_000L, null, null)!!,
+            0.001f,
+        )
+        assertNull(aggregatedMemoryFraction(null, 8_000_000L, 1_000_000L, 4_000_000L))
+        assertNull(aggregatedMemoryFraction(1_000L, 0L, null, null))
+    }
+
+    @Test fun splitMetricUnitSeparatesKnownUnitsWithoutBreakingPlainStrings() {
+        assertEquals("1804" to "\u00A0MHz", splitMetricUnit("1804 MHz"))
+        assertEquals("6400" to "\u00A0MiB/s", splitMetricUnit("6400 MiB/s"))
+        assertEquals("3200" to "\u00A0MT/s", splitMetricUnit("3200 MT/s"))
+        assertEquals("420" to "\u00A0mA", splitMetricUnit("420 mA"))
+        assertEquals("5.4\u00A0/\u00A08.0" to "\u00A0GiB", splitMetricUnit("5.4\u00A0/\u00A08.0 GiB"))
+        assertEquals("34" to "°C", splitMetricUnit("34°C"))
+        assertEquals("93" to "°F", splitMetricUnit("93°F"))
+        assertEquals("~96" to "%", splitMetricUnit("~96%"))
+        assertEquals("—" to null, splitMetricUnit("—"))
+        assertEquals("Offline" to null, splitMetricUnit("Offline"))
+        assertEquals("Needs root" to null, splitMetricUnit("Needs root"))
     }
 
     private fun cpu(khz: Long, load: Float?) = CpuSample(

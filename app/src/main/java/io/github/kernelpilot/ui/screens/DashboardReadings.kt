@@ -55,3 +55,37 @@ internal fun resumeDashboardGpu(previous: GpuSample?, sample: GpuSample?): GpuSa
         sample.copy(freqKhz = previousClock, frequencyIssue = null)
     } else sample
 }
+
+/** Combined utilization across RAM and ZRAM when ZRAM is present; otherwise RAM alone. */
+internal fun aggregatedMemoryFraction(
+    ramUsedKb: Long?,
+    ramTotalKb: Long?,
+    zramUsedKb: Long?,
+    zramTotalKb: Long?,
+): Float? {
+    if (ramUsedKb == null || ramTotalKb == null || ramTotalKb <= 0L) return null
+    val hasZram = zramUsedKb != null && zramTotalKb != null && zramTotalKb > 0L
+    val used = if (hasZram) ramUsedKb + zramUsedKb else ramUsedKb
+    val total = if (hasZram) ramTotalKb + zramTotalKb else ramTotalKb
+    return (used.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+private val spaceMetricUnits = setOf("MHz", "kHz", "MiB/s", "MB/s", "MT/s", "GiB", "MiB", "mA")
+
+/** Split a formatted metric reading into its numeric lead and muted unit suffix, if any. */
+internal fun splitMetricUnit(value: String): Pair<String, String?> {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || trimmed == "—") return trimmed to null
+    val space = trimmed.lastIndexOf(' ')
+    if (space > 0) {
+        val unit = trimmed.substring(space + 1)
+        if (unit in spaceMetricUnits) return trimmed.substring(0, space) to "\u00A0$unit"
+    }
+    return when {
+        trimmed.endsWith("°C") && trimmed.length > 2 -> trimmed.dropLast(2) to "°C"
+        trimmed.endsWith("°F") && trimmed.length > 2 -> trimmed.dropLast(2) to "°F"
+        trimmed.endsWith("%") && trimmed.length > 1 && trimmed[trimmed.lastIndex - 1].isDigit() ->
+            trimmed.dropLast(1) to "%"
+        else -> trimmed to null
+    }
+}
