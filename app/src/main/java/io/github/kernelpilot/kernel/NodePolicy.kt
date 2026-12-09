@@ -6,6 +6,8 @@ import io.github.kernelpilot.core.io.KernelIo
 object NodePolicy {
     enum class Access { READ, MANUAL, NEVER }
 
+    internal const val KCOMPRESSD = "/proc/sys/vm/kcompressd"
+
     /** Action, dump and stream nodes: opening or reading them does work beyond formatting a value. */
     private val neverNames = setOf(
         "debug", "trace", "trace_pipe", "debug_pipe", "trigger", "reset", "dump", "dump_info", "help",
@@ -25,7 +27,7 @@ object NodePolicy {
         "task_load_boost", "panic_on_walt_bug", "sched_enable_tp", "sched_user_hint",
     )
     fun allowsBoot(path: String): Boolean =
-        access(path) != Access.NEVER && path.substringAfterLast('/').let { name ->
+        path != KCOMPRESSD && access(path) != Access.NEVER && path.substringAfterLast('/').let { name ->
             name !in waltTaskControls && !name.endsWith("_pid") && !name.endsWith("_uid") &&
                 name != "stats" && !name.startsWith("stats_") && !name.endsWith("_stats")
         }
@@ -65,6 +67,7 @@ object NodePolicy {
             name == "uevent" || path.split('/').any { it == ".." || it == "." }) return Access.NEVER
         val parent = path.substringBeforeLast('/')
         return when {
+            path == KCOMPRESSD -> Access.MANUAL // The vendor read handler has rebooted devices.
             cpuOnline.matches(path) || Eem.isOffsetPath(path) -> Access.READ
             Sched.isWaltParameter(path) -> Access.READ
             parent == "/proc/sys/vm" -> Access.READ

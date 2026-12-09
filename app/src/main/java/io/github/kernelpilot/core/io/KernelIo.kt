@@ -223,7 +223,8 @@ class KernelIo(
 
     internal fun monitoringBatchable(path: String): Boolean = !isGuarded(path)
 
-    private fun monitorReadable(path: String): Boolean = !guard.quarantined(path) && path !in interrupted
+    private fun monitorReadable(path: String): Boolean =
+        path != NodePolicy.KCOMPRESSD && !guard.quarantined(path) && path !in interrupted
 
     /** Reads many nodes; values are trimmed. Missing or unreadable nodes map to null. */
     suspend fun readMany(paths: Collection<String>, bounded: Boolean = false,
@@ -234,7 +235,7 @@ class KernelIo(
         val needRoot = ArrayList<String>()
         val revalidate = LinkedHashSet<String>()
         for (p in paths) {
-            if (Sched.isBlockedParameter(p)) { result[p] = null; continue }
+            if (p == NodePolicy.KCOMPRESSD || Sched.isBlockedParameter(p)) { result[p] = null; continue }
             if (guard.quarantined(p)) {
                 result[p] = null
                 if (classified && priv.isRoot && mayRevalidate(p) && p !in recovered) revalidate += p
@@ -303,7 +304,8 @@ class KernelIo(
         if (priv.isRoot) {
             val args = globOperands(todo)
             val quarantined = guard.quarantinedPaths().filter { path -> todo.any { globRegex(it).matches(path) } }
-            val batch = rootRead(args, exclude, bounded, singleLine, skipPaths = quarantined + interrupted)
+            val batch = rootRead(args, exclude, bounded, singleLine,
+                skipPaths = quarantined + interrupted + NodePolicy.KCOMPRESSD)
             val got = batch.records
             for (p in todo) {
                 val rx = globRegex(p)
@@ -316,7 +318,7 @@ class KernelIo(
             }
         } else {
             for (p in todo) {
-                val files = directGlob(p, exclude).filterNot(guard::quarantined)
+                val files = directGlob(p, exclude).filterNot { it == NodePolicy.KCOMPRESSD || guard.quarantined(it) }
                 val v = if (bounded) files.associateWith { path ->
                     val value = directRead(path, bounded = true)?.trim()
                     memo?.values?.put(path, Value(value))

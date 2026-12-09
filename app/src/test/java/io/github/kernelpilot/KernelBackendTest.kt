@@ -107,6 +107,21 @@ class KernelBackendTest {
         assertEquals("${c.dir}/schedutil/hispeed_freq", specs.getValue("hispeed_freq").path)
     }
 
+    @Test fun activeVendorGovernorLoadsReadableTunables() = runTest {
+        sm8550()
+        val io = k.io(HostShell(), direct = false)
+        val cluster = Cpu.topology(io).clusters.first()
+        val governorDir = "/sys/devices/system/cpu/cpufreq/vendor_sched"
+        k.file("${cluster.dir}/scaling_governor", "vendor_sched")
+            .file("$governorDir/vendor_delay", "7000")
+            .file("$governorDir/boostpulse", "1")
+        val specs = Cpu.governorSpecs(io, cluster)
+        val setting = TunableRepository(io).load(specs).single()
+        assertEquals("$governorDir/vendor_delay", setting.spec.path)
+        assertFalse(setting.spec.deferred)
+        assertEquals("7000", setting.value)
+    }
+
     @Test fun minMaxOrderingAvoidsInvalidIntermediateState() = runTest {
         sm8550()
         val shell = HostShell()
@@ -573,6 +588,19 @@ class KernelBackendTest {
         assertEquals("20000000", walt.getValue("/sys/kernel/walt/window").value)
         assertEquals(Availability.READ_ONLY, walt.getValue("/sys/kernel/walt/stats").availability)
         assertEquals(listOf("sched.sched_rt_runtime_us"), Sched.specs(io, Sched.Group.GENERAL).map { it.id })
+    }
+
+    @Test fun kcompressdRequiresAnExplicitRead() = runTest {
+        val path = "/proc/sys/vm/kcompressd"
+        k.file(path, "1").file("/proc/sys/vm/swappiness", "60")
+        val io = k.io(HostShell(), direct = false)
+        val specs = Memory.vmSpecs(io).associateBy { it.id }
+        val setting = specs.getValue("vm.kcompressd")
+        assertTrue(setting.deferred)
+        assertFalse(io.prefetchReadable(path))
+        assertNull(io.read(path))
+        assertNull(TunableRepository(io).load(listOf(setting)).single().value)
+        assertEquals(mapOf("/proc/sys/vm/swappiness" to "60"), io.readGlob(listOf("/proc/sys/vm/*")))
     }
 
     @Test fun rootedWakeupCountersLoadWithoutDebugfsOrPerSourceCommands() = runTest {

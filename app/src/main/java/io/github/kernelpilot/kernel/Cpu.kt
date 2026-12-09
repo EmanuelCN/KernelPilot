@@ -144,13 +144,12 @@ object Cpu {
         val paths = listOf("${c.dir}/$gov", "$BASE/cpufreq/$gov")
         val all = io.scan(paths.map { "$it/*" })
         val dir = paths.firstOrNull { d -> all.any { it.path.startsWith("$d/") } } ?: return emptyList()
-        val nodes = all.filter { it.path.startsWith("$dir/") }
-        val values = NodePolicy.values(io, nodes)
+        val nodes = all.filter { it.path.startsWith("$dir/") && NodePolicy.access(it.path) != NodePolicy.Access.NEVER }
+        val values = io.readMany(nodes.filter { it.readable }.map { it.path }, bounded = true, classified = true)
         val freqs = c.frequencies.map { it.toString() }
         return nodes.mapNotNull { node ->
             val path = node.path
-            if (NodePolicy.access(path) == NodePolicy.Access.NEVER) return@mapNotNull null
-            val deferred = NodePolicy.deferred(io, node)
+            val deferred = io.guard.quarantined(path)
             val raw = values[path]
             if (!deferred && raw == null) return@mapNotNull null
             val name = path.substringAfterLast('/')
