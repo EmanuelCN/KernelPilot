@@ -82,6 +82,8 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import io.github.kernelpilot.graph
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.ui.components.LocalNav
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.NavActions
@@ -193,6 +195,11 @@ internal fun AppShell(
     val navigationBlockers = remember { mutableIntStateOf(0) }
     val toolbarHiddenByModal = navigationBlockers.intValue > 0
     val hideFloatingNavigation = keyboard || toolbarHiddenByModal
+    val appRelease by graph.appUpdates.release.collectAsStateWithLifecycle()
+    val showUpdateButton by remember { graph.settings.flow(Settings.showAppUpdateButton) }
+        .collectAsStateWithLifecycle(graph.settingsSnapshot.value?.get(Settings.showAppUpdateButton.key)
+            ?: Settings.showAppUpdateButton.default)
+    val updateAvailable = showUpdateButton && appRelease != null
     val systemNavBottom = WindowInsets.navigationBars.getBottom(density)
     // Keep the content behind a modal in place while the keyboard changes the activity insets.
     val clearance = if (keyboard && !toolbarHiddenByModal) 0.dp else toolbarClearance + with(density) { systemNavBottom.toDp() }
@@ -397,7 +404,9 @@ internal fun AppShell(
                 LocalNavigate provides navigate,
                 LocalSharedScope provides this,
                 LocalDashboardContainer provides dashboardContainer,
-                LocalToolbarClearance provides clearance,
+                LocalToolbarClearance provides if (updateAvailable && !hideFloatingNavigation) {
+                    clearance + updateButtonClearance
+                } else clearance,
                 LocalFloatingNavigationBlockers provides navigationBlockers,
             ) {
                 NavDisplay(
@@ -491,6 +500,7 @@ internal fun AppShell(
                 maxMenuHeight = (maxHeight * 0.74f - clearance).coerceAtLeast(64.dp),
                 canGoBack = backStack.size > 1,
                 canSearch = backStack.lastOrNull()?.destination() != TweakSearch,
+                updateAvailable = updateAvailable,
                 onBack = { pop(fromDock = true) },
                 onDestination = openFromToolbar,
                 toolbarAnchor = toolbarAnchor,

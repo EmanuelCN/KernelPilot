@@ -12,6 +12,7 @@ import android.view.ViewTreeObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -47,8 +48,11 @@ import io.github.kernelpilot.ui.nav.ShortcutDestination
 import io.github.kernelpilot.ui.nav.floatingShortcuts
 import io.github.kernelpilot.ui.nav.homeShortcut
 import io.github.kernelpilot.ui.nav.startPages
+import io.github.kernelpilot.ui.screens.AppUpdateDialog
+import io.github.kernelpilot.ui.screens.LocalOpenAppUpdate
 import io.github.kernelpilot.ui.theme.KernelTheme
 import io.github.kernelpilot.ui.theme.ThemeAppearance
+import io.github.kernelpilot.update.OPEN_APP_UPDATE
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,6 +87,12 @@ class KernelPilotApp : Application() {
         }
         // Keep the shared monitor interval in sync with the setting.
         graph.scope.launch { graph.settings.flow(Settings.refreshMs).collect { graph.monitor.intervalMs.value = it } }
+        graph.scope.launch {
+            graph.settings.flow(Settings.automaticAppUpdates).collect { enabled ->
+                graph.appUpdates.schedule(enabled)
+                if (enabled && graph.activityVisible.value) graph.appUpdates.checkAutomatically()
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -94,6 +104,7 @@ class KernelPilotApp : Application() {
 class MainActivity : ComponentActivity() {
     private var overlayMenu by mutableStateOf<OverlayTile?>(null)
     private var homeMenu by mutableStateOf<ShortcutDestination?>(null)
+    private var updateDialog by mutableStateOf<Boolean?>(null)
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -111,6 +122,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         graph.activityVisible.value = true
         MonitorService.startIfEnabled(this)
+        lifecycleScope.launch { graph.appUpdates.checkAutomatically() }
     }
 
     override fun onPause() {
@@ -120,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == OPEN_APP_UPDATE) openUpdateFromNotification()
         intent.homeShortcut()?.let {
             overlayMenu = null
             homeMenu = it
@@ -134,6 +147,7 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_OVERLAY_MENU, overlayMenu?.menuAction)
         outState.putString("home_menu", homeMenu?.id)
+        updateDialog?.let { outState.putBoolean(OPEN_APP_UPDATE, it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -148,6 +162,11 @@ class MainActivity : ComponentActivity() {
         overlayMenu = OverlayTile.entries.firstOrNull { it.menuAction == menuAction }
         homeMenu = if (savedInstanceState == null) intent.homeShortcut()
             else floatingShortcuts.firstOrNull { it.id == savedInstanceState.getString("home_menu") }
+        if (savedInstanceState?.containsKey(OPEN_APP_UPDATE) == true) {
+            updateDialog = savedInstanceState.getBoolean(OPEN_APP_UPDATE)
+        } else if (savedInstanceState == null && intent.action == OPEN_APP_UPDATE) {
+            openUpdateFromNotification()
+        }
         val decor = window.decorView
         val insets = WindowCompat.getInsetsController(window, decor)
         var firstFrameReady = false
@@ -180,7 +199,9 @@ class MainActivity : ComponentActivity() {
                 preferences.value?.get(Settings.startPage.key) ?: Settings.startPage.default
             }
             // Notifications carry boot results, battery stats and flashing alerts (Android 13+ asks once).
-            val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+            val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                if (granted) lifecycleScope.launch { graph.appUpdates.checkAutomatically() }
+            }
             LaunchedEffect(Unit) {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     notify.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -207,11 +228,19 @@ class MainActivity : ComponentActivity() {
                     firstFrameReady = true
                 }
                 Surface(Modifier.fillMaxSize(), color = surface) {
-                    AppShell(startPages[start] ?: Dashboard, overlayMenu, { overlayMenu = null },
-                        homeMenu, { homeMenu = null })
+                    CompositionLocalProvider(LocalOpenAppUpdate provides { force -> updateDialog = force }) {
+                        AppShell(startPages[start] ?: Dashboard, overlayMenu, { overlayMenu = null },
+                            homeMenu, { homeMenu = null })
+                        updateDialog?.let { force -> AppUpdateDialog(force) { updateDialog = null } }
+                    }
                 }
             }
         }
+    }
+
+    private fun openUpdateFromNotification() {
+        graph.appUpdates.dismissNotification()
+        updateDialog = false
     }
 
     @Suppress("DEPRECATION")

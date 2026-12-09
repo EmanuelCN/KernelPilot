@@ -61,12 +61,14 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,6 +132,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.R
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
+import io.github.kernelpilot.ui.screens.LocalOpenAppUpdate
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.LocalThemeAppearance
@@ -172,6 +175,7 @@ internal val floatingNavigationColor: Color
 internal val toolbarHeight = 52.dp
 internal val toolbarBottomMargin = Space.s
 internal val toolbarClearance = toolbarHeight + toolbarBottomMargin + Space.xs
+internal val updateButtonClearance = 56.dp + Space.s
 private val NavigationElevation = 5.dp
 private val LightNavigationElevation = 2.dp
 private val LightNavigationAmbientShadow = Color.Black.copy(alpha = 0.32f)
@@ -227,6 +231,7 @@ internal fun FloatingNavigation(
     maxMenuHeight: Dp,
     canGoBack: Boolean,
     canSearch: Boolean,
+    updateAvailable: Boolean,
     onBack: () -> Unit,
     onDestination: (Route) -> Unit,
     toolbarAnchor: ToolbarAnchor,
@@ -303,6 +308,19 @@ internal fun FloatingNavigation(
     }
 
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
+        if (updateAvailable && !visible) {
+            val openUpdate = LocalOpenAppUpdate.current
+            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = Space.gutter, end = Space.gutter, bottom = toolbarHeight + toolbarBottomMargin + Space.s)
+                .widthIn(max = 440.dp).fillMaxWidth()) {
+                ExtendedFloatingActionButton(
+                    onClick = { openUpdate(false) },
+                    icon = { Icon(Icons.Rounded.SystemUpdate, null) },
+                    text = { Text(stringResource(R.string.app_update_action)) },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
+        }
         if (visible) {
             val scrim = if (appearance == ThemeAppearance.Light) {
                 val navigationBars = WindowInsets.navigationBars

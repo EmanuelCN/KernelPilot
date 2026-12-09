@@ -186,6 +186,7 @@ fun SettingsScreen() {
     val app = graph
     val context = LocalContext.current
     val resources = LocalResources.current
+    val openAppUpdate = LocalOpenAppUpdate.current
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     val transferModel: SettingsTransferModel = viewModel()
@@ -283,6 +284,18 @@ fun SettingsScreen() {
                 Segment(0, 1, stringResource(R.string.root_access), supporting = stringResource(root.label()),
                     leading = { Icon(if (root == RootState.GRANTED) Icons.Rounded.VerifiedUser else Icons.Rounded.Security, null) },
                     enabled = root != RootState.CHECKING, onClick = { scope.launch { graph.priv.request() } })
+            }
+            section(R.string.app_updates, topPadding = Space.l)
+            item(R.string.app_update_automatic) {
+                SettingSwitch(0, 3, R.string.app_update_automatic, value(Settings.automaticAppUpdates),
+                    { set(Settings.automaticAppUpdates, it) }, summary = R.string.app_update_automatic_summary)
+            }
+            item(R.string.app_update_floating) {
+                SettingSwitch(1, 3, R.string.app_update_floating, value(Settings.showAppUpdateButton),
+                    { set(Settings.showAppUpdateButton, it) }, summary = R.string.app_update_floating_summary)
+            }
+            item(R.string.app_update_check) {
+                Segment(2, 3, stringResource(R.string.app_update_check), onClick = { openAppUpdate(true) })
             }
             section(R.string.settings_appearance, topPadding = Space.l)
             item(R.string.theme) {

@@ -41,6 +41,7 @@ object Channels {
     const val MONITOR = "monitor"
     const val ALERTS = "alerts"
     const val FLASH = "flash"
+    const val APP_UPDATES = "app_updates"
 
     fun ensure(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
@@ -49,6 +50,7 @@ object Channels {
         nm.createNotificationChannel(NotificationChannel(MONITOR, ctx.getString(R.string.channel_monitor), NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(ALERTS, ctx.getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel(FLASH, ctx.getString(R.string.channel_flash), NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(APP_UPDATES, ctx.getString(R.string.app_updates), NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     fun openApp(ctx: Context): PendingIntent = PendingIntent.getActivity(ctx, 0,

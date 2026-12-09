@@ -215,6 +215,8 @@ class Settings(context: Context) {
         val startPage = pref(stringPreferencesKey("start_page"), "dashboard")
         val liveMonitorStartTab = pref(intPreferencesKey("live_monitor_tab"), 0)
         internal val floatingShortcut = pref(stringPreferencesKey("floating_shortcut"), "live_monitor")
+        internal val automaticAppUpdates = pref(booleanPreferencesKey("automatic_app_updates"), true)
+        internal val showAppUpdateButton = pref(booleanPreferencesKey("show_app_update_button"), true)
         val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
         internal val formatKernelTweakNames = pref(booleanPreferencesKey("format_kernel_tweak_names"), true)
         val navOnRight = pref(booleanPreferencesKey("nav_right"), false)

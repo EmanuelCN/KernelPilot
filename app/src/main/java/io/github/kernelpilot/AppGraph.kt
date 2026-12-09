@@ -1,5 +1,7 @@
 package io.github.kernelpilot
 
+import io.github.kernelpilot.update.AppUpdates
+
 import android.content.Context
 import android.os.Build
 import android.provider.Settings.Global
@@ -100,6 +102,7 @@ class AppGraph(context: Context) {
     internal val prefetch = DestinationPrefetch()
     internal val kernelModules = KernelModules.Repository(priv)
     val settings = Settings(app)
+    internal val appUpdates by lazy { AppUpdates(app, settings) }
     val sections = SectionCache(File(app.cacheDir, "kernel-sections-v4.json"), scope) {
         val moduleNames = File("/sys/module").list()?.sorted()?.joinToString(",").orEmpty()
         "$kernelIdentity\u0000$bootCount\u0000$moduleNames"
