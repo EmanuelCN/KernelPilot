@@ -10,6 +10,7 @@ import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.monitor.ACTION_RESET_BATTERY_STATS
 import io.github.kernelpilot.monitor.BatteryAccounting
 import io.github.kernelpilot.monitor.BatteryCurrentSample
+import io.github.kernelpilot.monitor.BatteryNotificationPower
 import io.github.kernelpilot.monitor.BatteryMonitorEvents
 import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
@@ -77,6 +78,18 @@ class BatteryMonitorTest {
         assertTrue(current.copy(title = "40% · Charging").shouldPublish(current, screenOn = false))
         assertTrue(current.copy(expandedTitle = "40% · Discharging 200 mA").shouldPublish(current, screenOn = false))
         assertTrue(current.copy(iconLevel = null).shouldPublish(current, screenOn = false))
+    }
+
+    @Test fun cachedNotificationPowerSurvivesScreenOffButExpiresOrDropsOnPowerTransition() {
+        val discharging = BatteryNow(70f, BatteryManager.BATTERY_STATUS_DISCHARGING, 0, null, null, null)
+        val cached = BatteryNotificationPower(discharging.status, discharging.plugged, -350_000, 4000, 1_000)
+        val display = cached.applyTo(discharging.copy(level = 69f), 61_000)
+        assertEquals(-350_000, display.currentUa)
+        assertEquals(1.4, display.notificationWatts)
+        assertEquals(69f, display.level)
+        assertNull(cached.applyTo(discharging, 121_001).currentUa)
+        assertNull(cached.applyTo(discharging.copy(plugged = BatteryManager.BATTERY_PLUGGED_USB), 2_000).currentUa)
+        assertNull(cached.applyTo(discharging.copy(status = BatteryManager.BATTERY_STATUS_CHARGING), 2_000).currentUa)
     }
 
     @Test fun litDisplayUsesTheFastPollEvenWhenThePowerFlagWouldDisagree() {
