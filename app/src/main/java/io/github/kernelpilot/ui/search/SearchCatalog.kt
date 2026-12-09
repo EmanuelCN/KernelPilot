@@ -106,6 +106,8 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
     add(SearchCategory.CPU, R.string.governor_profiles, GovernorProfilesRoute, R.string.tab_cpu,
         keywords = "saved governor settings")
     add(SearchCategory.CPU, R.string.core_control, CoreControl, R.string.tab_cpu, aliases = "cpu hotplug")
+    add(SearchCategory.MISC, R.string.display_rate_title, KernelSection(KernelPage.DISPLAY), R.string.nav_kernel,
+        keywords = "screen hertz hz min peak force")
 
     rows(settings, SettingsRoute, R.string.nav_settings,
         R.string.root_status, R.string.theme, R.string.reduce_app_motion, R.string.startup_page,

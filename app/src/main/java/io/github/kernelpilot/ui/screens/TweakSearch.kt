@@ -218,7 +218,7 @@ private fun SearchCategoryCard(
     }
 }
 
-private val SearchCategory.icon get() = when (this) {
+internal val SearchCategory.icon get() = when (this) {
     SearchCategory.CPU -> Icons.Rounded.DeveloperBoard
     SearchCategory.GPU -> Icons.Rounded.VideogameAsset
     SearchCategory.MEMORY -> Icons.Rounded.Memory

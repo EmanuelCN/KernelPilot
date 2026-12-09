@@ -1,5 +1,6 @@
 package io.github.kernelpilot.ui.screens
 
+import androidx.compose.animation.EnterExitState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
@@ -54,6 +56,7 @@ import io.github.kernelpilot.ui.kernelSectionSpecs
 internal val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
     KernelPage.GPU to R.string.tab_gpu,
+    KernelPage.DISPLAY to R.string.tab_display,
     KernelPage.DDR to R.string.tab_ddr,
     KernelPage.IO to R.string.tab_io,
     KernelPage.MEMORY to R.string.tab_memory,
@@ -92,6 +95,12 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
                     }
                     KernelPage.SCHEDULER -> SchedulerTab(inner)
                     KernelPage.MISC -> MiscTab(inner)
+                    KernelPage.DISPLAY -> {
+                        val transition = LocalNavAnimatedContentScope.current.transition
+                        val previewActive = pager.currentPage == page &&
+                            transition.targetState == EnterExitState.Visible
+                        DisplayRefreshRateTab(inner, previewActive)
+                    }
                     else -> CustomTab(inner)
                 }
             }

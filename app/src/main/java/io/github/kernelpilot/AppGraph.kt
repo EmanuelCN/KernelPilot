@@ -10,6 +10,7 @@ import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.shell.LibsuPrivileged
 import io.github.kernelpilot.data.BootConfig
 import io.github.kernelpilot.data.CustomTunables
+import io.github.kernelpilot.data.DisplayRateController
 import io.github.kernelpilot.data.GovernorProfiles
 import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.KernelSourceConfig
@@ -74,6 +75,7 @@ class AppGraph(context: Context) {
     val app: Context = context.applicationContext
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val priv = LibsuPrivileged()
+    internal val displayRates by lazy { DisplayRateController(priv, settings, app.contentResolver) }
     private val kernelIdentity = listOf(Build.FINGERPRINT, Build.VERSION.INCREMENTAL,
         System.getProperty("os.version"), runCatching { File("/proc/version").bufferedReader().use { it.readLine() } }.getOrNull()
     ).joinToString("\u0000")

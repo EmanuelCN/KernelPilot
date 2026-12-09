@@ -8,6 +8,10 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -103,6 +107,8 @@ import io.github.kernelpilot.ui.nav.floatingShortcut
 import io.github.kernelpilot.ui.nav.floatingShortcuts
 import io.github.kernelpilot.ui.search.SearchLazyColumn
 import io.github.kernelpilot.ui.search.searchCardColor
+import io.github.kernelpilot.ui.theme.LocalReducedMotion
+import io.github.kernelpilot.ui.theme.LocalSystemRemovesAnimations
 import io.github.kernelpilot.ui.theme.Space
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -509,29 +515,51 @@ private fun SettingSwitch(index: Int, count: Int, label: Int, checked: Boolean, 
 }
 
 @Composable
-private fun SettingChoiceRow(index: Int, count: Int, label: Int, value: String, onClick: () -> Unit) {
-    Segment(index, count, "", onClick = onClick, trailing = {
+internal fun SettingChoiceRow(
+    index: Int, count: Int, label: Int, value: String, enabled: Boolean = true,
+    animateValue: Boolean = false, onClick: () -> Unit,
+) {
+    Segment(index, count, "", onClick = onClick, enabled = enabled, trailing = {
         Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp))
     }, headlineContent = {
         val labelText = stringResource(label)
-        val style = MaterialTheme.typography.bodyMedium
-        val color = MaterialTheme.colorScheme.onSurfaceVariant
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth < 220.dp || LocalDensity.current.fontScale > 1.25f) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
                     Text(labelText, style = MaterialTheme.typography.bodyLarge)
-                    Text(value, style = style, color = color)
+                    SettingChoiceValue(value, animateValue)
                 }
             } else {
                 val valueWidth = maxWidth * 0.45f
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
                     Text(labelText, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    Text(value, Modifier.widthIn(max = valueWidth),
-                        style = style, color = color, textAlign = TextAlign.End)
+                    SettingChoiceValue(value, animateValue, Modifier.widthIn(max = valueWidth), TextAlign.End)
                 }
             }
         }
     })
+}
+
+@Composable
+private fun SettingChoiceValue(
+    value: String, animate: Boolean, modifier: Modifier = Modifier, textAlign: TextAlign = TextAlign.Start,
+) {
+    val style = MaterialTheme.typography.bodyMedium
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    if (animate && !LocalReducedMotion.current && !LocalSystemRemovesAnimations.current) {
+        val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        AnimatedContent(
+            targetState = value,
+            modifier = modifier,
+            transitionSpec = { ContentTransform(fadeIn(effects), ExitTransition.None, sizeTransform = null) },
+            contentAlignment = if (textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart,
+            label = "Setting value",
+        ) { text ->
+            Text(text, style = style, color = color, textAlign = textAlign)
+        }
+    } else {
+        Text(value, modifier, style = style, color = color, textAlign = textAlign)
+    }
 }
 
 @Composable

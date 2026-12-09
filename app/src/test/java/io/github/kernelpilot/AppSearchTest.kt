@@ -5,7 +5,9 @@ import io.github.kernelpilot.ui.nav.Dashboard
 import io.github.kernelpilot.ui.nav.IoTunables
 import io.github.kernelpilot.ui.nav.KernelPage
 import io.github.kernelpilot.ui.nav.KernelSection
+import io.github.kernelpilot.ui.nav.KernelSettings
 import io.github.kernelpilot.ui.nav.SearchLanding
+import io.github.kernelpilot.ui.nav.floatingShortcut
 import io.github.kernelpilot.ui.search.SearchCategory
 import io.github.kernelpilot.ui.search.SearchEntry
 import io.github.kernelpilot.ui.search.SearchSnapshot
@@ -73,6 +75,13 @@ class AppSearchTest {
         val route = SearchLanding(IoTunables("sda"), tab = 3, anchor = "queue", detail = "scheduler")
         val saved = AppJson.encodeToString(SearchLanding.serializer(), route)
         assertEquals(route, AppJson.decodeFromString(SearchLanding.serializer(), saved))
+    }
+
+    @Test
+    fun savedDisplayShortcutOpensTheKernelDisplayTab() {
+        val shortcut = floatingShortcut("display_refresh_rate")
+        assertEquals(KernelSection(KernelPage.DISPLAY), shortcut.route)
+        assertEquals(KernelSettings, shortcut.parent)
     }
 
     @Test

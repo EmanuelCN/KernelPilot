@@ -32,7 +32,8 @@ internal val floatingShortcuts = buildList {
     }
     add(ShortcutDestination("recording", PerformanceRecording, R.string.performance_recording, LiveMonitor))
     for ((tab, title) in kernelTabs) {
-        add(ShortcutDestination("kernel_$tab", KernelSection(tab), title, KernelSettings))
+        val id = if (tab == KernelPage.DISPLAY) "display_refresh_rate" else "kernel_$tab"
+        add(ShortcutDestination(id, KernelSection(tab), title, KernelSettings))
     }
     add(ShortcutDestination("core_control", CoreControl, R.string.core_control, KernelSettings))
     add(ShortcutDestination("governor_profiles", GovernorProfilesRoute, R.string.governor_profiles, KernelSettings))

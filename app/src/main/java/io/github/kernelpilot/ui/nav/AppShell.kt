@@ -271,7 +271,7 @@ internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpen
     val showRecordingSetup = overlayMenu == OverlayTile.RECORDING && backStack.lastOrNull() == PerformanceRecording
     val currentRoute = backStack.asReversed().firstNotNullOfOrNull {
         when (val route = it.destination()) {
-            is KernelSection, CpuGpu, GpuControl -> KernelSettings
+            is KernelSection, CpuGpu, GpuControl, DisplayRefreshRate -> KernelSettings
             is LiveMonitorTab -> LiveMonitor
             in menuRoutes -> route
             else -> null
@@ -308,6 +308,7 @@ internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpen
         entry<ScriptsRoute> { ScriptsScreen() }
         entry<PropsRoute> { PropsScreen() }
         entry<SettingsRoute> { SettingsScreen() }
+        entry<DisplayRefreshRate> { KernelSettingsScreen(initialTab = KernelPage.DISPLAY) }
         entry<About> { AboutScreen() }
         entry<LiveMonitor> {
             LiveMonitorScreen(onPerfMonOpened = onOverlayMenuOpened.takeIf { showPerfMon }) { navigate(PerformanceRecording) }
@@ -479,7 +480,7 @@ private fun rememberTransitionInputDecorator(
         val moving = transition.isSeeking || transition.isRunning || transition.currentState != transition.targetState
         val route = (entryKey as? NavKey)?.destination()
         val settled = when (route) {
-            is KernelSection, KernelSettings, CpuGpu, GpuControl, BusControl, is TweakTarget -> {
+            is KernelSection, KernelSettings, CpuGpu, GpuControl, BusControl, DisplayRefreshRate, is TweakTarget -> {
                 val shared = LocalSharedScope.current
                 remember(transition, entryKey, shared) {
                     derivedStateOf {

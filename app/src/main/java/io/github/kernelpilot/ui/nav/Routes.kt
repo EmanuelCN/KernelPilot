@@ -33,6 +33,8 @@ internal data class SearchLanding(
 // Secondary destinations
 @Serializable data object LiveMonitor : Route
 @Serializable internal data class LiveMonitorTab(val tab: Int) : Route
+// Saved navigation stacks can still reference the former Settings destination.
+@Serializable internal data object DisplayRefreshRate : Route
 @Serializable data object PerformanceRecording : Route
 @Serializable data class PerformanceResult(val id: Long) : Route
 @Serializable data class PerformanceComparison(val baseline: Long, val other: Long) : Route
@@ -72,6 +74,7 @@ object KernelPage {
     const val CPU = 5
     const val GPU = 6
     const val DDR = 7
+    const val DISPLAY = 8
 }
 
 /** Ids used by the "start-up page" setting. */

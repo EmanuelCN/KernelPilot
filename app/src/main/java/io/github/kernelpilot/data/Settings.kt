@@ -222,6 +222,7 @@ class Settings(context: Context) {
         val refreshMs = pref(longPreferencesKey("refresh_ms"), 1000L)
         internal val kernelLogUseFolder = pref(booleanPreferencesKey("kernel_log_use_folder"), false)
         internal val kernelLogFolder = pref(stringPreferencesKey("kernel_log_folder"), "")
+        internal val displayRateBaseline = pref(stringPreferencesKey("display_rate_baseline"), "")
 
         // CPU temperature notification
         val tempNotification = pref(booleanPreferencesKey("temp_notification"), false)
