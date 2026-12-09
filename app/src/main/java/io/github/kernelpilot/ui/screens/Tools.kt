@@ -99,6 +99,8 @@ import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.startPages
+import io.github.kernelpilot.ui.nav.floatingShortcut
+import io.github.kernelpilot.ui.nav.floatingShortcuts
 import io.github.kernelpilot.ui.search.SearchLazyColumn
 import io.github.kernelpilot.ui.search.searchCardColor
 import io.github.kernelpilot.ui.theme.Space
@@ -108,7 +110,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class SettingsChoice { PAGE, MONITOR_TAB, REFRESH, BOOT_DELAY }
+private enum class SettingsChoice { PAGE, MONITOR_TAB, REFRESH, BOOT_DELAY, SHORTCUT }
 
 internal class SettingsTransferModel : ViewModel() {
     var busy by mutableStateOf(false)
@@ -252,6 +254,7 @@ fun SettingsScreen() {
         "backups" to R.string.nav_backups, "profiles" to R.string.nav_profiles, "scripts" to R.string.nav_scripts,
         "props" to R.string.nav_props) }
     val start = value(Settings.startPage).takeIf { it in pages } ?: Settings.startPage.default
+    val shortcut = floatingShortcut(value(Settings.floatingShortcut))
     val startTab = MonitorPage.fromPreference(value(Settings.liveMonitorStartTab))
     val delay = value(Settings.bootDelaySec)
     val refresh = value(Settings.refreshMs)
@@ -294,14 +297,23 @@ fun SettingsScreen() {
             }
             section(R.string.settings_navigation_monitoring, topPadding = Space.l)
             item(R.string.startup_page) {
-                SettingChoiceRow(0, 3, R.string.startup_page, stringResource(pages.getValue(start))) { choice = SettingsChoice.PAGE }
+                SettingChoiceRow(0, 5, R.string.startup_page, stringResource(pages.getValue(start))) { choice = SettingsChoice.PAGE }
             }
             item(R.string.live_monitor_start) {
-                SettingChoiceRow(1, 3, R.string.live_monitor_start, stringResource(startTab.label)) { choice = SettingsChoice.MONITOR_TAB }
+                SettingChoiceRow(1, 5, R.string.live_monitor_start, stringResource(startTab.label)) { choice = SettingsChoice.MONITOR_TAB }
             }
             item(R.string.refresh_interval) {
-                SettingChoiceRow(2, 3, R.string.refresh_interval, stringResource(R.string.settings_refresh_value, refresh)) {
+                SettingChoiceRow(2, 5, R.string.refresh_interval, stringResource(R.string.settings_refresh_value, refresh)) {
                     choice = SettingsChoice.REFRESH
+                }
+            }
+            item(R.string.floating_shortcut) {
+                SettingSwitch(3, 5, R.string.floating_shortcut, value(Settings.floatingShortcutEnabled),
+                    { set(Settings.floatingShortcutEnabled, it) })
+            }
+            item(R.string.shortcut_destination) {
+                SettingChoiceRow(4, 5, R.string.shortcut_destination, shortcut.label(resources)) {
+                    choice = SettingsChoice.SHORTCUT
                 }
             }
             section(R.string.tab_kernel_log, topPadding = Space.l)
@@ -385,6 +397,8 @@ fun SettingsScreen() {
     }
 
     when (choice) {
+        SettingsChoice.SHORTCUT -> ChoiceSheet(stringResource(R.string.shortcut_destination), floatingShortcuts, shortcut,
+            { it.label(resources) }, { set(Settings.floatingShortcut, it.id); choice = null }, { choice = null })
         SettingsChoice.PAGE -> ChoiceSheet(stringResource(R.string.startup_page), startPages.keys.toList(), start,
             { resources.getString(pages.getValue(it)) }, { set(Settings.startPage, it); choice = null }, { choice = null })
         SettingsChoice.MONITOR_TAB -> ChoiceSheet(stringResource(R.string.live_monitor_start), MonitorPage.entries, startTab,

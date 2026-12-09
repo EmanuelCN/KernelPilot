@@ -1,6 +1,7 @@
 package io.github.kernelpilot.data
 
 import io.github.kernelpilot.ui.nav.startPages
+import io.github.kernelpilot.ui.nav.floatingShortcuts
 import kotlinx.serialization.json.JsonPrimitive
 
 internal val portablePreferences: List<Pref<*>>
@@ -32,6 +33,7 @@ internal fun decodePreference(pref: Pref<*>, tagged: String): Any? {
         Settings.theme -> ThemeMode.entries.any { it.id == value }
         Settings.overlayTheme -> ThemeMode.entries.any { it != ThemeMode.AMOLED && it.id == value }
         Settings.startPage -> value in startPages.keys
+        Settings.floatingShortcut -> floatingShortcuts.any { it.id == value }
         // 4, 6 and 8 are legacy aliases handled by MonitorPage.
         Settings.liveMonitorStartTab -> value is Int && value in 0..11
         Settings.refreshMs, Settings.procSampleMs -> value is Long && value in 500L..10_000L

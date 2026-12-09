@@ -272,6 +272,7 @@ internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpen
     val currentRoute = backStack.asReversed().firstNotNullOfOrNull {
         when (val route = it.destination()) {
             is KernelSection, CpuGpu, GpuControl -> KernelSettings
+            is LiveMonitorTab -> LiveMonitor
             in menuRoutes -> route
             else -> null
         }
@@ -310,6 +311,9 @@ internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpen
         entry<About> { AboutScreen() }
         entry<LiveMonitor> {
             LiveMonitorScreen(onPerfMonOpened = onOverlayMenuOpened.takeIf { showPerfMon }) { navigate(PerformanceRecording) }
+        }
+        entry<LiveMonitorTab> { tab ->
+            LiveMonitorScreen(shortcutTab = tab.tab) { navigate(PerformanceRecording) }
         }
         entry<PerformanceRecording> {
             PerformanceRecordingScreen(
@@ -416,12 +420,14 @@ internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpen
                 panel = panel,
                 panelSpec = panelSpec,
                 currentRoute = currentRoute,
+                activeDestination = backStack.lastOrNull()?.destination(),
                 modifier = Modifier.fillMaxSize(),
                 maxMenuHeight = (maxHeight * 0.74f - clearance).coerceAtLeast(64.dp),
                 canGoBack = backStack.size > 1,
                 canSearch = backStack.lastOrNull()?.destination() != TweakSearch,
                 onBack = goBack,
                 onSearch = { openFromToolbar(TweakSearch) },
+                onShortcut = navigate,
                 onDestination = openFromToolbar,
                 toolbarAnchor = toolbarAnchor,
                 centerButtonAnchor = centerButtonAnchor,

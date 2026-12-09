@@ -173,14 +173,15 @@ internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
 fun LiveMonitorScreen(
     modifier: Modifier = Modifier,
     onPerfMonOpened: (() -> Unit)? = null,
+    shortcutTab: Int? = null,
     onRecording: () -> Unit = {},
 ) {
     // Read the saved tab from the warm in-memory copy for the first frame.
     val app = graph
     val perfMonPage = MonitorPage.PERFMON.ordinal
-    val searchTab = LocalSearchLanding.current?.tab
-    val start = remember(searchTab) {
-        if (onPerfMonOpened != null) perfMonPage else MonitorPage.fromPreference(searchTab ?: app.liveMonitorStartTab.value).ordinal
+    val requestedTab = shortcutTab ?: LocalSearchLanding.current?.tab
+    val start = remember(requestedTab) {
+        if (onPerfMonOpened != null) perfMonPage else MonitorPage.fromPreference(requestedTab ?: app.liveMonitorStartTab.value).ordinal
     }
     fun toggleCompact(pref: Pref<Boolean>) {
         // A layout preference must survive leaving this destination as soon as it is tapped.

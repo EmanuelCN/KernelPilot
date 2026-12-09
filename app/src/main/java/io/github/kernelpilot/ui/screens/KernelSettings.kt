@@ -62,7 +62,7 @@ import io.github.kernelpilot.ui.nav.SchedulerTunables
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.kernelSectionSpecs
 
-private val kernelTabs = listOf(
+internal val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
     KernelPage.GPU to R.string.tab_gpu,
     KernelPage.DDR to R.string.tab_ddr,

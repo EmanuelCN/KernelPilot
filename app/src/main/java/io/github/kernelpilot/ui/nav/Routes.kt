@@ -32,6 +32,7 @@ internal data class SearchLanding(
 
 // Secondary destinations
 @Serializable data object LiveMonitor : Route
+@Serializable internal data class LiveMonitorTab(val tab: Int) : Route
 @Serializable data object PerformanceRecording : Route
 @Serializable data class PerformanceResult(val id: Long) : Route
 @Serializable data class PerformanceComparison(val baseline: Long, val other: Long) : Route

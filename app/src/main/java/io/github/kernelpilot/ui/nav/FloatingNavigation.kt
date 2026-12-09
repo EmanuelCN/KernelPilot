@@ -112,6 +112,7 @@ import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -125,7 +126,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.R
+import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.LocalThemeAppearance
@@ -133,6 +137,7 @@ import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.ui.theme.motionFrameRate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -218,12 +223,14 @@ internal fun FloatingNavigation(
     panel: AnchoredDraggableState<NavigationExpansion>,
     panelSpec: FiniteAnimationSpec<Float>,
     currentRoute: Route,
+    activeDestination: Route?,
     modifier: Modifier = Modifier,
     maxMenuHeight: Dp,
     canGoBack: Boolean,
     canSearch: Boolean,
     onBack: () -> Unit,
     onSearch: () -> Unit,
+    onShortcut: (Route) -> Unit,
     onDestination: (Route) -> Unit,
     toolbarAnchor: ToolbarAnchor,
     centerButtonAnchor: ToolbarAnchor,
@@ -231,6 +238,14 @@ internal fun FloatingNavigation(
     selectingDestination: Boolean,
 ) {
     val current = destinations.firstOrNull { it.route == currentRoute } ?: destinations.first()
+    val settings = graph.settings
+    val shortcut by remember(settings) {
+        settings.observe { prefs ->
+            if (prefs[Settings.floatingShortcutEnabled.key] == true) {
+                floatingShortcut(prefs[Settings.floatingShortcut.key] ?: Settings.floatingShortcut.default)
+            } else null
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val appearance = LocalThemeAppearance.current
@@ -404,6 +419,13 @@ internal fun FloatingNavigation(
                         }
                         DockButton(onSearch, Modifier.width(actionWidth).height(48.dp), PaddingValues(0.dp), enabled = canSearch) {
                             Icon(Icons.Rounded.Search, stringResource(R.string.search_title), Modifier.size(21.dp))
+                        }
+                        shortcut?.let { target ->
+                            val label = stringResource(R.string.open_shortcut, target.label(LocalResources.current))
+                            DockButton({ onShortcut(target.route) }, Modifier.width(48.dp).height(48.dp),
+                                PaddingValues(0.dp), enabled = target.route != activeDestination) {
+                                Icon(Icons.Rounded.Bolt, label, Modifier.size(21.dp))
+                            }
                         }
                     }
                 }

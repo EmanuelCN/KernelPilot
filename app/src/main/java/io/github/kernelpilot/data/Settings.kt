@@ -214,6 +214,8 @@ class Settings(context: Context) {
         internal val accentColor = pref(stringPreferencesKey("accent_color"), Accent.ORIGINAL.id)
         val startPage = pref(stringPreferencesKey("start_page"), "dashboard")
         val liveMonitorStartTab = pref(intPreferencesKey("live_monitor_tab"), 0)
+        internal val floatingShortcutEnabled = pref(booleanPreferencesKey("floating_shortcut_enabled"), false)
+        internal val floatingShortcut = pref(stringPreferencesKey("floating_shortcut"), "live_monitor")
         val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
         val navOnRight = pref(booleanPreferencesKey("nav_right"), false)
         val refreshMs = pref(longPreferencesKey("refresh_ms"), 1000L)
