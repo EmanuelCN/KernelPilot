@@ -1,15 +1,13 @@
 package io.github.kernelpilot.ui.components
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SearchOff
 import io.github.kernelpilot.graph
@@ -57,6 +55,7 @@ fun TunableList(
     footer: LazyListScope.() -> Unit = {},
     visible: List<Tunable>? = null,
     showEmpty: Boolean = true,
+    loadingMore: Boolean = false,
     title: String? = null,
     context: String? = null,
     groupAction: (String) -> TunableGroupAction? = { null },
@@ -78,48 +77,47 @@ fun TunableList(
     }
     val items = visible ?: state.items
     val groups = remember(items) { items.groupBy { it.spec.group } }
-    SearchLazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding() + Space.s, bottom = padding.calculateBottomPadding() + 24.dp)) {
-        if (title != null) item("heading", contentType = "heading") { SubmenuHeading(title, context) }
-        header()
-        if (state.loading) {
-            item("loading", contentType = "loading") {
-                LinearProgressIndicator(Modifier.padding(horizontal = Space.gutter, vertical = Space.m).width(80.dp))
+    val loading = state.loading || showEmpty && items.isEmpty() && !state.failed &&
+        (root == RootState.UNKNOWN || root == RootState.CHECKING)
+    Box(modifier.fillMaxSize()) {
+        SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding() + Space.s, bottom = padding.calculateBottomPadding() + 24.dp)) {
+            if (title != null) item("heading", contentType = "heading") { SubmenuHeading(title, context) }
+            header()
+            if (state.loading) return@SearchLazyColumn
+            if (state.failed) item("load_error") {
+                Segment(0, 1, stringResource(R.string.settings_load_failed), onClick = { vm.refresh() })
             }
-            return@SearchLazyColumn
-        }
-        if (state.failed) item("load_error") {
-            Segment(0, 1, stringResource(R.string.settings_load_failed), onClick = { vm.refresh() })
-        }
-        if (showEmpty && items.isEmpty() && !state.failed) item {
-            if (root == RootState.UNKNOWN || root == RootState.CHECKING) Loading(Modifier.fillMaxWidth())
-            else if (root == RootState.GRANTED) EmptyState(Icons.Rounded.SearchOff, emptyText)
-            else EmptyState(Icons.Rounded.Lock, stringResource(R.string.list_needs_root))
-        }
-        groups.forEach { (group, items) ->
-            if (group.isNotBlank()) section(group, "h_$group")
-            val action = groupAction(group)
-            val actionIndex = if (action == null) -1 else items.indexOfFirst(action.after).let { if (it < 0) items.size else it + 1 }
-            val count = items.size + if (action != null) 1 else 0
-            fun itemIndex(position: Int): Int = if (actionIndex >= 0 && position > actionIndex) position - 1 else position
-            items(count, key = { if (it == actionIndex) "action_$group" else items[itemIndex(it)].spec.id },
-                contentType = { if (it == actionIndex) "group_action" else "tunable" }) { i ->
-                if (i == actionIndex && action != null) {
-                    Segment(i, count, action.label, onClick = action.open,
-                        trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) })
-                } else {
-                    val t = items[itemIndex(i)]
-                    val transition = if (t.spec.id == "zram.enabled") zramTransition else null
-                    val progress = transition?.let {
-                        stringResource(if (it) R.string.zram_enabling else R.string.zram_disabling)
+            if (showEmpty && items.isEmpty() && !state.failed && !loading) item {
+                if (root == RootState.GRANTED) EmptyState(Icons.Rounded.SearchOff, emptyText)
+                else EmptyState(Icons.Rounded.Lock, stringResource(R.string.list_needs_root))
+            }
+            groups.forEach { (group, items) ->
+                if (group.isNotBlank()) section(group, "h_$group")
+                val action = groupAction(group)
+                val actionIndex = if (action == null) -1 else items.indexOfFirst(action.after).let { if (it < 0) items.size else it + 1 }
+                val count = items.size + if (action != null) 1 else 0
+                fun itemIndex(position: Int): Int = if (actionIndex >= 0 && position > actionIndex) position - 1 else position
+                items(count, key = { if (it == actionIndex) "action_$group" else items[itemIndex(it)].spec.id },
+                    contentType = { if (it == actionIndex) "group_action" else "tunable" }) { i ->
+                    if (i == actionIndex && action != null) {
+                        Segment(i, count, action.label, onClick = action.open,
+                            trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) })
+                    } else {
+                        val t = items[itemIndex(i)]
+                        val transition = if (t.spec.id == "zram.enabled") zramTransition else null
+                        val progress = transition?.let {
+                            stringResource(if (it) R.string.zram_enabling else R.string.zram_disabling)
+                        }
+                        TunableSegment(i, count, t, boot = t.spec.id in boot, onBoot = { vm.setBoot(t, it) },
+                            onClick = { if (t.availability != Availability.REFRESHING) editing = t.spec.id }, progress = progress,
+                            enabled = zramTransition == null || !t.spec.id.startsWith("zram."),
+                            onApply = { vm.apply(t, it) })
                     }
-                    TunableSegment(i, count, t, boot = t.spec.id in boot, onBoot = { vm.setBoot(t, it) },
-                        onClick = { if (t.availability != Availability.REFRESHING) editing = t.spec.id }, progress = progress,
-                        enabled = zramTransition == null || !t.spec.id.startsWith("zram."),
-                        onApply = { vm.apply(t, it) })
                 }
             }
+            footer()
         }
-        footer()
+        if (loading || loadingMore) Loading(Modifier.fillMaxSize().padding(padding))
     }
     val t = editing?.let { id -> state.items.firstOrNull { it.spec.id == id } }
     if (t != null) {

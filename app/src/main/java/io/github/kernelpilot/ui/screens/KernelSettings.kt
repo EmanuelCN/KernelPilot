@@ -165,7 +165,8 @@ private fun IoTab(pad: PaddingValues) {
     }
     PrefetchChildren(candidates, !state.loading && !refreshing)
     val queueLabel = stringResource(R.string.tunables)
-    TunableList(vm, pad, emptyText = stringResource(R.string.no_block), visible = active, showEmpty = !refreshing, groupAction = { device ->
+    TunableList(vm, pad, emptyText = stringResource(R.string.no_block), visible = active, showEmpty = !refreshing,
+        loadingMore = showHidden && hiddenNames == null, groupAction = { device ->
         TunableGroupAction(queueLabel, after = { true }) { navigate(IoTunables(device)) }
     }, footer = {
         if (refreshing && active.isEmpty()) return@TunableList
@@ -178,9 +179,7 @@ private fun IoTab(pad: PaddingValues) {
         }
         if (showHidden) {
             when {
-                hiddenNames == null -> item("hidden_loading") {
-                    androidx.compose.material3.LinearProgressIndicator(Modifier.padding(horizontal = Space.gutter, vertical = Space.m))
-                }
+                hiddenNames == null -> Unit
                 hiddenNames.isEmpty() -> item("hidden_empty") {
                     Text(stringResource(R.string.no_hidden_io_devices), Modifier.padding(horizontal = Space.gutter, vertical = Space.s))
                 }
