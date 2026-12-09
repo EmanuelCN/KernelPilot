@@ -966,6 +966,11 @@
     <string name="metric_waiting">Waiting for readings</string>
     <string name="kernel_log_unavailable">The kernel log could not be read.</string>
     <string name="kernel_log_save_failed">Could not save the kernel log.</string>
+    <string name="kernel_log_saved">Kernel log saved.</string>
+    <string name="kernel_log_use_folder">Save to a default folder</string>
+    <string name="kernel_log_choose_folder">Choose log folder</string>
+    <string name="kernel_log_no_folder">No folder selected</string>
+    <string name="kernel_log_folder_unavailable">Could not access the default log folder.</string>
     <string name="no_hidden_io_devices">No hidden block devices</string>
     <string name="close_navigation">Close navigation</string>
     <string name="process_row_pid">PID %1$d</string>

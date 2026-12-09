@@ -89,6 +89,13 @@ class Settings(context: Context) {
     suspend fun <T> get(p: Pref<T>): T = flow(p).first()
     suspend fun <T> set(p: Pref<T>, v: T) { ds.edit { it[p.key] = v } }
 
+    internal suspend fun setKernelLogFolder(uri: String, enable: Boolean) {
+        ds.edit {
+            it[kernelLogFolder.key] = uri
+            if (enable) it[kernelLogUseFolder.key] = true
+        }
+    }
+
     internal suspend fun selectTheme(mode: ThemeMode) {
         ds.edit { prefs ->
             val previous = ThemeMode.fromId(prefs[theme.key])
@@ -210,6 +217,8 @@ class Settings(context: Context) {
         val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
         val navOnRight = pref(booleanPreferencesKey("nav_right"), false)
         val refreshMs = pref(longPreferencesKey("refresh_ms"), 1000L)
+        internal val kernelLogUseFolder = pref(booleanPreferencesKey("kernel_log_use_folder"), false)
+        internal val kernelLogFolder = pref(stringPreferencesKey("kernel_log_folder"), "")
 
         // CPU temperature notification
         val tempNotification = pref(booleanPreferencesKey("temp_notification"), false)

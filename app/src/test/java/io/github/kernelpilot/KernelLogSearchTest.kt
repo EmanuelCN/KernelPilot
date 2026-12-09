@@ -2,14 +2,22 @@ package io.github.kernelpilot
 
 import io.github.kernelpilot.core.parse.Parse
 import io.github.kernelpilot.ui.screens.findKernelLogMatches
+import io.github.kernelpilot.ui.screens.kernelLogFilename
 import io.github.kernelpilot.ui.screens.logListIndex
 import io.github.kernelpilot.ui.screens.logMatchRanges
+import java.util.Calendar
+import java.util.GregorianCalendar
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class KernelLogSearchTest {
     private fun row(seq: Long, message: String) = Parse.KmsgRecord(seq, 0, 6, message)
+
+    @Test fun exportFilenameUsesDayWeekdayAnd24HourTime() {
+        val timestamp = GregorianCalendar(2026, Calendar.OCTOBER, 20, 20, 1).time
+        assertEquals("DMESG-20-Tue-20:01.txt", kernelLogFilename(timestamp))
+    }
 
     @Test fun matchPointsIntoUnfilteredReversedHistory() = runTest {
         val records = listOf(row(1, "before"), row(3, "GPU Ready"), row(4, "after"), row(7, "gpu idle"))

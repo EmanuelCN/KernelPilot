@@ -1,5 +1,9 @@
 package io.github.kernelpilot.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -83,6 +87,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,6 +96,7 @@ import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Parse
 import io.github.kernelpilot.core.shell.RootState
+import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.KernelLogStream
 import io.github.kernelpilot.ui.components.ActionTooltip
@@ -100,10 +106,15 @@ import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motion
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
@@ -180,20 +191,57 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         onDispose { session.selection.clear() }
     }
     val ctx = LocalContext.current
+    val app = graph
+    val resolver = ctx.contentResolver
     val snackbar = LocalSnackbar.current
     val saveError = stringResource(R.string.kernel_log_save_failed)
-    val root by graph.priv.state.collectAsStateWithLifecycle()
+    val saveSuccess = stringResource(R.string.kernel_log_saved)
+    val folderError = stringResource(R.string.kernel_log_folder_unavailable)
+    val root by app.priv.state.collectAsStateWithLifecycle()
+    var saving by remember { mutableStateOf(false) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val snapshot = session.records.toList()
-        scope.launch(Dispatchers.IO) {
-            val saved = runCatching {
-                val stream = ctx.contentResolver.openOutputStream(uri) ?: error("Log destination unavailable")
-                stream.bufferedWriter().use { writer ->
-                    snapshot.forEach { row -> writer.appendLine(logText(row)) }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { saveKernelLog(resolver, uri, snapshot) }
+            snackbar.showSnackbar(if (saved) saveSuccess else saveError)
+        }
+    }
+    fun chooseFile(name: String): Boolean = try {
+        saver.launch(name)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    }
+    fun save() {
+        val name = kernelLogFilename()
+        val snapshot = session.records.toList()
+        saving = true
+        scope.launch {
+            val message = try {
+                val folder = app.settings.observe { prefs ->
+                    prefs[Settings.kernelLogFolder.key]?.takeIf {
+                        it.isNotBlank() && prefs[Settings.kernelLogUseFolder.key] == true
+                    }
+                }.first()
+                if (folder == null) {
+                    if (chooseFile(name)) null else saveError
+                } else {
+                    val saved = withContext(Dispatchers.IO) {
+                        saveKernelLogInFolder(resolver, folder.toUri(), name, snapshot)
+                    }
+                    when {
+                        saved -> saveSuccess
+                        chooseFile(name) -> folderError
+                        else -> saveError
+                    }
                 }
-            }.isSuccess
-            if (!saved) withContext(Dispatchers.Main) { snackbar.showSnackbar(saveError) }
+            } catch (_: IOException) {
+                if (chooseFile(name)) folderError else saveError
+            } finally {
+                saving = false
+            }
+            message?.let { snackbar.showSnackbar(it) }
         }
     }
     if (root != RootState.GRANTED || session.failed) {
@@ -337,11 +385,52 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             }, modifier = action, shapes = actionShapes) {
                 Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.scroll_bottom))
             }
-            IconButton(onClick = { focus.clearFocus(); saver.launch("kernel-log.txt") }, modifier = action, shapes = actionShapes) {
+            IconButton(onClick = { focus.clearFocus(); save() }, enabled = session.loaded && !saving, modifier = action, shapes = actionShapes) {
                 Icon(Icons.Rounded.Save, stringResource(R.string.save))
             }
         }
     }
+}
+
+internal fun kernelLogFilename(time: Date = Date()): String =
+    SimpleDateFormat("'DMESG-'dd-EEE-HH:mm'.txt'", Locale.US).format(time)
+
+private fun saveKernelLog(resolver: ContentResolver, uri: Uri, snapshot: List<Parse.KmsgRecord>): Boolean =
+    try {
+        val output = resolver.openOutputStream(uri) ?: throw IOException("Log destination unavailable")
+        output.bufferedWriter().use { writer -> snapshot.forEach { writer.appendLine(logText(it)) } }
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+private fun saveKernelLogInFolder(
+    resolver: ContentResolver,
+    tree: Uri,
+    name: String,
+    snapshot: List<Parse.KmsgRecord>,
+): Boolean {
+    val uri = try {
+        val directory = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        DocumentsContract.createDocument(resolver, directory, "text/plain", name)
+    } catch (_: IOException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: IllegalStateException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } ?: return false
+    if (saveKernelLog(resolver, uri, snapshot)) return true
+    runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+    return false
 }
 
 @Composable

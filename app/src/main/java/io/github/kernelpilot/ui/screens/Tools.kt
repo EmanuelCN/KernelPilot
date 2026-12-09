@@ -1,5 +1,9 @@
 package io.github.kernelpilot.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,6 +52,7 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -169,6 +174,7 @@ internal class SettingsTransferModel : ViewModel() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen() {
+    val app = graph
     val context = LocalContext.current
     val resources = LocalResources.current
     val snackbar = LocalSnackbar.current
@@ -191,6 +197,54 @@ fun SettingsScreen() {
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) transferModel.restore(context.contentResolver, uri)
+    }
+    val logFolder = value(Settings.kernelLogFolder).takeIf { it.isNotBlank() }?.let(Uri::parse)
+    val logFolderName by produceState<String?>(null, logFolder) {
+        value = logFolder?.let { tree ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val id = DocumentsContract.getTreeDocumentId(tree)
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: id
+                }.getOrNull()
+            }
+        }
+    }
+    var enableLogFolderOnPick by rememberSaveable { mutableStateOf(false) }
+    val logFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val enable = enableLogFolderOnPick
+        val resolver = context.contentResolver
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        app.scope.launch(Dispatchers.Main.immediate) {
+            try {
+                withContext(Dispatchers.IO) { resolver.takePersistableUriPermission(uri, flags) }
+                try {
+                    app.settings.setKernelLogFolder(uri.toString(), enable)
+                } catch (e: IOException) {
+                    if (logFolder != uri) withContext(Dispatchers.IO) {
+                        runCatching { resolver.releasePersistableUriPermission(uri, flags) }
+                    }
+                    throw e
+                }
+                if (logFolder != null && logFolder != uri) withContext(Dispatchers.IO) {
+                    runCatching { resolver.releasePersistableUriPermission(logFolder, flags) }
+                }
+            } catch (_: IOException) {
+                snackbar.showSnackbar(resources.getString(R.string.kernel_log_folder_unavailable))
+            } catch (_: SecurityException) {
+                snackbar.showSnackbar(resources.getString(R.string.kernel_log_folder_unavailable))
+            }
+        }
+    }
+    fun pickLogFolder(enable: Boolean) {
+        enableLogFolderOnPick = enable
+        try {
+            logFolderPicker.launch(logFolder)
+        } catch (_: ActivityNotFoundException) {
+            scope.launch { snackbar.showSnackbar(resources.getString(R.string.kernel_log_folder_unavailable)) }
+        }
     }
 
     val pages = remember(resources) { mapOf("dashboard" to R.string.nav_dashboard, "live_monitor" to R.string.live_monitor,
@@ -249,6 +303,18 @@ fun SettingsScreen() {
                 SettingChoiceRow(2, 3, R.string.refresh_interval, stringResource(R.string.settings_refresh_value, refresh)) {
                     choice = SettingsChoice.REFRESH
                 }
+            }
+            section(R.string.tab_kernel_log, topPadding = Space.l)
+            item(R.string.kernel_log_use_folder) {
+                SettingSwitch(0, 2, R.string.kernel_log_use_folder, value(Settings.kernelLogUseFolder) && logFolder != null,
+                    { on ->
+                        if (on && logFolder == null) pickLogFolder(enable = true)
+                        else set(Settings.kernelLogUseFolder, on)
+                    })
+            }
+            item(R.string.kernel_log_choose_folder) {
+                SettingChoiceRow(1, 2, R.string.kernel_log_choose_folder,
+                    logFolderName ?: stringResource(R.string.kernel_log_no_folder)) { pickLogFolder(enable = false) }
             }
             section(R.string.cpu_temperature, topPadding = Space.l)
             item(R.string.show_notification) {
