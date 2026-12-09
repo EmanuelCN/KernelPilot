@@ -30,10 +30,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -116,16 +118,48 @@ internal fun rememberExpressivePagerSelection(
 
 @Composable
 fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
+    val selection = rememberExpressivePagerSelection(pager)
+    ExpressiveTabStrip(labels, pager.currentPage, selection.requestedPage ?: pager.currentPage,
+        { selection.position }, selection.inMotion, selection::select)
+}
+
+@Composable
+internal fun ExpressiveTabs(
+    labels: List<Int>,
+    selectedIndex: Int?,
+    onSelect: (Int) -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    val position = remember { Animatable(selectedIndex?.toFloat() ?: 0f) }
+    val motion = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    LaunchedEffect(selectedIndex, reduced) {
+        val target = selectedIndex?.toFloat() ?: return@LaunchedEffect
+        if (reduced) position.snapTo(target) else position.animateTo(target, motion)
+    }
+    ExpressiveTabStrip(labels, selectedIndex, selectedIndex,
+        { position.value.takeIf { selectedIndex != null } }, position.isRunning, onSelect, compact = true)
+}
+
+@Composable
+private fun ExpressiveTabStrip(
+    labels: List<Int>,
+    selectedIndex: Int?,
+    revealIndex: Int?,
+    position: () -> Float?,
+    inMotion: Boolean,
+    onSelect: (Int) -> Unit,
+    compact: Boolean = false,
+) {
     val scroll = rememberScrollState()
     val colors = MaterialTheme.colorScheme
-    val selection = rememberExpressivePagerSelection(pager)
     val reduced = LocalReducedMotion.current
     // Let the fill lead when a tap also needs to reveal more of the strip.
     val stripMotion = remember {
         spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 300f)
     }
-    val widths = remember(pager) { mutableStateMapOf<Int, Int>() }
-    val edge = with(LocalDensity.current) { Space.m.roundToPx() }
+    val widths = remember { mutableStateMapOf<Int, Int>() }
+    val edgePadding = if (compact) Space.xxs else Space.m
+    val edge = with(LocalDensity.current) { edgePadding.roundToPx() }
     val bounds by remember(widths, edge, labels.size) {
         derivedStateOf {
             var left = edge
@@ -135,9 +169,10 @@ fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
             }
         }
     }
-    LaunchedEffect(selection, scroll, labels.size, edge) {
+    val indexToReveal by rememberUpdatedState(revealIndex)
+    LaunchedEffect(scroll, labels.size, edge, reduced) {
         snapshotFlow {
-            val tab = bounds.getOrNull(selection.requestedPage ?: pager.currentPage)
+            val tab = indexToReveal?.let { bounds.getOrNull(it) }
             val viewport = scroll.viewportSize
             if (tab == null || tab.first == tab.second || viewport == 0) null
             else {
@@ -155,41 +190,46 @@ fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
     }
 
     Box(
-        Modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(bottom = 5.dp)
+        Modifier.fillMaxWidth().then(if (compact) Modifier.clip(MaterialTheme.shapes.large) else Modifier)
+            .background(colors.surfaceContainerLow).padding(bottom = if (compact) 0.dp else 5.dp)
             .horizontalScroll(scroll).selectableGroup()
-            .motionFrameRate(selection.inMotion || scroll.isScrollInProgress),
+            .motionFrameRate(inMotion || scroll.isScrollInProgress),
     ) {
         // Keep per-frame fill updates in their own layer so the labels can reuse their draw commands.
         if (!reduced) Canvas(Modifier.matchParentSize().graphicsLayer()) {
             if (bounds.isEmpty()) return@Canvas
-            val page = selection.position.coerceIn(0f, bounds.lastIndex.toFloat())
+            val page = position()?.coerceIn(0f, bounds.lastIndex.toFloat()) ?: return@Canvas
             val index = page.toInt()
             val from = bounds[index]
             val to = bounds[(index + 1).coerceAtMost(bounds.lastIndex)]
             if (from.first == from.second || to.first == to.second) return@Canvas
             val fraction = page - index
+            val inset = if (compact) ((size.width - bounds.last().second - edge) / 2f).coerceAtLeast(0f) else 0f
             fun tabBounds(tab: Pair<Int, Int>): Rect {
                 val (left, right) = tab
-                return if (layoutDirection == LayoutDirection.Ltr) Rect(left.toFloat(), 0f, right.toFloat(), size.height)
-                else Rect(size.width - right, 0f, size.width - left, size.height)
+                return if (layoutDirection == LayoutDirection.Ltr) Rect(left + inset, 0f, right + inset, size.height)
+                else Rect(size.width - right - inset, 0f, size.width - left - inset, size.height)
             }
             drawExpressiveSelection(colors.secondaryContainer, tabBounds(from), tabBounds(to), fraction)
         }
         CompositionLocalProvider(LocalRippleConfiguration provides null) {
-            Row(Modifier.padding(horizontal = Space.m), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = edgePadding).align(if (compact) Alignment.Center else Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically) {
                 labels.forEachIndexed { index, label ->
-                    val selected = pager.currentPage == index
+                    val selected = selectedIndex == index
                     Tab(
                         selected = selected,
-                        onClick = { selection.select(index) },
-                        modifier = Modifier.widthIn(min = 88.dp).heightIn(min = 48.dp)
+                        onClick = { onSelect(index) },
+                        modifier = Modifier.widthIn(min = if (compact) 48.dp else 88.dp).heightIn(min = 48.dp)
                             .onSizeChanged { widths[index] = it.width }
                             .then(if (reduced) Modifier.fadeTabSelection(selected) else Modifier),
                         selectedContentColor = colors.onSecondaryContainer,
                         unselectedContentColor = colors.onSurfaceVariant,
                     ) {
-                        Text(stringResource(label), Modifier.padding(horizontal = Space.xl, vertical = Space.m),
-                            style = MaterialTheme.typography.titleSmall, softWrap = false)
+                        Text(stringResource(label),
+                            Modifier.padding(horizontal = if (compact) Space.s else Space.xl, vertical = Space.m),
+                            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                            softWrap = false)
                     }
                 }
             }

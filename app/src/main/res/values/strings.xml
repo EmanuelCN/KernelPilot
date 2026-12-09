@@ -893,13 +893,14 @@
     <string name="battery_icon">Show battery level as the notification icon</string>
     <string name="charging_watts">Show battery wattage</string>
     <string name="charging_watts_summary">Shows power during charging and discharging when battery current and voltage are available.</string>
+    <string name="battery_notification_power_in">%1$s W · %2$d mA in</string>
+    <string name="battery_notification_power_out">%1$s W · %2$d mA out</string>
+    <string name="battery_notification_current_in">%1$d mA in</string>
+    <string name="battery_notification_current_out">%1$d mA out</string>
     <string name="charging_ma">Charging %1$d mA</string>
-    
     <string name="charging_ma_w">Charging %1$d mA · %2$s W</string>
     <string name="discharging_ma">Discharging %1$d mA</string>
     <string name="discharging_ma_w">Discharging %2$s W · %1$d mA</string>
-    <string name="charging_compact_w">%1$s W in</string>
-    <string name="discharging_compact_w">%1$s W out</string>
     <string name="battery_notif_body">Active drain: %1$s%%/h · idle drain: %2$s%%/h\nScreen on: %3$s (%4$s)\nScreen off: %5$s (%6$s)\nDeep sleep: %7$s (%8$s)\nAwake: %9$s (%10$s)</string>
 
     <!-- Boot service -->
@@ -1193,7 +1194,7 @@
     <string name="range_collection_started">Recording started %1$s; earlier use is not shown</string>
     <string name="battery_history_needs_monitor">Battery history is recorded by the battery monitor. Turn it on in Options to record new history.</string>
     <string name="battery_history_empty">No battery history yet. Points are recorded while the battery monitor runs.</string>
-    <string name="battery_graph_hint">Tap for details · long-press and drag to select a period</string>
+    <string name="battery_graph_hint">Tap or drag across the graph for details. Long-press and drag to select a period.</string>
     <string name="battery_period_summary">Period summary</string>
     <string name="clear_selection">Clear</string>
     <string name="battery_discharged">Discharged</string>
@@ -1293,6 +1294,22 @@
     <string name="detailed_stats">Detailed stats</string>
     <string name="power_estimates">Power estimates</string>
     <string name="charging_history">Charging history</string>
+    <string name="charging_now">Current charge</string>
+    <string name="charging_last">Last charge</string>
+    <string name="selected_charging_session">Selected charge</string>
+    <string name="charging_session_unavailable">This charging session is no longer available.</string>
+    <string name="charging_history_empty">No recorded charging sessions yet.</string>
+    <string name="charging_history_loading">Loading charging history…</string>
+    <string name="charging_history_collecting">Recording this charge. The graph will appear as readings come in.</string>
+    <string name="charging_history_gaps">Some readings are missing. Rates use recorded charging time.</string>
+    <string name="charging_power_unavailable">No current readings were recorded for this charge.</string>
+    <string name="charging_active_duration">Time charging</string>
+    <string name="charging_rate">Charge rate</string>
+    <string name="charging_peak_power">Peak power</string>
+    <string name="charging_average_current">Average current</string>
+    <string name="charging_peak_temperature">Peak battery temp</string>
+    <string name="battery_charge_level_range">%1$s → %2$s</string>
+    <string name="charging_graph_hint">Tap or drag across the graph for details.</string>
     <string name="battery_monitor_settings">Battery monitor settings</string>
     <string name="monitor_session">KernelPilot monitoring session</string>
     <string name="source_android_history_only">From Android\'s battery history. KernelPilot\'s battery monitor is off, so current and power samples are not recorded.</string>

@@ -766,19 +766,23 @@ class MonitorService : Service() {
         if (f.battery && b != null) {
             val ma = b.currentMa?.let(::abs)
             val watts = b.notificationWatts?.takeIf { f.watts }?.let { String.format(Locale.US, "%.1f", it) }
-            fun status(compact: Boolean) = when {
+            fun status(expanded: Boolean) = when {
                 b.full -> getString(R.string.battery_status_full)
                 b.status == BatteryManager.BATTERY_STATUS_NOT_CHARGING && (ma == null || ma == 0) ->
                     getString(R.string.battery_status_not_charging)
                 b.status == BatteryManager.BATTERY_STATUS_UNKNOWN -> getString(R.string.battery_status_unknown)
-                compact -> if (watts == null) {
-                    getString(if (b.charging) R.string.charging else R.string.discharging)
-                } else {
-                    getString(if (b.charging) R.string.charging_compact_w else R.string.discharging_compact_w, watts)
-                }
                 ma == null -> getString(if (b.charging) R.string.charging else R.string.discharging)
-                watts != null -> getString(if (b.charging) R.string.charging_ma_w else R.string.discharging_ma_w, ma, watts)
-                else -> getString(if (b.charging) R.string.charging_ma else R.string.discharging_ma, ma)
+                expanded && watts != null -> getString(
+                    if (b.charging) R.string.charging_ma_w else R.string.discharging_ma_w, ma, watts,
+                )
+                expanded -> getString(if (b.charging) R.string.charging_ma else R.string.discharging_ma, ma)
+                watts != null -> getString(
+                    if (b.charging) R.string.battery_notification_power_in else R.string.battery_notification_power_out,
+                    watts, ma,
+                )
+                else -> getString(
+                    if (b.charging) R.string.battery_notification_current_in else R.string.battery_notification_current_out, ma,
+                )
             }
             val prefix = "${b.level.toInt()}% · ${Format.temperature(b.tempC, bf)} · "
             val suffix = cpuTemp?.let { " · CPU ${Format.temperature(it, fahr)}" }.orEmpty()
@@ -793,8 +797,8 @@ class MonitorService : Service() {
                 Format.duration(deepSleep), percentOf(deepSleep, screenOff),
                 Format.duration(screenOff - deepSleep), percentOf(screenOff - deepSleep, screenOff))
             return MonitorNotificationContent(
-                title = "$prefix${status(compact = true)}$suffix",
-                expandedTitle = "$prefix${status(compact = false)}$suffix",
+                title = "$prefix${status(expanded = false)}$suffix",
+                expandedTitle = "$prefix${status(expanded = true)}$suffix",
                 body = text,
                 iconLevel = b.level.toInt().takeIf { f.icon },
             )

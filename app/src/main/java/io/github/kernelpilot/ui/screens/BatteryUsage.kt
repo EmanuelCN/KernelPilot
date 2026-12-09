@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +30,7 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,7 +75,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -139,14 +137,17 @@ import io.github.kernelpilot.monitor.BatterySample
 import io.github.kernelpilot.monitor.BatteryStatsAccess
 import io.github.kernelpilot.monitor.BatteryStatsParser
 import io.github.kernelpilot.monitor.BatteryUsage
+import io.github.kernelpilot.monitor.ChargingHistory
 import io.github.kernelpilot.monitor.HistorySegment
 import io.github.kernelpilot.monitor.IntervalStats
 import io.github.kernelpilot.monitor.StatsSnapshot
 import io.github.kernelpilot.monitor.StatsSnapshotStore
 import io.github.kernelpilot.monitor.UidStat
+import io.github.kernelpilot.monitor.chargingHistory
 import io.github.kernelpilot.ui.components.submenuInsets
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.AppSheet
+import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.ResolvedText
 import io.github.kernelpilot.ui.components.Segment
@@ -155,7 +156,6 @@ import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.ThemeAppearance
-import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.nav.LocalSearchLanding
 import io.github.kernelpilot.ui.search.SearchLazyColumn
@@ -200,13 +200,14 @@ private fun usageData(ctx: Context, refreshHistory: Boolean): Flow<UsageData> = 
     var firstRead = true
     while (true) {
         coroutineScope {
-            val refresh = firstRead && refreshHistory
+            val battery = BatteryReader.batteryIntent(ctx)?.let(BatteryReader::state)
+            val chargingChanged = previous?.let { it.battery?.charging != battery?.charging } == true
+            val refresh = firstRead && refreshHistory || chargingChanged
             val history = async { if (refresh) graph.batteryUsage.history(maxAgeMs = 0) else graph.batteryUsage.history() }
             val own = BatteryHistoryStore.read(File(dir, BatteryHistoryStore.FILE)).let { samples ->
                 previous?.own?.takeIf { it == samples } ?: samples
             }
             val monitoring = graph.settings.get(Settings.batteryService)
-            val battery = BatteryReader.batteryIntent(ctx)?.let(BatteryReader::state)
             fun data(source: BatteryUsage.History?, cached: UsageData?): UsageData {
                 val androidSamples = (source as? BatteryUsage.History.Ok)?.history?.samples.orEmpty()
                 val merged = if (cached != null && cached.android === source && cached.own === own) cached.history
@@ -241,9 +242,12 @@ internal data class Window(val from: Long, val to: Long)
 
 internal data class BatteryVisit(
     val id: Long = 0,
-    val session: Long? = null,
+    val session: BatteryHistorySession? = null,
     val period: Pair<Long, Long>? = null,
-)
+    val chargingTab: Boolean = false,
+) {
+    val chargingSession get() = session?.takeIf { it.powered }?.start
+}
 
 /** The preference survives app launches. Historical and custom selections belong to one visit. */
 internal object BatterySelection {
@@ -252,7 +256,10 @@ internal object BatterySelection {
     private var shared: StateFlow<BatteryView?>? = null
 
     fun enter() = selection.update { BatteryVisit(id = it.id + 1) }
-    fun selectSession(start: Long?) = selection.update { it.copy(session = start, period = null) }
+    fun selectSession(session: BatteryHistorySession) =
+        selection.update { it.copy(session = session, period = null, chargingTab = session.powered) }
+    fun selectRange() = selection.update { it.copy(session = null, period = null, chargingTab = false) }
+    fun selectCharging() = selection.update { it.copy(chargingTab = true) }
     fun selectPeriod(period: Pair<Long, Long>?) = selection.update { it.copy(period = period) }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -286,7 +293,7 @@ internal object BatterySelection {
         val segments = if (sameHistory) previous.segments else BatteryHistoryAnalysis.segments(d.history)
         val sessions = if (sameHistory && previous.data.now == d.now) previous.sessions
             else BatteryHistoryAnalysis.sessionsFromSegments(segments, d.now).sortedByDescending { it.start }
-        val window = window(d, range, visit.session, sessions)
+        val window = window(d, range, visit.session?.start, sessions)
         val interval = visit.period ?: window?.let { it.from to it.to }
         val sameInterval = previous != null && previous.interval == interval
         val stats = if (sameHistory && sameInterval) previous.stats
@@ -294,7 +301,11 @@ internal object BatterySelection {
         val apps = if (sameInterval && previous.data.snapshots === d.snapshots && previous.data.live === d.live)
             previous.attribution else interval?.let { attribution(d, it) } ?: sinceReset(d)
         val power = if (sameInterval && previous.data.own === d.own) previous.sampledPower else sampledPower(d.own, interval)
-        return BatteryView(visit.id, d, window, interval, stats, apps, sessions, power, segments)
+        val charging = if (sameHistory && previous.sessions == sessions && previous.data.own === d.own &&
+            previous.data.battery?.charging == d.battery?.charging && previous.chargingSession == visit.chargingSession) {
+            previous.charging
+        } else chargingHistory(segments, sessions, d.own, d.battery?.charging == true, visit.chargingSession)
+        return BatteryView(visit.id, d, window, interval, stats, apps, sessions, power, segments, charging, visit.chargingSession)
     }
 }
 
@@ -310,6 +321,8 @@ internal data class BatteryView(
     val sessions: List<BatteryHistorySession>,
     val sampledPower: SampledPower,
     val segments: List<HistorySegment>,
+    val charging: ChargingHistory?,
+    val chargingSession: Long?,
 )
 
 @Composable
@@ -322,13 +335,16 @@ internal fun rememberBatteryView(): BatteryView? {
 
 @Composable
 internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modifier) {
-    val ctx = LocalContext.current
     val view = rememberBatteryView()
     val preference by graph.settings.flow(Settings.batteryPeriod)
         .collectAsStateWithLifecycle(Settings.batteryPeriod.default)
     val range = Range.fromPreference(preference)
     val visit by BatterySelection.visit.collectAsStateWithLifecycle()
-    var point by rememberSaveable(visit.id) { mutableStateOf<Long?>(null) }
+    var point by rememberSaveable(visit.id, visit.session?.start) { mutableStateOf<Long?>(null) }
+    val chargingTab = visit.chargingTab
+    val chargeView = view?.takeIf { it.chargingSession == visit.chargingSession }
+    val fahrenheit = if (chargingTab) graph.settings.flow(Settings.batteryFahrenheit)
+        .collectAsStateWithLifecycle(Settings.batteryFahrenheit.default).value else false
     val scope = rememberCoroutineScope()
     SearchLazyColumn(modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding(),
         verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -337,25 +353,37 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
             Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
                 color = searchCardColor(MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally)) {
-                        Range.entries.forEach { period ->
-                            BatteryFilter(stringResource(period.label), selected = visit.session == null && range == period,
-                                onClick = {
-                                    BatterySelection.selectSession(null)
-                                    point = null
-                                    scope.launch { graph.settings.set(Settings.batteryPeriod, period.name) }
-                                })
+                    ExpressiveTabs(
+                        labels = Range.entries.map { it.label } + R.string.charging,
+                        selectedIndex = if (chargingTab) Range.entries.size else range.ordinal.takeIf { visit.session == null },
+                    ) { index ->
+                        val period = Range.entries.getOrNull(index)
+                        if (period == null) {
+                            BatterySelection.selectCharging()
+                        } else {
+                            BatterySelection.selectRange()
+                            point = null
+                            scope.launch { graph.settings.set(Settings.batteryPeriod, period.name) }
                         }
                     }
-                    GraphCard(view, visit, point,
-                        onPoint = { point = it; if (it != null) BatterySelection.selectPeriod(null) },
-                        onSelect = { BatterySelection.selectPeriod(it); point = null })
-                    ScreenTimeSummary(view)
+                    if (chargingTab) {
+                        ChargingGraph(chargeView, visit.chargingSession, fahrenheit)
+                        if (visit.chargingSession == null || chargeView?.charging?.charging == true) {
+                            LiveChargingSummary(fahrenheit)
+                        }
+                    } else {
+                        GraphCard(view, visit, point,
+                            onPoint = { point = it; if (it != null && visit.period != null) BatterySelection.selectPeriod(null) },
+                            onSelect = { BatterySelection.selectPeriod(it); point = null })
+                        ScreenTimeSummary(view)
+                    }
                 }
             }
         }
-        item("metrics") { OverviewMetrics(view) }
+        item("metrics") {
+            if (!chargingTab) OverviewMetrics(view)
+            else chargeView?.charging?.let { ChargingMetrics(it, chargeView.data.monitoring, fahrenheit) }
+        }
         item("destinations") {
             Column {
                 val rows = listOf(
@@ -500,9 +528,6 @@ internal fun BatteryAppsScreen() {
     val configuration = LocalConfiguration.current
     val names = remember(ctx, configuration) { AppNames(ctx) }
     val pager = rememberPagerState(initialPage = LocalSearchLanding.current?.tab ?: 0) { AppSort.entries.size }
-    val scope = rememberCoroutineScope()
-    val reduced = LocalReducedMotion.current
-    val requesters = remember { List(AppSort.entries.size) { BringIntoViewRequester() } }
     val rankings = remember {
         List(AppSort.entries.size) { mutableStateOf<AppRanking?>(null) }
     }
@@ -535,21 +560,7 @@ internal fun BatteryAppsScreen() {
             detailsLabel = stringResource(R.string.battery_attribution_period),
             onDetails = coverage?.let { { showCoverage = true } },
         )
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(Space.xs),
-        ) {
-            AppSort.entries.forEachIndexed { page, sort ->
-                BatteryFilter(stringResource(sort.label), selected = pager.currentPage == page,
-                    onClick = {
-                        scope.launch {
-                            if (reduced) pager.scrollToPage(page) else pager.animateScrollToPage(page)
-                        }
-                    },
-                    modifier = Modifier.bringIntoViewRequester(requesters[page]))
-            }
-        }
-        LaunchedEffect(pager.currentPage) { requesters[pager.currentPage].bringIntoView() }
+        ExpressiveTabs(pager, AppSort.entries.map { it.label })
         HorizontalPager(pager, modifier = Modifier.weight(1f), verticalAlignment = Alignment.Top,
             key = { AppSort.entries[it].name }) { page ->
             val sort = AppSort.entries[page]
@@ -647,7 +658,7 @@ internal fun BatterySessionsScreen(onSelected: () -> Unit) {
             section(date, topPadding = if (index == 0) 0.dp else Space.m)
             itemsIndexed(group, key = { _, session -> session.start }) { i, session ->
                 val colors = MaterialTheme.colorScheme
-                val active = visit.session == session.start
+                val active = visit.session?.start == session.start
                 val highlighted = active && LocalThemeAppearance.current == ThemeAppearance.Amoled
                 val secondary = if (highlighted) colors.onSecondaryContainer else colors.onSurfaceVariant
                 val tone = if (session.powered && !highlighted) colors.tertiary else secondary
@@ -686,7 +697,7 @@ internal fun BatterySessionsScreen(onSelected: () -> Unit) {
                         else -> colors.surfaceContainer
                     },
                     onClick = {
-                        BatterySelection.selectSession(session.start)
+                        BatterySelection.selectSession(session)
                         onSelected()
                     })
             }
@@ -831,7 +842,7 @@ private fun GraphCard(
     val data = view?.data
     val window = view?.window
     val samples = data?.history.orEmpty()
-    val session = view?.sessions?.firstOrNull { it.start == visit.session }
+    val session = view?.sessions?.firstOrNull { it.start == visit.session?.start }
     val current = view?.sessions?.firstOrNull()?.takeIf { it.ongoing }
     val battery = data?.battery
     val last = samples.lastOrNull()
@@ -869,9 +880,11 @@ private fun GraphCard(
             }
         }
     }
-    val selected = remember(point, samples, window) {
-        if (window == null || point == null) null
-        else BatteryHistoryAnalysis.nearest(samples.filter { it.wall in window.from..window.to }, point)
+    val visibleSamples = remember(samples, window) {
+        window?.let { samples.filter { sample -> sample.wall in it.from..it.to } }.orEmpty()
+    }
+    val selected = remember(point, visibleSamples) {
+        point?.let { BatteryHistoryAnalysis.nearest(visibleSamples, it) }
     }
     if (showGraph || waiting) {
         BatteryHistoryChart(view?.segments.orEmpty(), samples, window?.takeIf { showGraph }, visit.period, selected?.wall,
@@ -916,12 +929,127 @@ private fun ActivityLegend(label: Int, color: Color) {
     }
 }
 
-/** Level and both activity tracks share one wall-time scale, including gaps and empty edges. */
+@Composable
+private fun ChargingGraph(view: BatteryView?, selectedSession: Long?, fahrenheit: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val charge = view?.charging
+    if (charge == null) {
+        val data = view?.data
+        val message = when {
+            data?.android == null -> R.string.charging_history_loading
+            selectedSession != null -> R.string.charging_session_unavailable
+            data.battery?.charging == true && (data.monitoring || data.android is BatteryUsage.History.Ok) ->
+                R.string.charging_history_collecting
+            !data.monitoring && data.history.isEmpty() -> R.string.battery_history_unavailable_basic
+            else -> R.string.charging_history_empty
+        }
+        Text(stringResource(message), Modifier.padding(vertical = Space.s), color = colors.onSurfaceVariant)
+        return
+    }
+    val ctx = LocalContext.current
+    val start = charge.samples.first()
+    val end = charge.samples.last()
+    var point by rememberSaveable(start.wall) { mutableStateOf<Long?>(null) }
+    val selected = remember(point, charge.samples) {
+        point?.let { BatteryHistoryAnalysis.nearest(charge.samples, it) }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(when {
+                charge.charging -> R.string.charging_now
+                selectedSession != null -> R.string.selected_charging_session
+                else -> R.string.charging_last
+            }),
+                style = MaterialTheme.typography.bodyMedium)
+            Text(if (charge.charging) stringResource(R.string.range_since, batteryDateTime(ctx, start.wall))
+                else timeRange(ctx, start.wall, end.wall),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        Text(stringResource(R.string.battery_charge_level_range, Format.percent(start.level), Format.percent(end.level)),
+            style = MaterialTheme.typography.titleLargeEmphasized, color = colors.primary)
+    }
+    BatteryHistoryChart(charge.segments, charge.samples, Window(start.wall, end.wall), null, selected?.wall,
+        onPoint = { point = it })
+    selected?.let { sample ->
+        Text(listOfNotNull(batteryDateTime(ctx, sample.wall), Format.percent(sample.level),
+            sample.currentMa?.let { "$it mA" },
+            sample.tempC?.let { Format.temperature(it, fahrenheit) }).joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
+    if (charge.hasGaps) {
+        Text(stringResource(R.string.charging_history_gaps), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun LiveChargingSummary(fahrenheit: Boolean) {
+    val context = LocalContext.current.applicationContext
+    val readings = remember(context) {
+        flow {
+            while (true) {
+                emit(BatteryReader.read(context))
+                delay(1_000)
+            }
+        }.flowOn(Dispatchers.IO)
+    }
+    val battery by readings.collectAsStateWithLifecycle(null)
+    val reading = battery ?: return
+    val status = when {
+        reading.charging -> R.string.charging
+        reading.full -> R.string.battery_fully_charged
+        reading.powered -> R.string.battery_plugged_in
+        else -> R.string.battery_unplugged
+    }
+    MetricPair {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Icon(Icons.Rounded.BatteryChargingFull, null, Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.primary)
+            val watts = reading.notificationWatts?.takeIf { reading.charging }
+            val chargeRate = watts?.let { "%.1f W".format(it) }
+                ?: reading.currentMa?.takeIf { reading.charging }?.let { "$it mA" }
+            if (reading.charging) {
+                Metric(status, chargeRate ?: "—", Modifier.weight(1f))
+            } else {
+                Text(stringResource(status), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Metric(R.string.battery_temperature, Format.temperature(reading.tempC, fahrenheit), Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ChargingMetrics(charge: ChargingHistory, monitoring: Boolean, fahrenheit: Boolean) {
+    Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+            MetricPair {
+                Metric(R.string.charging_active_duration, Format.duration(charge.activeMs), Modifier.weight(1f))
+                Metric(R.string.charging_rate, drainRate(charge.levelPerHour?.toDouble()), Modifier.weight(1f))
+            }
+            MetricPair {
+                Metric(R.string.battery_average_power, charge.averageWatts?.let { "%.1f W".format(it) } ?: "—", Modifier.weight(1f))
+                Metric(R.string.charging_peak_power, charge.peakWatts?.let { "%.1f W".format(it) } ?: "—", Modifier.weight(1f))
+            }
+            MetricPair {
+                Metric(R.string.charging_average_current, charge.averageMa?.let { "%.0f mA".format(it) } ?: "—", Modifier.weight(1f))
+                Metric(R.string.charging_peak_temperature, Format.temperature(charge.peakTempC, fahrenheit), Modifier.weight(1f))
+            }
+            if (charge.averageMa == null) {
+                Text(stringResource(if (monitoring) R.string.charging_power_unavailable else R.string.sampled_power_needs_monitor),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Level and any activity tracks share one wall-time scale, including gaps and empty edges. */
 @Composable
 private fun BatteryHistoryChart(
     segments: List<HistorySegment>, samples: List<BatterySample>,
     window: Window?, selection: Pair<Long, Long>?, point: Long?,
-    onPoint: (Long?) -> Unit, onSelect: (Pair<Long, Long>?) -> Unit,
+    onPoint: (Long?) -> Unit, onSelect: ((Pair<Long, Long>?) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -948,7 +1076,9 @@ private fun BatteryHistoryChart(
             t to measurer.measure(label, labelStyle)
         }
     }
-    val description = stringResource(R.string.battery_graph_description) + ". " + stringResource(R.string.battery_graph_hint)
+    val showActivity = onSelect != null
+    val description = stringResource(R.string.battery_graph_description) + ". " +
+        stringResource(if (showActivity) R.string.battery_graph_hint else R.string.charging_graph_hint)
     val tap by rememberUpdatedState(onPoint)
     val select by rememberUpdatedState(onSelect)
     val selectedRange = rememberUpdatedState(selection)
@@ -958,34 +1088,40 @@ private fun BatteryHistoryChart(
     var dragStart by remember { mutableStateOf<Long?>(null) }
     Spacer(frame.semantics { contentDescription = description }
         .pointerInput(from, to, axisWidth) {
-            fun timeAt(x: Float) = from + (x / (size.width - axisWidth.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                .times(span).toLong()
-            detectTapGestures(onTap = { tap(timeAt(it.x)) }, onDoubleTap = { tap(null); select(null) })
+            fun timeAt(x: Float) = chartTimeAt(x, size.width - axisWidth.toPx(), from, span)
+            detectTapGestures(onTap = { tap(timeAt(it.x)) }, onDoubleTap = { tap(null); select?.invoke(null) })
         }
         .pointerInput(from, to, axisWidth) {
-            fun timeAt(x: Float) = from + (x / (size.width - axisWidth.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                .times(span).toLong()
+            fun timeAt(x: Float) = chartTimeAt(x, size.width - axisWidth.toPx(), from, span)
+            detectHorizontalDragGestures(
+                onDragStart = { tap(timeAt(it.x)) },
+                onHorizontalDrag = { change, _ -> tap(timeAt(change.position.x)) },
+            )
+        }
+        .then(if (!showActivity) Modifier else Modifier.pointerInput(from, to, axisWidth) {
+            fun timeAt(x: Float) = chartTimeAt(x, size.width - axisWidth.toPx(), from, span)
             detectDragGesturesAfterLongPress(
                 onDragStart = { offset ->
                     val start = timeAt(offset.x)
                     dragStart = start
-                    select(start to start)
+                    select?.invoke(start to start)
                 },
                 onDrag = { change, _ ->
                     val a = dragStart ?: return@detectDragGesturesAfterLongPress
                     val b = timeAt(change.position.x)
-                    select(minOf(a, b) to maxOf(a, b))
+                    select?.invoke(minOf(a, b) to maxOf(a, b))
                 },
                 onDragEnd = { dragStart = null },
                 onDragCancel = { dragStart = null },
             )
-        }.drawWithCache {
+        }).drawWithCache {
         val stripHeight = 5.dp.toPx()
         val stripGap = 4.dp.toPx()
         val plotW = size.width - axisWidth.toPx()
         if (plotW <= 0f) return@drawWithCache onDrawBehind {}
         val pad = 3.dp.toPx()
-        val plotBottom = size.height - 2 * (stripHeight + stripGap) - labelHeight.toPx() - pad
+        val trackSpace = if (showActivity) 2 * (stripHeight + stripGap) else 0f
+        val plotBottom = size.height - trackSpace - labelHeight.toPx() - pad
         val stripTop = plotBottom + labelHeight.toPx() + 2 * pad
         // Unclamped coordinates let the drawing clip a segment at the window boundary.
         fun x(t: Long) = ((t - from).toDouble() / span * plotW).toFloat()
@@ -1019,8 +1155,10 @@ private fun BatteryHistoryChart(
                     }
                     start?.let { add(it, segment.end) }
                 }
-                track(screenTrack, stripTop) { it.screenOn }
-                track(pluggedTrack, stripTop + stripHeight + stripGap) { it.powered }
+                if (showActivity) {
+                    track(screenTrack, stripTop) { it.screenOn }
+                    track(pluggedTrack, stripTop + stripHeight + stripGap) { it.powered }
+                }
                 var previous = pts.first()
                 for (i in 1 until pts.size) {
                     val sample = pts[i]
@@ -1044,8 +1182,10 @@ private fun BatteryHistoryChart(
                     drawText(text, topLeft = Offset(plotW + Space.xs.toPx(), (gy - text.size.height / 2f).coerceAtLeast(0f)))
                 }
             }
-            drawStrip(stripTop, stripHeight, plotW, colors.surfaceContainerHighest)
-            drawStrip(stripTop + stripHeight + stripGap, stripHeight, plotW, colors.surfaceContainerHighest)
+            if (showActivity) {
+                drawStrip(stripTop, stripHeight, plotW, colors.surfaceContainerHighest)
+                drawStrip(stripTop + stripHeight + stripGap, stripHeight, plotW, colors.surfaceContainerHighest)
+            }
             clipRect(0f, 0f, plotW, size.height) {
                 drawPath(screenTrack, activityColors.batteryScreenOn)
                 drawPath(pluggedTrack, activityColors.batteryPluggedIn)
@@ -1084,6 +1224,9 @@ private fun BatteryHistoryChart(
         }
     })
 }
+
+private fun chartTimeAt(x: Float, plotWidth: Float, from: Long, span: Long): Long =
+    from + (x / plotWidth.coerceAtLeast(1f)).coerceIn(0f, 1f).times(span).toLong()
 
 private class HistoryPlot(val line: Path, val area: Path, val point: Offset?)
 
