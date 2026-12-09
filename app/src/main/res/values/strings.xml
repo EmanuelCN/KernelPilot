@@ -968,7 +968,9 @@
     <string name="kernel_log_save_failed">Could not save the kernel log.</string>
     <string name="no_hidden_io_devices">No hidden block devices</string>
     <string name="close_navigation">Close navigation</string>
-    <string name="process_row_summary">PID %1$d · CPU %2$s · RAM %3$s</string>
+    <string name="process_row_pid">PID %1$d</string>
+    <string name="process_row_cpu">CPU %1$s</string>
+    <string name="process_row_ram">RAM %1$s</string>
     <string name="process_details">Process details</string>
     <string name="parent_pid">Parent PID</string>
     <string name="process_state">Kernel state</string>

@@ -470,10 +470,17 @@ private fun ProcessResults(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m)) {
                             Text(row.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val details = stringResource(R.string.process_row_summary, row.pid,
-                                Format.percent(row.cpu, 1), Format.bytes(row.rssBytes))
-                            Text(details, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = Space.xs))
+                            val detailStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                            val detailColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(Modifier.fillMaxWidth().padding(top = Space.xs),
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                Text(stringResource(R.string.process_row_pid, row.pid), Modifier.weight(1f),
+                                    style = detailStyle, color = detailColor)
+                                Text(stringResource(R.string.process_row_cpu, Format.percent(row.cpu, 1)), Modifier.weight(1f),
+                                    style = detailStyle, color = detailColor)
+                                Text(stringResource(R.string.process_row_ram, Format.bytes(row.rssBytes)), Modifier.weight(1f),
+                                    style = detailStyle, color = detailColor)
+                            }
                         }
                     }
                 }
