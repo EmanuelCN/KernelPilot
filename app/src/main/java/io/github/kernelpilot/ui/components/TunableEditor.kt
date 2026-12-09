@@ -64,6 +64,7 @@ fun TunableEditorSheet(
     partnerKhz: Long? = null,
     onRead: () -> Unit = {},
     initialText: String? = null,
+    title: String = t.spec.label,
 ) {
     val writable = t.availability == Availability.WRITABLE
     val expandable = t.spec.id == XiaomiThermalProfiles.tunableId && writable && t.choices.isNotEmpty()
@@ -74,7 +75,7 @@ fun TunableEditorSheet(
         Column(sheetContent.fillMaxWidth().navigationBarsPadding().padding(bottom = Space.l)) {
             Column(Modifier.padding(horizontal = Space.xl)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                    Text(t.spec.label, Modifier.alignByBaseline(), style = MaterialTheme.typography.headlineSmall)
+                    Text(title, Modifier.alignByBaseline(), style = MaterialTheme.typography.headlineSmall)
                     if (!t.spec.writeOnly) {
                         Text(stringResource(R.string.current_value, t.display), Modifier.alignByBaseline(),
                             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)

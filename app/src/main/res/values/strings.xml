@@ -772,6 +772,8 @@
     <string name="boot_recovery_summary">Disables apply on boot after two restarts within 90 seconds of applying settings.</string>
 
     <string name="settings_appearance">Appearance</string>
+    <string name="format_kernel_tweak_names">Format kernel tweak names</string>
+    <string name="format_kernel_tweak_names_summary">Turn off to show node names such as read_ahead_kb.</string>
     <string name="settings_navigation_monitoring">Navigation &amp; monitoring</string>
     <string name="settings_refresh_value">%1$d ms</string>
     <string name="settings_temperature_unit">Temperature unit</string>

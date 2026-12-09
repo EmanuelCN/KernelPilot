@@ -217,6 +217,7 @@ class Settings(context: Context) {
         internal val floatingShortcutEnabled = pref(booleanPreferencesKey("floating_shortcut_enabled"), false)
         internal val floatingShortcut = pref(stringPreferencesKey("floating_shortcut"), "live_monitor")
         val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
+        internal val formatKernelTweakNames = pref(booleanPreferencesKey("format_kernel_tweak_names"), true)
         val navOnRight = pref(booleanPreferencesKey("nav_right"), false)
         val refreshMs = pref(longPreferencesKey("refresh_ms"), 1000L)
         internal val kernelLogUseFolder = pref(booleanPreferencesKey("kernel_log_use_folder"), false)

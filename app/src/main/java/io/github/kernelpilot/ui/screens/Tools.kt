@@ -281,7 +281,7 @@ fun SettingsScreen() {
                 ThemeSelection(ThemeMode.fromId(value(Settings.theme))) { scope.launch { graph.settings.selectTheme(it) } }
             }
             item(R.string.dynamic_color) {
-                SettingSwitch(1, 4, R.string.dynamic_color, dynamicColor,
+                SettingSwitch(1, 5, R.string.dynamic_color, dynamicColor,
                     { scope.launch { graph.settings.setDynamicColor(it) } },
                     summary = if (canUseDynamicColor) R.string.dynamic_color_summary else R.string.dynamic_color_unsupported,
                     enabled = canUseDynamicColor)
@@ -292,8 +292,12 @@ fun SettingsScreen() {
                 }
             }
             item(R.string.reduce_app_motion) {
-                SettingSwitch(3, 4, R.string.reduce_app_motion, value(Settings.reduceAppMotion), { set(Settings.reduceAppMotion, it) },
+                SettingSwitch(3, 5, R.string.reduce_app_motion, value(Settings.reduceAppMotion), { set(Settings.reduceAppMotion, it) },
                     summary = R.string.reduce_app_motion_summary)
+            }
+            item(R.string.format_kernel_tweak_names) {
+                SettingSwitch(4, 5, R.string.format_kernel_tweak_names, value(Settings.formatKernelTweakNames),
+                    { set(Settings.formatKernelTweakNames, it) }, summary = R.string.format_kernel_tweak_names_summary)
             }
             section(R.string.settings_navigation_monitoring, topPadding = Space.l)
             item(R.string.startup_page) {
@@ -450,7 +454,7 @@ private fun ThemeSelection(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
         containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant,
         checkedContainerColor = colors.secondaryContainer, checkedContentColor = colors.onSecondaryContainer,
     )
-    Segment(0, 4, "", headlineContent = {
+    Segment(0, 5, "", headlineContent = {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val rows = if (maxWidth < 288.dp * LocalDensity.current.fontScale) ThemeMode.entries.chunked(2)
                 else listOf(ThemeMode.entries)

@@ -112,6 +112,9 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
         R.string.live_monitor_start, R.string.refresh_interval, R.string.floating_shortcut, R.string.shortcut_destination,
         R.string.kernel_log_use_folder, R.string.kernel_log_choose_folder, R.string.apply_on_boot_enabled,
         R.string.boot_delay, R.string.clear_boot_settings, R.string.boot_recovery)
+    add(settings, R.string.format_kernel_tweak_names, SettingsRoute, R.string.nav_settings,
+        anchor = R.string.format_kernel_tweak_names.toString(), keywords = "raw sysfs procfs underscores",
+        summary = R.string.format_kernel_tweak_names_summary)
     add(settings, R.string.accent_color, SettingsRoute, R.string.nav_settings,
         anchor = R.string.accent_color.toString(), keywords = "palette launcher icon wallpaper graphite")
     add(settings, R.string.backup_settings, SettingsRoute, R.string.nav_settings, anchor = "backup_actions",

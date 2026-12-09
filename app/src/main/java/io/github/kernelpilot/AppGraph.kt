@@ -183,6 +183,8 @@ class AppGraph(context: Context) {
     /** Kept warm so Live monitor opens on its saved tab in its first frame. */
     val liveMonitorStartTab = settings.flow(Settings.liveMonitorStartTab).stateIn(scope, SharingStarted.Eagerly, 0)
     internal val settingsSnapshot = settings.observe { it }.stateIn(scope, SharingStarted.Eagerly, null)
+    internal val formatKernelTweakNames = settings.flow(Settings.formatKernelTweakNames)
+        .stateIn(scope, SharingStarted.Eagerly, Settings.formatKernelTweakNames.default)
 
     init {
         // Everything discovered without root (or with root that is now gone) is wrong now: GPU,

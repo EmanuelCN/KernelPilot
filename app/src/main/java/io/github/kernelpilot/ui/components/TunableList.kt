@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.R
 import io.github.kernelpilot.kernel.Tunable
+import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.khz
 import io.github.kernelpilot.ui.TunablesViewModel
 import io.github.kernelpilot.ui.theme.Space
@@ -63,6 +64,7 @@ fun TunableList(
     val boot by vm.boot.collectAsStateWithLifecycle()
     val zramTransition by vm.zramTransition.collectAsStateWithLifecycle()
     val root by graph.priv.state.collectAsStateWithLifecycle()
+    val formatNames by graph.formatKernelTweakNames.collectAsStateWithLifecycle()
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     MessagesEffect(vm)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -76,6 +78,10 @@ fun TunableList(
     }
     val items = visible ?: state.items
     val groups = remember(items) { items.groupBy { it.spec.group } }
+    val sharedPaths = remember(state.items, formatNames) {
+        if (formatNames) emptySet()
+        else state.items.groupingBy { it.spec.path }.eachCount().filterValues { it > 1 }.keys
+    }
     val loading = state.loading || showEmpty && items.isEmpty() && !state.failed &&
         (root == RootState.UNKNOWN || root == RootState.CHECKING)
     Box(modifier.fillMaxSize()) {
@@ -108,6 +114,7 @@ fun TunableList(
                             stringResource(if (it) R.string.zram_enabling else R.string.zram_disabling)
                         }
                         TunableSegment(i, count, t, boot = t.spec.id in boot, onBoot = { vm.setBoot(t, it) },
+                            title = t.spec.kernelTweakName(formatNames, sharedPaths),
                             onClick = { if (t.availability != Availability.REFRESHING) editing = t.spec.id }, progress = progress,
                             enabled = zramTransition == null || !t.spec.id.startsWith("zram."),
                             onApply = { vm.apply(t, it) })
@@ -125,9 +132,17 @@ fun TunableList(
             onApply = { v -> vm.apply(t, v) }, onDismiss = { editing = null },
             partnerKhz = partnerKhz(t, state.items),
             onRead = { vm.readDeferred(t) },
+            title = t.spec.kernelTweakName(formatNames, sharedPaths),
         )
     }
 }
+
+internal fun TunableSpec.kernelTweakName(formatNames: Boolean, sharedPaths: Set<String>): String =
+    if (formatNames || path in sharedPaths || !(path.startsWith("/sys/") || path.startsWith("/proc/"))) {
+        label
+    } else {
+        path.substringAfterLast('/').ifEmpty { label }
+    }
 
 fun partnerKhz(t: Tunable, all: List<Tunable>): Long? =
     t.spec.pairId?.let { pid -> all.firstOrNull { it.spec.id == pid }?.let { p -> p.value?.toLongOrNull()?.let { p.spec.khz(it) } } }

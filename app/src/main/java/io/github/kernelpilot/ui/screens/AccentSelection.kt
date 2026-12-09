@@ -41,7 +41,7 @@ private val SwatchTarget = 48.dp
 @Composable
 internal fun AccentSelection(selected: Accent, dynamic: Boolean, onSelect: (Accent) -> Unit) {
     val name = stringResource(if (dynamic) R.string.accent_wallpaper else selected.label)
-    Segment(2, 4, "", headlineContent = {
+    Segment(2, 5, "", headlineContent = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             Row(
                 Modifier.fillMaxWidth(),
