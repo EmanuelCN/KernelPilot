@@ -232,7 +232,8 @@ internal fun LineChart(
 
                     val (minimum, maximum) = seriesRange(snapshots.take(lines.size))
                     val range = when (unit) {
-                        ChartUnit.KHZ -> ChartMath.frequencyRange(frequencyMin, frequencyMax, minimum, maximum)
+                        ChartUnit.KHZ, ChartUnit.KHZ_WHOLE_MHZ ->
+                            ChartMath.frequencyRange(frequencyMin, frequencyMax, minimum, maximum)
                         ChartUnit.PERCENT -> 0.0..100.0
                         else -> fixed ?: (0.0..ChartMath.autoMax(unit, maximum.takeIf { it.isFinite() } ?: 0.0,
                             memory.max.takeIf { elapsedRange == null }, floor.coerceAtLeast(1.0)).also { memory.max = it })

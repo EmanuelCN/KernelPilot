@@ -721,14 +721,18 @@ private fun clockReadings(current: String, min: Long?, max: Long?): List<GraphDe
     listOf(GraphDetail(stringResource(R.string.monitor_clock_current), current)) + clockLimits(min, max)
 
 @Composable
-private fun clockLimits(min: Long?, max: Long?, hardware: Boolean = false): List<GraphDetail> = buildList {
+private fun clockLimits(
+    min: Long?, max: Long?, hardware: Boolean = false, wholeMhz: Boolean = false,
+): List<GraphDetail> = buildList {
+    fun format(khz: Long): String =
+        if (wholeMhz) formatInterconnectClock(khz, ChartUnit.KHZ_WHOLE_MHZ) else Format.mhzFromKhz(khz)
     min?.let {
         val label = if (hardware) R.string.hardware_min_freq else R.string.monitor_clock_min
-        add(GraphDetail(stringResource(label), Format.mhzFromKhz(it)))
+        add(GraphDetail(stringResource(label), format(it)))
     }
     max?.let {
         val label = if (hardware) R.string.hardware_max_freq else R.string.monitor_clock_max
-        add(GraphDetail(stringResource(label), Format.mhzFromKhz(it)))
+        add(GraphDetail(stringResource(label), format(it)))
     }
 }
 
@@ -968,6 +972,14 @@ internal fun Bus.Nodes?.memoryTabLabel(): Int = when {
     else -> R.string.tab_ddr
 }
 
+internal val Bus.ClockDomain.frequencyChartUnit: ChartUnit
+    get() = if (this == Bus.ClockDomain.L3 || this == Bus.ClockDomain.L3_1) ChartUnit.KHZ_WHOLE_MHZ else ChartUnit.KHZ
+
+internal fun formatInterconnectClock(khz: Long?, unit: ChartUnit): String =
+    if (unit == ChartUnit.KHZ_WHOLE_MHZ) {
+        ChartMath.format(unit, khz?.takeIf { it > 0 }?.toDouble() ?: Double.NaN)
+    } else Format.mhzFromKhz(khz, exact = true)
+
 @Composable
 internal fun ufsClockLabel(device: String, multiple: Boolean): String =
     if (multiple) stringResource(R.string.ufs_clock_device, device) else stringResource(R.string.ufs_clock)
@@ -1043,10 +1055,11 @@ private fun DramIoTab() {
                 val min = clock?.minKhz
                 val max = clock?.maxKhz
                 val current = bus.clocks[domain]
-                val unit = if (bandwidth) ChartUnit.MBPS else ChartUnit.KHZ
+                val unit = if (bandwidth) ChartUnit.MBPS else domain.frequencyChartUnit
                 val reading = if (bandwidth) current?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
-                    else Format.mhzFromKhz(current, exact = true)
-                val details = if (bandwidth) emptyList() else clockLimits(min, max, hardware = clock?.voters.isNullOrEmpty())
+                    else formatInterconnectClock(current, unit)
+                val details = if (bandwidth) emptyList() else clockLimits(min, max,
+                    hardware = clock?.voters.isNullOrEmpty(), wholeMhz = unit == ChartUnit.KHZ_WHOLE_MHZ)
                 MetricChartCard(stringResource(label), reading,
                     listOf(line(if (bandwidth) stringResource(R.string.ddr_bandwidth_vote) else frequency) {
                         bus.clockHistories[domain] ?: Series.EMPTY

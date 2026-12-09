@@ -116,6 +116,11 @@ class StabilizationTest {
         assertEquals(" GHz", ChartMath.axis(ChartUnit.KHZ, 0.0, 3_187_200.0).suffix)
         assertEquals(" MHz", ChartMath.axis(ChartUnit.KHZ, 0.0, 845_000.0).suffix)
         assertEquals("1.42 GHz", ChartMath.format(ChartUnit.KHZ, 1_420_000.0))
+        val wholeMhz = ChartUnit.KHZ_WHOLE_MHZ
+        val l3 = ChartMath.axis(wholeMhz, 307_200.0, 1_804_800.0)
+        assertEquals(listOf(307_200.0, 1_056_000.0, 1_804_800.0), l3.ticks)
+        assertEquals(listOf("307 MHz", "1056 MHz", "1805 MHz"), l3.ticks.map { ChartMath.label(l3, it) })
+        assertEquals("1478 MHz", ChartMath.format(wholeMhz, 1_478_400.0))
         assertEquals("—", ChartMath.format(ChartUnit.PERCENT, Double.NaN))
         assertEquals("-512 B/s", ChartMath.format(ChartUnit.BYTES_PER_SEC, -512.0).replace(".00", ""))
     }

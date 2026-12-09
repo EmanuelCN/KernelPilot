@@ -784,11 +784,12 @@ private fun InterconnectReadings(nodes: Bus.Nodes?, bus: BusSample?, ufs: List<U
             }
             val maximumHeading = if (clock.bandwidth) R.string.dashboard_max_bandwidth else R.string.dashboard_max_freq
             val live = bus?.clocks?.get(clock.domain)
+            val frequencyUnit = clock.domain.frequencyChartUnit
             add(InterconnectReading(stringResource(name), liveHeading, maximumHeading.takeIf { clock.maxKhz != null },
                 if (clock.bandwidth) live?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
-                else Format.mhzFromKhz(live, exact = true),
+                else formatInterconnectClock(live, frequencyUnit),
                 if (clock.bandwidth) clock.maxKhz?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
-                else Format.mhzFromKhz(clock.maxKhz, exact = true)))
+                else formatInterconnectClock(clock.maxKhz, frequencyUnit)))
         }
         ufs.forEach { drive ->
             val name = if (ufs.size > 1) stringResource(R.string.dashboard_ufs_device, drive.device)

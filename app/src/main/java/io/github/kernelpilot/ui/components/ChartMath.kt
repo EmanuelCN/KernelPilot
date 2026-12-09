@@ -15,6 +15,8 @@ enum class ChartUnit {
     PERCENT,
     /** Frequency in kHz, shown as MHz or GHz. */
     KHZ,
+    /** Frequency in kHz, always shown in whole MHz. */
+    KHZ_WHOLE_MHZ,
     /** Bytes per second, binary units (KiB/s …), auto-scaled from 0. */
     BYTES_PER_SEC, BYTES,
     /** Bus bandwidth votes in MB/s, auto-scaled from 0. */
@@ -59,6 +61,7 @@ object ChartMath {
         ChartUnit.WATTS -> 1.0 to " W"
         ChartUnit.CELSIUS -> 1.0 to " °C"
         ChartUnit.KHZ -> if (max >= 1_000_000) 1_000_000.0 to " GHz" else 1_000.0 to " MHz"
+        ChartUnit.KHZ_WHOLE_MHZ -> 1_000.0 to " MHz"
         ChartUnit.MTS -> 1.0 to " MT/s"
         ChartUnit.MBPS -> if (max >= 1024) 1024.0 to " GiB/s" else 1.0 to " MiB/s"
         ChartUnit.BYTES_PER_SEC, ChartUnit.BYTES -> {
@@ -133,10 +136,11 @@ object ChartMath {
     fun axis(unit: ChartUnit, lo: Double, hi: Double, maxTicks: Int = 4): Axis {
         val (div, suffix) = scaleFor(unit, max(abs(lo), abs(hi)))
         val step = niceStep((hi - lo) / div, maxTicks)
-        val ticks = if (unit == ChartUnit.KHZ) {
+        val ticks = if (unit == ChartUnit.KHZ || unit == ChartUnit.KHZ_WHOLE_MHZ) {
             if (maxTicks == 1) listOf(lo, hi) else listOf(lo, (lo + hi) / 2, hi)
         } else ticks(lo / div, hi / div, step).map { it * div }
         val decimals = when {
+            unit == ChartUnit.KHZ_WHOLE_MHZ -> 0
             unit == ChartUnit.KHZ -> if (div == 1_000_000.0) 3 else if (step < 1) 2 else 0
             step >= 1 -> 0
             step >= 0.1 -> 1
@@ -236,7 +240,13 @@ object ChartMath {
         if (v.isNaN()) return "—"
         val (div, suffix) = scaleFor(unit, abs(v))
         val x = v / div
-        val decimals = when { unit == ChartUnit.PERCENT -> if (x < 10) 1 else 0; abs(x) >= 100 -> 0; abs(x) >= 10 -> 1; else -> 2 }
+        val decimals = when {
+            unit == ChartUnit.KHZ_WHOLE_MHZ -> 0
+            unit == ChartUnit.PERCENT -> if (x < 10) 1 else 0
+            abs(x) >= 100 -> 0
+            abs(x) >= 10 -> 1
+            else -> 2
+        }
         return String.format(Locale.US, "%.${decimals}f%s", x, suffix)
     }
 }
