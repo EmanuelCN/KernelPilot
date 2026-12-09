@@ -49,7 +49,7 @@ internal fun AccentSelection(selected: Accent, dynamic: Boolean, onSelect: (Acce
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                    Text(stringResource(R.string.accent_color), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.accent_color), style = MaterialTheme.typography.bodyLarge)
                     Text(
                         stringResource(R.string.accent_color_summary, name),
                         style = MaterialTheme.typography.bodyMedium,

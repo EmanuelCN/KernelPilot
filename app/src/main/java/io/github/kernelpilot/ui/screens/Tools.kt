@@ -372,7 +372,8 @@ fun SettingsScreen() {
                     FilledTonalButton(onClick = { confirmClear = true }, enabled = savedCount != 0,
                         modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes()) {
                         Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp))
-                        Text(stringResource(R.string.clear_boot_settings), Modifier.padding(start = Space.s))
+                        Text(stringResource(R.string.clear_boot_settings), Modifier.padding(start = Space.s),
+                            style = MaterialTheme.typography.bodyLarge)
                     }
                 })
             }
@@ -454,7 +455,7 @@ private fun ThemeSelection(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
             val rows = if (maxWidth < 288.dp * LocalDensity.current.fontScale) ThemeMode.entries.chunked(2)
                 else listOf(ThemeMode.entries)
             Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Text(stringResource(R.string.theme), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.theme), style = MaterialTheme.typography.bodyLarge)
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                     for (modes in rows) {
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -479,7 +480,7 @@ private fun ThemeSelection(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                                         Icon(icon, null, Modifier.size(20.dp))
-                                        Text(stringResource(label), textAlign = TextAlign.Center)
+                                        Text(stringResource(label), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                                     }
                                 }
                             }
@@ -514,13 +515,13 @@ private fun SettingChoiceRow(index: Int, count: Int, label: Int, value: String, 
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth < 220.dp || LocalDensity.current.fontScale > 1.25f) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                    Text(labelText)
+                    Text(labelText, style = MaterialTheme.typography.bodyLarge)
                     Text(value, style = style, color = color)
                 }
             } else {
                 val valueWidth = maxWidth * 0.45f
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
-                    Text(labelText, Modifier.weight(1f), style = style)
+                    Text(labelText, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                     Text(value, Modifier.widthIn(max = valueWidth),
                         style = style, color = color, textAlign = TextAlign.End)
                 }
@@ -536,13 +537,13 @@ private fun TemperatureSetting(fahrenheit: Boolean, onSelect: (Boolean) -> Unit)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth < 220.dp || LocalDensity.current.fontScale > 1.4f) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    Text(label)
+                    Text(label, style = MaterialTheme.typography.bodyLarge)
                     TemperatureUnits(fahrenheit, onSelect)
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Text(label, Modifier.weight(1f))
+                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                     TemperatureUnits(fahrenheit, onSelect)
                 }
             }
@@ -559,7 +560,8 @@ private fun TemperatureUnits(fahrenheit: Boolean, onSelect: (Boolean) -> Unit) {
             shapes = if (f) ButtonGroupDefaults.connectedTrailingButtonShapes() else ButtonGroupDefaults.connectedLeadingButtonShapes(),
             contentPadding = PaddingValues(horizontal = Space.s),
         ) {
-            Text(stringResource(if (f) R.string.settings_unit_f else R.string.settings_unit_c))
+            Text(stringResource(if (f) R.string.settings_unit_f else R.string.settings_unit_c),
+                style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -571,10 +573,10 @@ private fun BootMetric(value: String, label: String, modifier: Modifier, onClick
     val content: @Composable () -> Unit = {
         Column(Modifier.padding(Space.s), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(value, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                 if (onClick != null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp))
             }
-            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (onClick == null) Surface(modifier, shape, color, content = content)
@@ -598,8 +600,8 @@ private fun BackupTile(
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             Icon(icon, null, Modifier.size(20.dp))
-            Text(stringResource(label), style = MaterialTheme.typography.titleSmall)
-            Text(stringResource(supporting), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(label), style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(supporting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
