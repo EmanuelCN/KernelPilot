@@ -8,6 +8,8 @@ import android.os.SystemClock
 import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.io.ReadIssue
 import io.github.kernelpilot.core.parse.Parse
+import io.github.kernelpilot.core.shell.Lane
+import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.kernel.CpuTopology
@@ -16,6 +18,7 @@ import io.github.kernelpilot.kernel.GpuAdapter
 import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.kernel.Processes
 import io.github.kernelpilot.kernel.Thermal
+import io.github.kernelpilot.kernel.Ufs
 import io.github.kernelpilot.kernel.Wakelocks
 import io.github.kernelpilot.monitor.SamplingDemand.Companion.DETAILS
 import io.github.kernelpilot.monitor.SamplingDemand.Companion.HISTORY
@@ -135,6 +138,7 @@ data class BusSample(
     internal val nodes: Bus.Nodes? = null,
 )
 data class IoSample(val busy: Float?, val readBps: Double?, val writeBps: Double?, val readHistory: Series, val writeHistory: Series)
+internal data class UfsSample(val device: String, val clockKhz: Long, val maxKhz: Long?, val history: Series)
 data class ThermalSample(val zones: List<ThermalReading>)
 
 data class ThermalReading(val zone: Thermal.Zone, val celsius: Float?, val raw: Int? = null)
@@ -225,6 +229,7 @@ class Monitor(
         busResolved = false
         gpuMisses = 0
         busMisses = 0
+        ufsResolvedAt = -PROVIDER_RETRY_MS
         zones = null
         ioDevs = null
         cpuTemperatureReader.invalidate()
@@ -533,6 +538,45 @@ class Monitor(
     val bus = busStream.graphs
     internal val busReadings = busStream.readings()
     internal val busCurrentReadings = busStream.readings(READ)
+
+    private val ufsMutex = Mutex()
+    private var ufsHosts = emptyList<Ufs.Host>()
+    private var ufsWasRoot = false
+    @Volatile private var ufsResolvedAt = -PROVIDER_RETRY_MS
+
+    internal suspend fun ufsHosts(): List<Ufs.Host> = ufsMutex.withLock {
+        val root = io.priv.isRoot
+        val now = SystemClock.elapsedRealtime()
+        if (ufsWasRoot != root || now - ufsResolvedAt >= PROVIDER_RETRY_MS) {
+            ufsHosts = onLane(Lane.DISCOVERY) { Ufs.discover(io) }
+            ufsWasRoot = root
+            ufsResolvedAt = now
+        }
+        ufsHosts
+    }
+
+    private val ufsRings = HashMap<String, Ring>()
+    private val ufsStream = stream(demand = READ, onResume = ufsRings::clear) { demand ->
+        val hosts = ufsHosts()
+        val details = demand and DETAILS != 0
+        val paths = hosts.flatMap { host ->
+            val clock = host.clock ?: return@flatMap emptyList()
+            listOfNotNull(clock, host.maxClock.takeIf { details })
+        }
+        val values = reads.read(paths)
+        val now = SystemClock.elapsedRealtime()
+        val graph = demand and HISTORY != 0
+        ufsRings.keys.retainAll(hosts.map { it.dir }.toSet())
+        hosts.mapNotNull { host ->
+            val clock = host.clock ?: return@mapNotNull null
+            val khz = Ufs.clockKhz(values[clock])
+            val ring = ufsRings.getOrPut(host.dir) { Ring(60) }
+            ring.add(now, khz?.toFloat() ?: Float.NaN, intervalMs.value)
+            khz?.let { UfsSample(host.device, it, Ufs.clockKhz(values[host.maxClock]), ring.published(graph)) }
+        }
+    }
+    internal val ufs = ufsStream.graphs
+    internal val ufsReadings = ufsStream.readings(READ or DETAILS)
 
     // ---- I/O ----
     private var prevIo: Pair<Long, Map<String, Parse.BlockStat>>? = null

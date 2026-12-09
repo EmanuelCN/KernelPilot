@@ -206,6 +206,7 @@
     <string name="tab_ram">RAM</string>
     <string name="tab_zram">ZRAM</string>
     <string name="tab_ddr">DDR</string>
+    <string name="tab_memory_hw">Memory HW</string>
     <string name="tab_io">I/O</string>
     <string name="tab_wakelocks">Wakelocks</string>
     <string name="tab_thermal">Thermal zones</string>
@@ -1132,6 +1133,10 @@
     <string name="devfreq_maximum">Devfreq max</string>
     <string name="clusters_max_freq">Clusters max freq</string>
     <string name="memory_interconnect">Memory hardware</string>
+    <string name="dashboard_ufs">UFS</string>
+    <string name="dashboard_ufs_device">UFS (%1$s)</string>
+    <string name="ufs_clock">UFS clock</string>
+    <string name="ufs_clock_device">UFS clock (%1$s)</string>
     <string name="ddr_clock_vote">DDR vote</string>
     <string name="llcc_clock_vote">LLCC vote</string>
     <string name="llcc_bandwidth_vote">LLCC bandwidth vote</string>

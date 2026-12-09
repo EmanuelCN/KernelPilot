@@ -10,7 +10,7 @@ internal enum class SearchCategory(val title: Int, val description: Int) {
     CPU(R.string.tab_cpu, R.string.search_cpu_summary),
     GPU(R.string.tab_gpu, R.string.search_gpu_summary),
     MEMORY(R.string.tab_memory, R.string.search_memory_summary),
-    BUS(R.string.tab_ddr, R.string.search_bus_summary),
+    BUS(R.string.tab_memory_hw, R.string.search_bus_summary),
     SCHEDULER(R.string.tab_scheduler, R.string.search_scheduler_summary),
     IO(R.string.tab_io, R.string.search_io_summary),
     MISC(R.string.tab_misc, R.string.search_misc_summary),

@@ -22,6 +22,7 @@ import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.SettingsBackup
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Bus
+import io.github.kernelpilot.kernel.Ufs
 import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.kernel.CpuTopology
@@ -225,6 +226,9 @@ class AppGraph(context: Context) {
         TunableSpec("custom:$path", path, label, ValueKind.TEXT, "Custom tunables", order = 900,
             deferred = true, allowBoot = false)
 
+    internal suspend fun memoryHardwareSpecs(): List<TunableSpec> =
+        Bus.specs(io, monitor.busNodes()) + Ufs.specs(io, monitor.ufsHosts())
+
     /**
      * Every setting the app can persist, freshly discovered on the running kernel. Boot apply and
      * profiles resolve saved ids against this list; ids that no longer resolve are skipped.
@@ -236,7 +240,7 @@ class AppGraph(context: Context) {
         list += Cpu.hotplugSpecs(io, t)
         list += Cpu.coreCtlSpecs(io, t)
         list += Gpu.controlSpecs(io, monitor.gpuNodes())
-        list += Bus.specs(io, monitor.busNodes())
+        list += memoryHardwareSpecs()
         io.list("/sys/block").forEach { d ->
             val scheduler = Block.ioschedSpecs(io, d)
             list += Block.schedulerIfPresent(io, d)

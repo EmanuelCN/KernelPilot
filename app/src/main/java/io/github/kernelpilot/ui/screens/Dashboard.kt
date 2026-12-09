@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -93,6 +94,7 @@ import io.github.kernelpilot.kernel.PowerSupply
 import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.monitor.BusSample
+import io.github.kernelpilot.monitor.UfsSample
 import io.github.kernelpilot.monitor.CpuSample
 import io.github.kernelpilot.monitor.GpuSample
 import io.github.kernelpilot.monitor.SwapKind
@@ -198,6 +200,7 @@ private class DashboardModel : ViewModel() {
     val memory = graph.monitor.memoryReadings.retainLatest(graph.monitor.memory)
     val swaps = graph.monitor.swapReadings.retainLatest(graph.monitor.swaps)
     val bus = graph.monitor.busReadings.retainLatest(graph.monitor.bus)
+    val ufs = graph.monitor.ufsReadings.retainLatest(graph.monitor.ufs)
 }
 
 @Composable
@@ -250,12 +253,14 @@ fun DashboardScreen() {
     val batteryFacts by remember(facts) { derivedStateOf { facts.value.battery } }
     val busNodes by produceState(graph.monitor.cachedBusNodes(), root) { value = graph.monitor.busNodes() }
     val interconnect = busNodes?.takeIf { it.hasReadings }
+    val ufs = samples.ufs.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
+    val hasUfs by remember(ufs) { derivedStateOf { !ufs.value.isNullOrEmpty() } }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val cpuSettings = KernelSection(KernelPage.CPU)
     val gpuSettings = KernelSection(KernelPage.GPU)
     val memorySettings = KernelSection(KernelPage.MEMORY)
-    val ddrSettings = KernelSection(KernelPage.DDR)
+    val memoryHardwareSettings = KernelSection(KernelPage.DDR)
     val scheme = MaterialTheme.motionScheme
     val direction = LocalLayoutDirection.current
 
@@ -337,16 +342,18 @@ fun DashboardScreen() {
                         MemoryReadings(ram, mem == null, zramUse)
                     }
                 }
-                if (interconnect != null) item("ddr", contentType = "dashboard_card") {
+                if (interconnect != null || hasUfs) item("ddr", contentType = "dashboard_card") {
                     val bus by samples.bus.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-                    val onClick = if (interconnect.cur != null || interconnect.qualcomm.isNotEmpty()) ({ navigate(ddrSettings) }) else null
+                    val onClick = if (hasUfs || interconnect?.cur != null || !interconnect?.qualcomm.isNullOrEmpty()) {
+                        { navigate(memoryHardwareSettings) }
+                    } else null
                     DashboardCard(
                         title = R.string.memory_interconnect,
                         icon = Icons.Rounded.Layers,
-                        modifier = if (onClick != null) Modifier.sharedContainer(ddrSettings, dashboardCard = true) else Modifier,
+                        modifier = if (onClick != null) Modifier.sharedContainer(memoryHardwareSettings, dashboardCard = true) else Modifier,
                         onClick = onClick,
                     ) {
-                        InterconnectReadings(interconnect, bus)
+                        InterconnectReadings(interconnect, bus, ufs.value.orEmpty())
                     }
                 }
                 item("battery", contentType = "dashboard_card") {
@@ -727,18 +734,18 @@ private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier.fillM
 }
 
 private data class InterconnectReading(
-    val name: Int,
+    val name: String,
     val liveHeading: Int,
     val maximumHeading: Int?,
     val live: String,
-    val maximum: String,
+    val maximum: String?,
 )
 
 @Composable
-private fun InterconnectReadings(nodes: Bus.Nodes, bus: BusSample?) {
+private fun InterconnectReadings(nodes: Bus.Nodes?, bus: BusSample?, ufs: List<UfsSample>) {
     // Discovery defines the rows and headings even when a sample temporarily lacks a reading.
     val rows = buildList {
-        if (nodes.hasPrimaryReading) {
+        if (nodes?.hasPrimaryReading == true) {
             val liveHeading = when {
                 nodes.dataRatePath != null -> R.string.dram_transfer_rate
                 nodes.isBandwidth -> R.string.ddr_bandwidth_vote
@@ -760,9 +767,9 @@ private fun InterconnectReadings(nodes: Bus.Nodes, bus: BusSample?) {
             val maximum = if (nodes.isBandwidth) max?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else Format.mhzFromKhz(max, exact = true)
             val name = if (nodes.isVote) R.string.tab_ddr else nodes.memoryTabLabel()
-            add(InterconnectReading(name, liveHeading, maximumHeading, live, maximum))
+            add(InterconnectReading(stringResource(name), liveHeading, maximumHeading, live, maximum))
         }
-        nodes.clocks.forEach { clock ->
+        nodes?.clocks.orEmpty().forEach { clock ->
             val name = when (clock.domain) {
                 Bus.ClockDomain.LLCC -> R.string.dashboard_llcc
                 Bus.ClockDomain.L3 -> R.string.dashboard_l3
@@ -777,11 +784,17 @@ private fun InterconnectReadings(nodes: Bus.Nodes, bus: BusSample?) {
             }
             val maximumHeading = if (clock.bandwidth) R.string.dashboard_max_bandwidth else R.string.dashboard_max_freq
             val live = bus?.clocks?.get(clock.domain)
-            add(InterconnectReading(name, liveHeading, maximumHeading.takeIf { clock.maxKhz != null },
+            add(InterconnectReading(stringResource(name), liveHeading, maximumHeading.takeIf { clock.maxKhz != null },
                 if (clock.bandwidth) live?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else Format.mhzFromKhz(live, exact = true),
                 if (clock.bandwidth) clock.maxKhz?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else Format.mhzFromKhz(clock.maxKhz, exact = true)))
+        }
+        ufs.forEach { drive ->
+            val name = if (ufs.size > 1) stringResource(R.string.dashboard_ufs_device, drive.device)
+                else stringResource(R.string.dashboard_ufs)
+            add(InterconnectReading(name, R.string.dashboard_vote, R.string.dashboard_max_freq.takeIf { drive.maxKhz != null },
+                Format.mhzFromKhz(drive.clockKhz, exact = true), drive.maxKhz?.let { Format.mhzFromKhz(it, exact = true) }))
         }
     }
     InterconnectTable(rows)
@@ -813,7 +826,7 @@ private fun InterconnectTable(rows: List<InterconnectReading>) {
                 horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap),
             ) {
                 DashboardText(
-                    stringResource(reading.name),
+                    reading.name,
                     Modifier.weight(1f).alignByBaseline(),
                     style = DashboardLayout.value.copy(fontWeight = FontWeight.Medium),
                     color = colors.onSurface,
@@ -824,7 +837,9 @@ private fun InterconnectTable(rows: List<InterconnectReading>) {
                     Modifier.weight(1f).alignByBaseline(),
                     emphasized = reading.live != "—",
                 )
-                if (maximumHeading != null) {
+                if (maximumHeading != null && reading.maximum == null) {
+                    Spacer(Modifier.weight(1f))
+                } else if (maximumHeading != null) {
                     InterconnectCell(
                         reading.maximum.takeIf { reading.maximumHeading != null } ?: "—",
                         reading.maximumHeading.takeIf { maximumHeadings.size > 1 },

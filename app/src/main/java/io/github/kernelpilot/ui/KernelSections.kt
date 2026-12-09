@@ -2,7 +2,6 @@ package io.github.kernelpilot.ui
 
 import io.github.kernelpilot.AppGraph
 import io.github.kernelpilot.kernel.Block
-import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.kernel.Eem
@@ -22,7 +21,7 @@ internal suspend fun AppGraph.kernelSectionSpecs(section: String): List<TunableS
     section == "cgroups" -> Cgroups.specs(io, Cgroups.Category.CPUSETS)
     section == "gpu" -> Gpu.controlSpecs(io, monitor.gpuNodes())
     section == "mem" -> Memory.specs(io)
-    section == "ddr" -> Bus.specs(io, monitor.busNodes())
+    section == "ddr" -> memoryHardwareSpecs()
     section == "sched" -> Sched.specs(io) + Cgroups.schedulerSpecs(io)
     section == "misc" -> Misc.specs(io, KernelInfo.atLeast(5, 18))
     section == "eem" -> Eem.specs(io)

@@ -969,18 +969,16 @@ internal fun Bus.Nodes?.memoryTabLabel(): Int = when {
 }
 
 @Composable
-internal fun memoryTabLabel(): Int {
-    val app = graph
-    val root by app.priv.state.collectAsStateWithLifecycle()
-    val bus by produceState(app.monitor.cachedBusNodes(), app, root) { value = app.monitor.busNodes() }
-    return bus.memoryTabLabel()
-}
+internal fun ufsClockLabel(device: String, multiple: Boolean): String =
+    if (multiple) stringResource(R.string.ufs_clock_device, device) else stringResource(R.string.ufs_clock)
 
 @Composable
 private fun DramIoTab() {
     val monitor = graph.monitor
     val busReading by monitor.bus.collectReading()
     val storage by monitor.blockIo.collectMonitorSample()
+    val ufsSample by monitor.ufs.collectMonitorSample()
+    val ufs = ufsSample.orEmpty()
     val bus = busReading?.value
     val nodes = bus?.nodes
     val window = windowMs()
@@ -988,7 +986,7 @@ private fun DramIoTab() {
     val frequency = stringResource(R.string.frequency)
     val read = stringResource(R.string.read_speed)
     val write = stringResource(R.string.write_speed)
-    if (busReading == null && storage == null) { Loading(); return }
+    if (busReading == null && storage == null && ufs.isEmpty()) { Loading(); return }
     val hasBus = nodes?.hasPrimaryReading == true
     val domains = bus?.clockHistories?.keys.orEmpty()
     val hasStorage = storage?.readBps != null || storage?.writeBps != null
@@ -996,6 +994,7 @@ private fun DramIoTab() {
     val searchPosition = if (target == null) -1 else buildList {
         if (hasBus) add("bus")
         domains.forEach { add(it.name) }
+        ufs.forEach { add("ufs.${it.device}") }
         if (hasStorage) add("storage")
     }.indexOf(target)
     MonitorGrid(searchPosition = searchPosition) {
@@ -1054,6 +1053,11 @@ private fun DramIoTab() {
                     }), unit, window, details, min = min.takeUnless { bandwidth }, max = max.takeUnless { bandwidth }, anchor = domain.name)
             }
         }
+        items(ufs, key = { "ufs.${it.device}" }, contentType = { "metric_chart" }) { drive ->
+            val title = ufsClockLabel(drive.device, ufs.size > 1)
+            MetricChartCard(title, Format.mhzFromKhz(drive.clockKhz, exact = true), listOf(line(frequency) { drive.history }),
+                ChartUnit.KHZ, window, emptyList(), anchor = "ufs.${drive.device}")
+        }
         if (hasStorage) item("storage", contentType = "metric_chart") {
             val rate = (storage?.readBps ?: 0.0) + (storage?.writeBps ?: 0.0)
             MetricChartCard(stringResource(R.string.chart_io), ChartMath.format(ChartUnit.BYTES_PER_SEC, rate),
@@ -1067,7 +1071,7 @@ private fun DramIoTab() {
                     GraphDetail(write, ChartMath.format(ChartUnit.BYTES_PER_SEC, storage?.writeBps ?: Double.NaN))),
                 floor = 64.0 * 1024, anchor = "storage")
         }
-        if (busReading != null && !hasBus && domains.isEmpty() && !hasStorage) item("empty", contentType = "notice") {
+        if (busReading != null && !hasBus && domains.isEmpty() && !hasStorage && ufs.isEmpty()) item("empty", contentType = "notice") {
             Text(stringResource(R.string.not_available_device), Modifier.padding(Space.m))
         }
     }

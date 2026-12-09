@@ -57,8 +57,8 @@ internal val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
     KernelPage.GPU to R.string.tab_gpu,
     KernelPage.DISPLAY to R.string.tab_display,
-    KernelPage.DDR to R.string.tab_ddr,
     KernelPage.IO to R.string.tab_io,
+    KernelPage.DDR to R.string.tab_memory_hw,
     KernelPage.MEMORY to R.string.tab_memory,
     KernelPage.SCHEDULER to R.string.tab_scheduler,
     KernelPage.MISC to R.string.tab_misc,
@@ -67,11 +67,10 @@ internal val kernelTabs = listOf(
 
 @Composable
 fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = KernelPage.CPU) {
-    val memoryLabel = memoryTabLabel()
     val initialPage = kernelTabs.indexOfFirst { it.first == initialTab }.coerceAtLeast(0)
     val pager = rememberPagerState(initialPage = initialPage) { kernelTabs.size }
     ScreenScaffold(modifier = modifier, belowBar = {
-        ExpressiveTabs(pager, kernelTabs.map { (page, label) -> if (page == KernelPage.DDR) memoryLabel else label })
+        ExpressiveTabs(pager, kernelTabs.map { it.second })
     }) { pad ->
         val inner = PaddingValues(bottom = pad.calculateBottomPadding())
         HorizontalPager(pager, Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize(), key = { kernelTabs[it].first }) { page ->
@@ -83,7 +82,7 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
                 when (kernelTabs[page].first) {
                     KernelPage.CPU -> CpuSettingsTab(inner)
                     KernelPage.GPU -> GpuSettingsTab(inner)
-                    KernelPage.DDR -> DdrTab(inner)
+                    KernelPage.DDR -> MemoryHardwareTab(inner)
                     KernelPage.IO -> IoTab(inner)
                     KernelPage.MEMORY -> {
                         val vm = viewModel(key = "mem") {
@@ -217,9 +216,21 @@ fun SchedulerTunablesScreen(group: String) {
 }
 
 @Composable
-private fun DdrTab(padding: PaddingValues) {
+private fun MemoryHardwareTab(padding: PaddingValues) {
     val vm = viewModel(key = "ddr") { TunablesViewModel("ddr") { graph.kernelSectionSpecs("ddr") } }
-    TunableList(vm, padding)
+    val state by vm.state.collectAsStateWithLifecycle()
+    val items = remember(state.items) {
+        val settings = state.items
+        if (settings.none { it.spec.id.startsWith("ufs:") }) settings
+        else settings.sortedBy {
+            when {
+                it.spec.id.startsWith("ufs:") -> 0
+                it.spec.group == "DDR" -> 1
+                else -> 2
+            }
+        }
+    }
+    TunableList(vm, padding, visible = items)
 }
 
 @Composable
