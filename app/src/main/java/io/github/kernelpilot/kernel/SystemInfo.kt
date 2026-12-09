@@ -77,12 +77,25 @@ object KernelInfo {
     private val versionToken = Regex("""^(?:Linux version\s+)?(\d+\.\d+\S*)""", RegexOption.IGNORE_CASE)
     private val buildSuffix = Regex("""-(?:g[0-9a-f]{7,}|ab\d+|dirty)(?=-|$)""", RegexOption.IGNORE_CASE)
     private val toolVersion = Regex("""\b(clang|LLD)(?:\s+version)?\s+(\d+(?:\.\d+)+(?:[-.]rc\d+)?)""", RegexOption.IGNORE_CASE)
+    private const val buildWeekday = """(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+)?"""
+    private const val buildMonth = """(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"""
+    private const val buildClock = """\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?"""
+    private const val buildOffset = """[+-]\d{2}(?::?\d{2})?"""
+    private const val buildZone = """(?:[A-Z]{1,6}(?:$buildOffset)?|$buildOffset)"""
+
+    // The trailing stamp is build-defined. Match complete dates without reading compiler or release tags as dates.
     private val linuxBuildStamp = Regex(
-        """\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+""" +
-            """(\d{2}:\d{2}:\d{2})(?:\s+([A-Z]{2,6}|[+-]\d{2}:?\d{2}))?\s+(\d{4})\s*$"""
+        """\s$buildWeekday($buildMonth)\s+(\d{1,2})\s+($buildClock(?:\s+[AP]M)?)""" +
+            """(?:\s+($buildZone))?\s+(\d{4})(?:\s+($buildZone))?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val rfcBuildStamp = Regex(
+        """\s$buildWeekday(\d{1,2})\s+($buildMonth)\s+(\d{4})\s+($buildClock)(?:\s+($buildZone))?$""",
+        RegexOption.IGNORE_CASE,
     )
     private val isoBuildStamp = Regex(
-        """\b(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?)?\s*$"""
+        """\s(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)($buildClock)(?:\s*($buildZone))?)?$""",
+        RegexOption.IGNORE_CASE,
     )
 
     data class BuildDetails(
@@ -100,14 +113,24 @@ object KernelInfo {
         val metadata = text.substring(version.range.last + 1)
         val tools = toolVersion.findAll(metadata).associateBy { it.groupValues[1].lowercase() }
         val clang = tools["clang"]
-        val compiledOn = linuxBuildStamp.find(metadata)?.destructured?.let { (month, day, time, zone, year) ->
-            "$month $day, $year\n$time $zone".trimEnd()
-        } ?: isoBuildStamp.find(metadata)?.destructured?.let { (date, time, zone) ->
-            if (time.isEmpty()) date else "$date\n$time ${if (zone == "Z") "UTC" else zone}".trimEnd()
-        }
-        return BuildDetails(release, clang?.groupValues?.get(2), tools["lld"]?.groupValues?.get(2), compiledOn,
+        return BuildDetails(release, clang?.groupValues?.get(2), tools["lld"]?.groupValues?.get(2), buildTimestamp(metadata),
             clang?.let { clangName(metadata, it.range.first) })
     }
+
+    private fun buildTimestamp(metadata: String): String? {
+        linuxBuildStamp.find(metadata)?.destructured?.let { (month, day, time, zone, year, trailingZone) ->
+            return formatBuildTimestamp("$month $day, $year", time, zone.ifEmpty { trailingZone })
+        }
+        rfcBuildStamp.find(metadata)?.destructured?.let { (day, month, year, time, zone) ->
+            return formatBuildTimestamp("$month $day, $year", time, zone)
+        }
+        return isoBuildStamp.find(metadata)?.destructured?.let { (date, time, zone) ->
+            formatBuildTimestamp(date, time, zone)
+        }
+    }
+
+    private fun formatBuildTimestamp(date: String, time: String, zone: String): String =
+        if (time.isEmpty()) date else "$date\n$time ${if (zone.equals("Z", ignoreCase = true)) "UTC" else zone}".trimEnd()
 
     private fun clangName(metadata: String, start: Int): String? {
         // Android Clang can put build flags in parentheses between the distribution and "clang".

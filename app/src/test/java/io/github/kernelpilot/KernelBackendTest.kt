@@ -706,6 +706,27 @@ class KernelBackendTest {
             KernelInfo.buildDetails("Linux version 6.6.90 #1 2026-11-25"))
     }
 
+    @Test fun dashboardKernelDetailsAcceptCommonBuildTimestampFormats() {
+        val scarlet = "Linux version 5.4.305-openela-Scarlet-v8.0-beta1-112648-g59ac5beae4df " +
+            "(Tashar@Nebula) (Neutron clang version 24.0.0git, Neutron LLD 24.0.0) #1 SMP PREEMPT Tue Dec 8 18:12:51 +06 2026"
+        assertEquals("Dec 8, 2026\n18:12:51 +06", KernelInfo.buildDetails(scarlet).compiledOn)
+
+        val stamps = listOf(
+            "Tue Dec  8 18:12:51 +0600 2026" to "Dec 8, 2026\n18:12:51 +0600",
+            "Tue Dec 8 18:12:51 -03:30 2026" to "Dec 8, 2026\n18:12:51 -03:30",
+            "Tue Dec 8 18:12:51 2026 UTC" to "Dec 8, 2026\n18:12:51 UTC",
+            "Dec 8 6:12:51 PM GMT+06 2026" to "Dec 8, 2026\n6:12:51 PM GMT+06",
+            "Tue, 8 Dec 2026 18:12:51 +0600" to "Dec 8, 2026\n18:12:51 +0600",
+            "2026-12-08T18:12:51.123+06" to "2026-12-08\n18:12:51.123 +06",
+            "2026-12-08 18:12:51 UTC" to "2026-12-08\n18:12:51 UTC",
+        )
+        for ((stamp, expected) in stamps) {
+            assertEquals(stamp, expected, KernelInfo.buildDetails("Linux version 6.6.90 #1 $stamp").compiledOn)
+        }
+        assertNull(KernelInfo.buildDetails("Linux version 6.6.90 #1 SMP PREEMPT Tue Dec 8 18:12:51 +06").compiledOn)
+        assertNull(KernelInfo.buildDetails("Linux version 6.6.90 (clang version 19.0.1 2026-12-08) #1").compiledOn)
+    }
+
     @Test fun rootRevokedMidSession() = runTest {
         sm8550()
         val shell = HostShell()
