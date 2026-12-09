@@ -155,12 +155,20 @@ private fun Route?.isBatteryDestination() = when (this) {
 }
 
 @Composable
-internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpened: () -> Unit) {
+internal fun AppShell(
+    start: Route,
+    overlayMenu: OverlayTile?,
+    onOverlayMenuOpened: () -> Unit,
+    homeMenu: ShortcutDestination?,
+    onHomeMenuOpened: () -> Unit,
+) {
     val initialStack = remember {
         when (overlayMenu) {
             OverlayTile.PERF_MON -> arrayOf<NavKey>(Dashboard, LiveMonitor)
             OverlayTile.RECORDING -> arrayOf<NavKey>(Dashboard, LiveMonitor, PerformanceRecording)
-            null -> if (start == Dashboard) arrayOf<NavKey>(Dashboard) else arrayOf(Dashboard, start)
+            null -> if (homeMenu != null) {
+                listOfNotNull<NavKey>(Dashboard, homeMenu.parent, homeMenu.route.takeUnless { it == Dashboard }).toTypedArray()
+            } else if (start == Dashboard) arrayOf<NavKey>(Dashboard) else arrayOf(Dashboard, start)
         }
     }
     val backStack = rememberNavBackStack(*initialStack)
@@ -280,6 +288,16 @@ internal fun AppShell(start: Route, overlayMenu: OverlayTile?, onOverlayMenuOpen
     }
     val navigate: (Route) -> Unit = { open(it, fromToolbar = false) }
     val openFromToolbar: (Route) -> Unit = { route -> open(route, fromToolbar = true) }
+    LaunchedEffect(homeMenu) {
+        if (homeMenu != null) {
+            homeMenu.parent?.let { parent ->
+                if (homeMenu.route != backStack.lastOrNull()?.destination() ||
+                    parent != backStack.getOrNull(backStack.lastIndex - 1)?.destination()) navigate(parent)
+            }
+            navigate(homeMenu.route)
+            onHomeMenuOpened()
+        }
+    }
     LaunchedEffect(overlayMenu) {
         when (overlayMenu) {
             OverlayTile.PERF_MON -> navigate(LiveMonitor)

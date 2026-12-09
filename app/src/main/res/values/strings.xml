@@ -28,6 +28,8 @@
     <string name="nav_props">Build.prop editor</string>
     <string name="nav_settings">Settings</string>
     <string name="shortcut_destination">Shortcut destination</string>
+    <string name="home_shortcut_add">Add home-screen shortcut</string>
+    <string name="home_shortcut_unavailable">This launcher could not add the shortcut.</string>
     <string name="shortcut_submenu">%1$s / %2$s</string>
     <string name="open_shortcut">Open %1$s</string>
     <string name="display_rate_title">Display refresh rate</string>

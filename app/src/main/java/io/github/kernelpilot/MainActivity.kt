@@ -43,6 +43,9 @@ import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.ui.nav.AppShell
 import io.github.kernelpilot.ui.nav.Dashboard
+import io.github.kernelpilot.ui.nav.ShortcutDestination
+import io.github.kernelpilot.ui.nav.floatingShortcuts
+import io.github.kernelpilot.ui.nav.homeShortcut
 import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.theme.KernelTheme
 import io.github.kernelpilot.ui.theme.ThemeAppearance
@@ -90,6 +93,7 @@ class KernelPilotApp : Application() {
 
 class MainActivity : ComponentActivity() {
     private var overlayMenu by mutableStateOf<OverlayTile?>(null)
+    private var homeMenu by mutableStateOf<ShortcutDestination?>(null)
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -116,12 +120,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        OverlayTile.entries.firstOrNull { it.menuAction == intent.action }?.let { overlayMenu = it }
+        intent.homeShortcut()?.let {
+            overlayMenu = null
+            homeMenu = it
+        }
+        OverlayTile.entries.firstOrNull { it.menuAction == intent.action }?.let {
+            homeMenu = null
+            overlayMenu = it
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_OVERLAY_MENU, overlayMenu?.menuAction)
+        outState.putString("home_menu", homeMenu?.id)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -134,6 +146,8 @@ class MainActivity : ComponentActivity() {
         }
         val menuAction = if (savedInstanceState == null) intent.action else savedInstanceState.getString(STATE_OVERLAY_MENU)
         overlayMenu = OverlayTile.entries.firstOrNull { it.menuAction == menuAction }
+        homeMenu = if (savedInstanceState == null) intent.homeShortcut()
+            else floatingShortcuts.firstOrNull { it.id == savedInstanceState.getString("home_menu") }
         val decor = window.decorView
         val insets = WindowCompat.getInsetsController(window, decor)
         var firstFrameReady = false
@@ -193,7 +207,8 @@ class MainActivity : ComponentActivity() {
                     firstFrameReady = true
                 }
                 Surface(Modifier.fillMaxSize(), color = surface) {
-                    AppShell(startPages[start] ?: Dashboard, overlayMenu) { overlayMenu = null }
+                    AppShell(startPages[start] ?: Dashboard, overlayMenu, { overlayMenu = null },
+                        homeMenu, { homeMenu = null })
                 }
             }
         }
