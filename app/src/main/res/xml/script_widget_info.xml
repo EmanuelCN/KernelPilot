@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="io.github.kernelpilot.scripts.ScriptWidgetConfigActivity"
+    android:initialLayout="@layout/script_widget"
+    android:minHeight="48dp"
+    android:minWidth="64dp"
+    android:previewLayout="@layout/script_widget"
+    android:resizeMode="horizontal"
+    android:targetCellHeight="1"
+    android:targetCellWidth="2"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

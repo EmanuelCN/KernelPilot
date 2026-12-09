@@ -35,6 +35,7 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
     private val dir = File(context.filesDir, "scripts")
     private val legacyDir: File? get() = context.getExternalFilesDir(null)?.let { File(it, "scripts") }
     private val mutations = Mutex()
+    private val runningWidgets = mutableSetOf<Int>()
     private val _revision = MutableStateFlow(0)
     val revision = _revision.asStateFlow()
     private val _runningTiles = MutableStateFlow(emptySet<Int>())
@@ -95,6 +96,7 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
                 dest.delete()
                 error(context.getString(R.string.save_failed))
             }
+            ScriptWidget.reassign(context, source.name, dest.name)
         }
         dest
     }
@@ -110,6 +112,7 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
                 source.takeUnless(File::exists)?.let { dest.renameTo(it) }
                 throw e
             }
+            ScriptWidget.reassign(context, source.name, dest.name)
         }
     }
 
@@ -134,6 +137,7 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
             updateTiles(previous)
             error(context.getString(R.string.save_failed))
         }
+        ScriptWidget.reassign(context, file.name, null)
     }
 
     internal suspend fun initializeTiles() = editTiles {
@@ -415,6 +419,31 @@ class Scripts(private val context: Context, private val tiles: JsonStore<QuickTi
         val content = withContext(Dispatchers.IO) { runCatching { existing(filename).readText() }.getOrNull() }
             ?: return missing()
         return execute(content)
+    }
+
+    internal suspend fun assignWidget(id: Int, filename: String): Boolean = editTiles {
+        if (!available(filename) || !ScriptWidget.owns(context, id)) return@editTiles false
+        ScriptWidget.assign(context, id, filename)
+        true
+    }
+
+    internal suspend fun runWidget(id: Int, filename: String): ShellResult {
+        val content = mutations.withLock {
+            if (id in runningWidgets) return ShellResult(ShellResult.BUSY, emptyList(),
+                listOf(context.getString(R.string.script_widget_running)))
+            if (ScriptWidget.filename(context, id) != filename) return missing()
+            val body = withContext(Dispatchers.IO) { runCatching { existing(filename).readText() }.getOrNull() }
+                ?: return missing()
+            runningWidgets += id
+            body
+        }
+        return try {
+            execute(content)
+        } finally {
+            withContext(NonCancellable) {
+                mutations.withLock { runningWidgets -= id }
+            }
+        }
     }
 
     private fun missing() = ShellResult(1, emptyList(), listOf(context.getString(R.string.script_missing)))

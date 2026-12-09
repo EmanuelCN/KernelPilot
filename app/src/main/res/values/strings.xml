@@ -1373,6 +1373,10 @@
     <string name="edit_script">Edit script</string>
     <string name="script_name">Script name</string>
     <string name="script_missing">Script file unavailable</string>
+    <string name="script_widget">Run script</string>
+    <string name="script_widget_choose">Choose a script</string>
+    <string name="script_widget_run">Run %1$s</string>
+    <string name="script_widget_running">Running script…</string>
     <string name="script_too_large">Script exceeds the 1 MB limit</string>
     <string name="script_not_text">Choose a text file</string>
     <string name="script_invalid_name">Use up to 64 letters, digits, spaces, dots, dashes or underscores</string>
