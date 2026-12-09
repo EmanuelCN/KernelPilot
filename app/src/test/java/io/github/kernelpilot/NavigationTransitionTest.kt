@@ -15,12 +15,10 @@ import io.github.kernelpilot.ui.nav.BatteryApps
 import io.github.kernelpilot.ui.nav.BatteryMonitor
 import io.github.kernelpilot.ui.nav.Dashboard
 import io.github.kernelpilot.ui.nav.LiveMonitor
-import io.github.kernelpilot.ui.nav.ToolbarHandoff
 import io.github.kernelpilot.ui.nav.ToolbarRole
 import io.github.kernelpilot.ui.nav.ToolbarRoute
-import io.github.kernelpilot.ui.nav.opensFromToolbar
 import io.github.kernelpilot.ui.nav.returnsThroughToolbar
-import io.github.kernelpilot.ui.nav.toolbarRevealOutline
+import io.github.kernelpilot.ui.nav.toolbarReturnOutline
 import io.github.kernelpilot.ui.nav.toolbarRole
 import io.github.kernelpilot.ui.theme.Motion
 import io.github.kernelpilot.ui.theme.ReducedAppMotionScheme
@@ -34,9 +32,6 @@ import org.junit.Test
 class NavigationTransitionTest {
     private val battery = ToolbarRoute(BatteryMonitor)
     private val dock = Rect(42f, 2180f, 1038f, 2316f)
-    private val center = Rect(190f, 2185f, 890f, 2311f)
-    private fun handoff(key: ToolbarRoute) =
-        ToolbarHandoff(key, dock, source = Dashboard, center = center)
 
     @Test fun reducedNavigationKeepsBriefFadesAndBackLayerOrdering() {
         val scheme = ReducedAppMotionScheme()
@@ -64,15 +59,6 @@ class NavigationTransitionTest {
         assertTrue(motion.navigationPanelSpec(animationsDisabled = true) is SnapSpec)
     }
 
-    @Test fun toolbarTransformBelongsOnlyToTheNavigationThatOpenedTheEntry() {
-        assertTrue(opensFromToolbar(battery, handoff(battery)))
-        // Returning to it later (after a child, or with any other navigation in between) is not that navigation.
-        assertFalse(opensFromToolbar(battery, null))
-        assertFalse(opensFromToolbar(battery, handoff(ToolbarRoute(LiveMonitor))))
-        // Children and card-opened screens never carry a toolbar origin.
-        assertFalse(opensFromToolbar(null, handoff(battery)))
-    }
-
     @Test fun childScreensKeepTheirOwnTransitionsWhateverOpenedTheParent() {
         val stack = listOf(Dashboard, battery, BatteryApps)
         // The parent is covered by its child, not folded into the toolbar.
@@ -90,15 +76,15 @@ class NavigationTransitionTest {
         assertEquals(ToolbarRole.Closing, toolbarRole(battery, entering = false, handoff = battery, backStack = listOf(Dashboard, battery)))
         // Its pop is decided by the stack even while its transition still reports the old target.
         assertEquals(ToolbarRole.Closing, toolbarRole(battery, entering = true, handoff = null, backStack = listOf(Dashboard)))
-        // A pop during the forward handoff retains the matched source while reversing.
+        // A pop during the forward handoff still targets the dock.
         assertEquals(ToolbarRole.Closing, toolbarRole(battery, entering = false, handoff = battery, backStack = listOf(Dashboard)))
-        // Replaced by another toolbar destination: it stays put while the new one grows over it.
+        // Replaced by another toolbar destination: it does not fold into the dock.
         val live = ToolbarRoute(LiveMonitor)
         assertEquals(ToolbarRole.Held, toolbarRole(battery, entering = false, handoff = live, backStack = listOf(Dashboard, live)))
         assertEquals(ToolbarRole.Settled, toolbarRole(About, entering = true, handoff = null, backStack = listOf(Dashboard, About)))
     }
 
-    @Test fun canceledPredictiveBackKeepsItsApertureUntilTheEntrySettles() {
+    @Test fun canceledPredictiveBackKeepsItsDockTransformUntilTheEntrySettles() {
         assertTrue(returnsThroughToolbar(ToolbarRole.Closing, EnterExitState.Visible, inMotion = true))
         assertTrue(returnsThroughToolbar(ToolbarRole.Settled, EnterExitState.Visible, inMotion = true))
         assertFalse(returnsThroughToolbar(ToolbarRole.Settled, EnterExitState.Visible, inMotion = false))
@@ -106,26 +92,14 @@ class NavigationTransitionTest {
         assertFalse(returnsThroughToolbar(ToolbarRole.Held, EnterExitState.Visible, inMotion = true))
     }
 
-    @Test fun toolbarApertureStartsAtTheAnchorAndExpandsAtTheSameRateOnAllEdges() {
+    @Test fun returnSurfaceInterpolatesFromTheViewportToTheDock() {
         val viewport = Size(1080f, 2400f)
-        val start = toolbarRevealOutline(dock, viewport, 0f)
-        assertEquals(RoundRect(dock, CornerRadius(68f)), start)
-
-        val half = toolbarRevealOutline(dock, viewport, 0.5f)
-        val end = toolbarRevealOutline(dock, viewport, 1f)
-        val spread = dock.top - half.top
-        assertEquals(spread, dock.left - half.left, 1e-3f)
-        assertEquals(spread, half.right - dock.right, 1e-3f)
-        assertEquals(spread, half.bottom - dock.bottom, 1e-3f)
-        assertEquals(spread, half.top - end.top, 1e-3f)
-        assertEquals(start.topLeftCornerRadius.x + spread, half.topLeftCornerRadius.x, 1e-3f)
-        val dx = dock.left + 68f
-        val dy = dock.top + 68f
-        assertTrue(end.topLeftCornerRadius.x + 1e-3f >= kotlin.math.hypot(dx, dy))
-    }
-
-    @Test fun onlyExpandedToolbarSelectionsHaveSharedBounds() {
-        assertTrue(handoff(battery).isShared)
-        assertFalse(ToolbarHandoff(battery, dock, source = Dashboard).isShared)
+        assertEquals(RoundRect(Rect(0f, 0f, 1080f, 2400f), CornerRadius.Zero), toolbarReturnOutline(dock, viewport, 0f))
+        val half = toolbarReturnOutline(dock, viewport, 0.5f)
+        assertEquals(21f, half.left, 0f)
+        assertEquals(1090f, half.top, 0f)
+        assertEquals(1059f, half.right, 0f)
+        assertEquals(2358f, half.bottom, 0f)
+        assertEquals(RoundRect(dock, CornerRadius(68f)), toolbarReturnOutline(dock, viewport, 1f))
     }
 }

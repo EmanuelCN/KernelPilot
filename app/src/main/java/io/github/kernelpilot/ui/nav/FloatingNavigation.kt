@@ -1,5 +1,8 @@
 package io.github.kernelpilot.ui.nav
 
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.draw.drawWithContent
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -81,7 +84,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -97,8 +99,6 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -137,11 +137,10 @@ import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.ui.theme.motionFrameRate
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private data class Destination(val route: Route, val label: Int, val icon: ImageVector)
+internal data class Destination(val route: Route, val label: Int, val icon: ImageVector)
 
 // Three groups of four keep every row complete and every destination the same size.
 private val destinationGroups = listOf(
@@ -165,7 +164,7 @@ private val destinationGroups = listOf(
     ),
 )
 
-private val destinations = destinationGroups.flatMap { it.second }
+internal val destinations = destinationGroups.flatMap { it.second }
 internal val menuLabels = destinations.associate { it.route to it.label }
 internal val menuRoutes = menuLabels.keys
 internal val floatingNavigationColor: Color
@@ -184,7 +183,7 @@ internal fun navigationCornerRadius(expansion: Float): Dp = toolbarHeight / 2 - 
 
 internal enum class NavigationExpansion { Collapsed, Expanded }
 
-/** Dock and center-button positions are sampled only for navigation handoffs. */
+/** Dock bounds are sampled when a destination returns to the floating bar. */
 internal class ToolbarAnchor {
     internal var node: Modifier.Node? = null
 
@@ -229,33 +228,21 @@ internal fun FloatingNavigation(
     canGoBack: Boolean,
     canSearch: Boolean,
     onBack: () -> Unit,
-    onSearch: () -> Unit,
-    onShortcut: (Route) -> Unit,
     onDestination: (Route) -> Unit,
     toolbarAnchor: ToolbarAnchor,
-    centerButtonAnchor: ToolbarAnchor,
-    centerButtonLayer: GraphicsLayer,
-    selectingDestination: Boolean,
+    centerAnchor: ToolbarAnchor,
+    centerLayer: GraphicsLayer,
 ) {
     val current = destinations.firstOrNull { it.route == currentRoute } ?: destinations.first()
     val settings = graph.settings
-    val shortcut by remember(settings) {
-        settings.observe { prefs ->
-            if (prefs[Settings.floatingShortcutEnabled.key] == true) {
-                floatingShortcut(prefs[Settings.floatingShortcut.key] ?: Settings.floatingShortcut.default)
-            } else null
-        }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
+    val shortcutId by remember(settings) { settings.flow(Settings.floatingShortcut) }
+        .collectAsStateWithLifecycle(graph.settingsSnapshot.value?.get(Settings.floatingShortcut.key) ?: Settings.floatingShortcut.default)
+    val shortcut = remember(shortcutId) { floatingShortcut(shortcutId) }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val appearance = LocalThemeAppearance.current
     val reduced = LocalReducedMotion.current
     val visible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
-    val recordCenter = if (visible || selectingDestination) Modifier.drawWithContent {
-        centerButtonLayer.record { this@drawWithContent.drawContent() }
-        drawLayer(centerButtonLayer)
-    } else Modifier
-    val closesMenuOnBack = visible && !selectingDestination
     val moving by remember(panel) {
         derivedStateOf { panel.isAnimationRunning || panel.expansion.let { it > 0f && it < 1f } }
     }
@@ -374,7 +361,7 @@ internal fun FloatingNavigation(
                                         .background(colors.outline, RoundedCornerShape(50)))
                                 }
                                 DestinationGrid(
-                                    currentRoute, menuReady, onDestination,
+                                    currentRoute, menuReady, canSearch, onDestination,
                                     Modifier.fillMaxWidth().nestedScroll(menuScroll).verticalScroll(scroll)
                                         .selectableGroup().padding(start = Space.s, end = Space.s, bottom = Space.xs),
                                 )
@@ -393,7 +380,7 @@ internal fun FloatingNavigation(
                             })
                         }
                         val revealed = (distance * panel.expansion).roundToInt()
-                        layout(menu.width, revealed) { menu.placeRelative(0, 0) }
+                        layout(menu.width, revealed) { if (revealed > 0) menu.placeRelative(0, 0) }
                     }
                     val actionWidth = 56.dp
                     Row(
@@ -401,13 +388,32 @@ internal fun FloatingNavigation(
                             .then(ToolbarAnchorElement(toolbarAnchor)),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DockButton(if (closesMenuOnBack) close else onBack, Modifier.width(actionWidth).height(48.dp),
-                            PaddingValues(0.dp), enabled = visible || canGoBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(if (closesMenuOnBack) R.string.close_navigation else R.string.back), Modifier.size(21.dp))
+                        val backAvailable = visible || canGoBack
+                        val backProgress = animateFloatAsState(
+                            targetValue = if (backAvailable) 1f else 0f,
+                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                            label = "Dock back availability",
+                        )
+                        DockButton(if (visible) close else onBack, Modifier.width(actionWidth).height(48.dp),
+                            PaddingValues(0.dp), enabled = backAvailable) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                stringResource(if (visible) R.string.close_navigation else R.string.back),
+                                Modifier.size(21.dp).graphicsLayer {
+                                    val progress = backProgress.value.coerceIn(0f, 1f)
+                                    alpha = lerp(0.38f, 1f, progress)
+                                    val scale = if (reduced) 1f else lerp(0.85f, 1f, progress)
+                                    scaleX = scale
+                                    scaleY = scale
+                                },
+                                tint = colors.onSurface,
+                            )
                         }
                         DockButton(toggle, Modifier.weight(1f).height(48.dp).focusRequester(focus)
-                            .then(ToolbarAnchorElement(centerButtonAnchor))
-                            .then(recordCenter),
+                            .then(ToolbarAnchorElement(centerAnchor)).drawWithContent {
+                                centerLayer.record { this@drawWithContent.drawContent() }
+                                drawLayer(centerLayer)
+                            },
                             PaddingValues(horizontal = Space.xs)) {
                             Icon(current.icon, null, Modifier.size(19.dp))
                             Text(stringResource(current.label), Modifier.weight(1f, fill = false).padding(horizontal = Space.s),
@@ -417,15 +423,10 @@ internal fun FloatingNavigation(
                                     rotationZ = if (reduced) { if (expanded) 180f else 0f } else panel.expansion * 180f
                                 })
                         }
-                        DockButton(onSearch, Modifier.width(actionWidth).height(48.dp), PaddingValues(0.dp), enabled = canSearch) {
-                            Icon(Icons.Rounded.Search, stringResource(R.string.search_title), Modifier.size(21.dp))
-                        }
-                        shortcut?.let { target ->
-                            val label = stringResource(R.string.open_shortcut, target.label(LocalResources.current))
-                            DockButton({ onShortcut(target.route) }, Modifier.width(48.dp).height(48.dp),
-                                PaddingValues(0.dp), enabled = target.route != activeDestination) {
-                                Icon(Icons.Rounded.Bolt, label, Modifier.size(21.dp))
-                            }
+                        val label = stringResource(R.string.open_shortcut, shortcut.label(LocalResources.current))
+                        DockButton({ onDestination(shortcut.route) }, Modifier.width(actionWidth).height(48.dp),
+                            PaddingValues(0.dp), enabled = shortcut.route != activeDestination) {
+                            Icon(shortcut.icon, label, Modifier.size(21.dp))
                         }
                     }
                 }
@@ -434,7 +435,7 @@ internal fun FloatingNavigation(
     }
 
     var predicting by remember { mutableStateOf(false) }
-    PredictiveBackHandler(enabled = closesMenuOnBack || predicting) { events ->
+    PredictiveBackHandler(enabled = visible || predicting) { events ->
         predicting = true
         val restore = panel.targetValue
         try {
@@ -458,11 +459,14 @@ private object DestinationRow
 private fun DestinationGrid(
     currentRoute: Route,
     enabled: Boolean,
+    canSearch: Boolean,
     onDestination: (Route) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val tileColor = lerp(floatingNavigationColor, colors.onSurface, 0.06f)
+    val searchContainer = if (canSearch) tileColor else colors.secondaryContainer
+    val searchContent = if (canSearch) colors.onSurface else colors.onSecondaryContainer
     Layout(
         modifier = modifier,
         content = {
@@ -486,6 +490,22 @@ private fun DestinationGrid(
                         if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
+            }
+            FilledTonalButton(
+                onClick = { onDestination(TweakSearch) },
+                enabled = enabled && canSearch,
+                modifier = Modifier.fillMaxWidth().padding(top = Space.s).heightIn(min = 52.dp),
+                shape = MaterialTheme.shapes.large,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = searchContainer,
+                    contentColor = searchContent,
+                    disabledContainerColor = searchContainer,
+                    disabledContentColor = searchContent,
+                ),
+            ) {
+                Icon(Icons.Rounded.Search, null, Modifier.size(22.dp))
+                Spacer(Modifier.width(Space.s))
+                Text(stringResource(R.string.search_title), style = MaterialTheme.typography.titleSmall)
             }
         },
     ) { measurables, constraints ->
@@ -519,23 +539,18 @@ private fun DestinationItem(
     val motion = MaterialTheme.motionScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val selection by animateFloatAsState(
-        if (selected) 1f else 0f, motion.fastEffectsSpec(), label = "Tile selection",
-    )
     val press by animateFloatAsState(
         if (pressed) 1f else 0f, motion.fastSpatialSpec(), label = "Tile press",
     )
-    val selectedFraction = selection.coerceIn(0f, 1f)
     val pressedFraction = press.coerceIn(0f, 1f)
-    val contentColor = lerp(colors.onSurface, colors.onSecondaryContainer, selectedFraction)
-    val containerColor = lerp(tileColor, colors.secondaryContainer, selectedFraction)
-    val shape = remember(shapes, selectedFraction, pressedFraction) {
+    val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
+    val containerColor = if (selected) colors.secondaryContainer else tileColor
+    val shape = remember(shapes, selected, pressedFraction) {
         RoundedCornerShape(object : CornerSize {
             override fun toPx(shapeSize: Size, density: Density): Float {
-                val resting = shapes.large.topStart.toPx(shapeSize, density)
-                val selected = shapes.extraLarge.topStart.toPx(shapeSize, density)
+                val resting = (if (selected) shapes.extraLarge else shapes.large).topStart.toPx(shapeSize, density)
                 val pressed = shapes.medium.topStart.toPx(shapeSize, density)
-                return lerp(lerp(resting, selected, selectedFraction), pressed, pressedFraction)
+                return lerp(resting, pressed, pressedFraction)
             }
         })
     }

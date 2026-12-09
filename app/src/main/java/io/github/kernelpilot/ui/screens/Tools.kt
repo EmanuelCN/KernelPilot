@@ -307,22 +307,18 @@ fun SettingsScreen() {
             }
             section(R.string.settings_navigation_monitoring, topPadding = Space.l)
             item(R.string.startup_page) {
-                SettingChoiceRow(0, 5, R.string.startup_page, stringResource(pages.getValue(start))) { choice = SettingsChoice.PAGE }
+                SettingChoiceRow(0, 4, R.string.startup_page, stringResource(pages.getValue(start))) { choice = SettingsChoice.PAGE }
             }
             item(R.string.live_monitor_start) {
-                SettingChoiceRow(1, 5, R.string.live_monitor_start, stringResource(startTab.label)) { choice = SettingsChoice.MONITOR_TAB }
+                SettingChoiceRow(1, 4, R.string.live_monitor_start, stringResource(startTab.label)) { choice = SettingsChoice.MONITOR_TAB }
             }
             item(R.string.refresh_interval) {
-                SettingChoiceRow(2, 5, R.string.refresh_interval, stringResource(R.string.settings_refresh_value, refresh)) {
+                SettingChoiceRow(2, 4, R.string.refresh_interval, stringResource(R.string.settings_refresh_value, refresh)) {
                     choice = SettingsChoice.REFRESH
                 }
             }
-            item(R.string.floating_shortcut) {
-                SettingSwitch(3, 5, R.string.floating_shortcut, value(Settings.floatingShortcutEnabled),
-                    { set(Settings.floatingShortcutEnabled, it) })
-            }
             item(R.string.shortcut_destination) {
-                SettingChoiceRow(4, 5, R.string.shortcut_destination, shortcut.label(resources)) {
+                SettingChoiceRow(3, 4, R.string.shortcut_destination, shortcut.label(resources)) {
                     choice = SettingsChoice.SHORTCUT
                 }
             }

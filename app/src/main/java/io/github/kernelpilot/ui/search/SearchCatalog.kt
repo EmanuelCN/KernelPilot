@@ -111,7 +111,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
 
     rows(settings, SettingsRoute, R.string.nav_settings,
         R.string.root_status, R.string.theme, R.string.reduce_app_motion, R.string.startup_page,
-        R.string.live_monitor_start, R.string.refresh_interval, R.string.floating_shortcut, R.string.shortcut_destination,
+        R.string.live_monitor_start, R.string.refresh_interval, R.string.shortcut_destination,
         R.string.kernel_log_use_folder, R.string.kernel_log_choose_folder, R.string.apply_on_boot_enabled,
         R.string.boot_delay, R.string.clear_boot_settings, R.string.boot_recovery)
     add(settings, R.string.format_kernel_tweak_names, SettingsRoute, R.string.nav_settings,
