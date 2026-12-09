@@ -15,6 +15,9 @@ import kotlinx.serialization.Serializable
  * the same bracketed `queue/scheduler` node, so one spec covers both generations.
  */
 object Block {
+    internal const val IO_MENU_SECTION = "io_disks"
+    private val scsiDiskName = Regex("sd[a-z]")
+
     suspend fun devices(io: KernelIo, hidden: Boolean = false): List<String> {
         val sched = schedulerValues(io)
         val supported = sched.filterValues(::meaningful).keys.map { it.removePrefix("/sys/block/").substringBefore('/') }
@@ -25,11 +28,21 @@ object Block {
 
     suspend fun schedulerSpecs(io: KernelIo): List<TunableSpec> = schedulerValues(io).mapNotNull { (path, raw) ->
         val (active, choices) = Parse.bracketChoice(raw)
-        // Keep selectable [none] devices in discovery so a later scheduler change can promote them.
-        if (active == null || choices.none { it != "none" } ||
+        if (!showsScheduler(active, choices) ||
             (choices.size > 1 && raw?.contains('[') != true)) return@mapNotNull null
         val dev = path.removePrefix("/sys/block/").substringBefore('/')
         schedulerSpec(dev).copy(readOnly = choices.size <= 1)
+    }
+
+    internal suspend fun menuSchedulerSpecs(io: KernelIo): List<TunableSpec> {
+        val specs = io.list("/sys/block")
+            .filter { scsiDiskName.matches(it) || it.startsWith("mmcblk") }
+            .map(::schedulerSpec)
+        val values = io.readMany(specs.map { it.path }, bounded = true)
+        return specs.map { spec ->
+            val (scheduler, choices) = Parse.bracketChoice(values[spec.path])
+            spec.copy(readOnly = scheduler == null || choices.size < 2)
+        }
     }
 
     private suspend fun schedulerValues(io: KernelIo) =
@@ -38,8 +51,11 @@ object Block {
     private fun meaningful(raw: String?): Boolean {
         val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val (active, choices) = Parse.bracketChoice(value)
-        return active != null && (value.contains('[') || choices.size == 1) && active != "none"
+        return (value.contains('[') || choices.size == 1) && showsScheduler(active, choices)
     }
+
+    private fun showsScheduler(active: String?, choices: List<String>): Boolean =
+        !active.isNullOrBlank() && (active != "none" || choices.any { it != "none" })
 
     fun schedulerSpec(dev: String) = TunableSpec("io.$dev.scheduler", schedulerPath(dev), "I/O scheduler",
         ValueKind.BRACKET, dev, order = 300)

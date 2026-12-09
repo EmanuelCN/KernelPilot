@@ -1,7 +1,5 @@
 package io.github.kernelpilot.ui.screens
 
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -11,23 +9,15 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.kernelpilot.R
@@ -59,7 +49,6 @@ import io.github.kernelpilot.ui.nav.PrefetchChildren
 import io.github.kernelpilot.ui.nav.PpmTunables
 import io.github.kernelpilot.ui.nav.Route
 import io.github.kernelpilot.ui.nav.SchedulerTunables
-import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.kernelSectionSpecs
 
 internal val kernelTabs = listOf(
@@ -148,57 +137,19 @@ fun PpmTunablesScreen() {
 @Composable
 private fun IoTab(pad: PaddingValues) {
     val navigate = LocalNavigate.current
-    val vm = viewModel(key = "io") { TunablesViewModel("io") { Block.schedulerSpecs(graph.io) } }
-    val state by vm.state.collectAsStateWithLifecycle()
-    var showHidden by rememberSaveable { mutableStateOf(false) }
-    val root by graph.priv.state.collectAsStateWithLifecycle()
-    val devices by produceState<List<String>?>(null, showHidden, root) {
-        value = if (showHidden) graph.io.list("/sys/block") else null
+    val vm = viewModel(key = Block.IO_MENU_SECTION) {
+        TunablesViewModel(Block.IO_MENU_SECTION) { Block.menuSchedulerSpecs(graph.io) }
     }
+    val state by vm.state.collectAsStateWithLifecycle()
     val refreshing = remember(state.items) { state.items.any { it.availability == Availability.REFRESHING } }
-    val active = remember(state.items) { state.items.filter { !it.value.isNullOrBlank() && it.value != "none" } }
-    val activeNames = remember(active) { active.mapTo(HashSet()) { it.spec.group } }
-    val hiddenNames = remember(devices, activeNames) { devices?.minus(activeNames) }
-    val candidates = remember(active, hiddenNames) {
-        (active.asSequence().map { it.spec.group } + hiddenNames.orEmpty().asSequence())
-            .distinct().take(2).map(::IoTunables).toList()
+    val candidates = remember(state.items) {
+        state.items.take(2).map { IoTunables(it.spec.group) }
     }
     PrefetchChildren(candidates, !state.loading && !refreshing)
     val queueLabel = stringResource(R.string.tunables)
-    TunableList(vm, pad, emptyText = stringResource(R.string.no_block), visible = active, showEmpty = !refreshing,
-        loadingMore = showHidden && hiddenNames == null, groupAction = { device ->
+    TunableList(vm, pad, emptyText = stringResource(R.string.no_block), groupAction = { device ->
         TunableGroupAction(queueLabel, after = { true }) { navigate(IoTunables(device)) }
-    }, footer = {
-        if (refreshing && active.isEmpty()) return@TunableList
-        item("hidden_devices", contentType = "device_toggle") {
-            Spacer(Modifier.height(Space.l))
-            Segment(0, 1, stringResource(R.string.hidden_io_devices),
-                onClick = { showHidden = !showHidden },
-                trailing = { Icon(if (showHidden) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null) })
-            if (showHidden) Spacer(Modifier.height(Space.s))
-        }
-        if (showHidden) {
-            when {
-                hiddenNames == null -> Unit
-                hiddenNames.isEmpty() -> item("hidden_empty") {
-                    Text(stringResource(R.string.no_hidden_io_devices), Modifier.padding(horizontal = Space.gutter, vertical = Space.s))
-                }
-                else -> itemsIndexed(hiddenNames, key = { _, name -> "hidden_$name" }) { index, name ->
-                    val scheme = MaterialTheme.motionScheme
-                    IoDeviceLink(index, hiddenNames.size, name, Modifier.animateItem(
-                        fadeInSpec = scheme.defaultEffectsSpec(), placementSpec = scheme.defaultSpatialSpec(),
-                        fadeOutSpec = scheme.fastEffectsSpec(),
-                    )) { navigate(IoTunables(name)) }
-                }
-            }
-        }
     })
-}
-
-@Composable
-private fun IoDeviceLink(index: Int, count: Int, name: String, modifier: Modifier, open: () -> Unit) {
-    Segment(index, count, name, modifier = modifier, supporting = stringResource(R.string.queue_tunables), onClick = open,
-        trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) })
 }
 
 @Composable

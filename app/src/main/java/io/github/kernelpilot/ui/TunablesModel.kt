@@ -11,6 +11,7 @@ import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.graph
+import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Tunable
 import io.github.kernelpilot.kernel.TunableSpec
 import io.github.kernelpilot.kernel.displayValue
@@ -194,10 +195,10 @@ open class TunablesViewModel(
             graph.sections.expire(key)
             when {
                 key.startsWith("iotun_") && t.spec.id.endsWith(".scheduler") -> {
-                    graph.sections.invalidate("io")
+                    graph.sections.invalidate(Block.IO_MENU_SECTION)
                     graph.sections.invalidateSearch(key)
                 }
-                key == "io" && t.spec.id.endsWith(".scheduler") ->
+                key == Block.IO_MENU_SECTION && t.spec.id.endsWith(".scheduler") ->
                     graph.sections.invalidateSearch("iotun_${t.spec.group}")
                 key == "cpu" && t.spec.id.endsWith(".gov") ->
                     graph.sections.invalidateSearch("gov_${t.spec.id.removePrefix("cpu.").removeSuffix(".gov")}")

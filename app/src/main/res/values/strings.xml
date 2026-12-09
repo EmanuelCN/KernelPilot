@@ -307,8 +307,7 @@
     <string name="tab_scheduler">Scheduler</string>
     <string name="tab_misc">Miscellaneous</string>
     <string name="tab_custom">Custom tunables</string>
-    <string name="no_block">No block devices with a scheduler were found.</string>
-    <string name="queue_tunables">Queue and scheduler tunables</string>
+    <string name="no_block">No matching block devices were found.</string>
     <string name="iosched_note">Advanced I/O tunables belong to the active I/O scheduler and disappear when it changes.</string>
     <string name="no_custom_tunables">No custom tunables</string>
     <string name="custom_empty_description">Add kernel nodes to view and edit their values in KernelPilot.</string>
@@ -957,7 +956,6 @@
     <string name="wakelocks_unsupported">Per-source wakeup statistics are unsupported on this kernel.</string>
     <string name="wakelocks_unavailable">Wakeup source statistics are currently unavailable.</string>
     <string name="wakelocks_empty">No wakeup sources were reported.</string>
-    <string name="hidden_io_devices">Hidden I/O devices</string>
     <string name="ddr_settings">DDR</string>
     <string name="settings_load_failed">Could not load settings. Tap to retry.</string>
     <string name="nav_monitor_short">Monitor</string>
@@ -975,7 +973,6 @@
     <string name="kernel_log_choose_folder">Choose log folder</string>
     <string name="kernel_log_no_folder">No folder selected</string>
     <string name="kernel_log_folder_unavailable">Could not access the default log folder.</string>
-    <string name="no_hidden_io_devices">No hidden block devices</string>
     <string name="close_navigation">Close navigation</string>
     <string name="process_row_pid">PID %1$d</string>
     <string name="process_row_cpu">CPU %1$s</string>

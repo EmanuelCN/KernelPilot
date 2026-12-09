@@ -596,12 +596,39 @@ class KernelBackendTest {
         k.file("/sys/block/zram0/queue/scheduler", "none").file("/sys/block/ram0/queue/read_ahead_kb", "128")
         k.file("/sys/block/sda/queue/read_ahead_kb", "128").file("/sys/block/sda/queue/iosched/fifo_batch", "16")
         val io = k.io()
-        assertEquals(listOf("dm-0", "mmcblk1", "sda", "sdb"), Block.devices(io))
-        assertEquals(listOf("loop0", "ram0", "zram0"), Block.devices(io, hidden = true))
+        val visible = listOf("dm-0", "loop0", "mmcblk1", "sda", "sdb")
+        assertEquals(visible, Block.devices(io))
+        assertEquals(listOf("ram0", "zram0"), Block.devices(io, hidden = true))
         org.junit.Assert.assertTrue(Block.schedulerIfPresent(io, "zram0").single().readOnly)
         assertEquals(emptyList<TunableSpec>(), Block.schedulerIfPresent(io, "ram0"))
         assertEquals(listOf("io.sda.q.read_ahead_kb"), Block.queueSpecs(io, "sda").map { it.id })
         assertEquals("io.sda.iosched.mq-deadline.fifo_batch", Block.ioschedSpecs(io, "sda").single().id)
+
+        val rows = TunableRepository(io).load(Block.schedulerSpecs(io))
+        assertEquals(visible, rows.map { it.spec.group }.sorted())
+        val loop = rows.single { it.spec.group == "loop0" }
+        assertEquals("none", loop.value)
+        assertEquals(listOf("none", "mq-deadline", "ssg"), loop.choices)
+        for (row in rows) {
+            k.file(row.spec.path, "[none] mq-deadline")
+        }
+        val disabled = TunableRepository(io).load(Block.schedulerSpecs(io))
+        assertEquals(visible, disabled.map { it.spec.group }.sorted())
+    }
+
+    @Test fun ioMenuUsesDeviceNamesRegardlessOfSchedulerChoices() = runTest {
+        k.file("/sys/block/sda/queue/scheduler", "none")
+            .file("/sys/block/sdz/queue/scheduler", "[none] mq-deadline")
+            .file("/sys/block/mmcblk0/queue/read_ahead_kb", "128")
+        for (name in listOf("dm-0", "loop0", "nvme0n1", "sdaa", "zram0")) {
+            k.file("/sys/block/$name/queue/scheduler", "[none] mq-deadline")
+        }
+        val io = k.io()
+        val rows = TunableRepository(io).load(Block.menuSchedulerSpecs(io))
+        assertEquals(listOf("mmcblk0", "sda", "sdz"), rows.map { it.spec.group })
+        assertNull(rows[0].value)
+        assertEquals(Availability.READ_ONLY, rows[1].availability)
+        assertEquals(listOf("none", "mq-deadline"), rows[2].choices)
     }
 
     @Test fun zramAndVm() = runTest {

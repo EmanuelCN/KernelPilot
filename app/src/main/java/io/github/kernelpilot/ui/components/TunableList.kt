@@ -55,7 +55,6 @@ fun TunableList(
     footer: LazyListScope.() -> Unit = {},
     visible: List<Tunable>? = null,
     showEmpty: Boolean = true,
-    loadingMore: Boolean = false,
     title: String? = null,
     context: String? = null,
     groupAction: (String) -> TunableGroupAction? = { null },
@@ -117,7 +116,7 @@ fun TunableList(
             }
             footer()
         }
-        if (loading || loadingMore) Loading(Modifier.fillMaxSize().padding(padding))
+        if (loading) Loading(Modifier.fillMaxSize().padding(padding))
     }
     val t = editing?.let { id -> state.items.firstOrNull { it.spec.id == id } }
     if (t != null) {
