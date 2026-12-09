@@ -201,7 +201,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
     add(profiles, R.string.profile_device_settings, Profiles, R.string.profile_new_title, tab = 0, anchor = "device",
         keywords = "per app display settings")
     for (title in listOf(R.string.display_orientation, R.string.display_brightness, R.string.display_resolution,
-        R.string.display_density, R.string.wifi_status, R.string.battery_saver, R.string.location_mode)) {
+        R.string.display_density, R.string.display_rate_title, R.string.wifi_status, R.string.battery_saver, R.string.location_mode)) {
         add(profiles, title, Profiles, R.string.profile_device_settings, tab = 0, anchor = title.toString(), keywords = "per app display")
     }
     add(profiles, R.string.profile_saved_title, Profiles, R.string.nav_profiles, tab = 2, keywords = "edit profiles")

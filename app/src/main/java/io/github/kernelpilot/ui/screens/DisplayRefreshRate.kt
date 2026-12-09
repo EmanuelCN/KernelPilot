@@ -57,6 +57,7 @@ import io.github.kernelpilot.data.DisplayPanelMode
 import io.github.kernelpilot.data.DisplayPanelModes
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.matchesDisplayRate
+import io.github.kernelpilot.data.refreshRates
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.LocalSnackbar
@@ -77,29 +78,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-private data class DisplayRates(val active: DisplayPanelMode, val reportedRate: Float, val modes: List<DisplayPanelMode>)
-
 private val previewFling = tween<Float>(
     durationMillis = 1_350,
     easing = CubicBezierEasing(0.18f, 0f, 0.30f, 1f),
 )
-
-private fun DisplayManager.refreshRates(): DisplayRates? {
-    val display = getDisplay(Display.DEFAULT_DISPLAY) ?: return null
-    val mode = display.mode
-    val active = DisplayPanelMode(mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
-    val modes = buildList {
-        add(active)
-        for (supported in display.supportedModes) {
-            val option = DisplayPanelMode(supported.physicalWidth, supported.physicalHeight, supported.refreshRate)
-            add(option)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                for (rate in supported.alternativeRefreshRates) add(option.copy(rate = rate))
-            }
-        }
-    }
-    return DisplayRates(active, display.refreshRate, modes)
-}
 
 @Composable
 internal fun DisplayRefreshRateTab(pad: PaddingValues, previewActive: Boolean) {

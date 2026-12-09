@@ -1,5 +1,8 @@
 package io.github.kernelpilot.data
 
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
 import kotlin.math.abs
 
 internal data class DisplayPanelMode(val width: Int, val height: Int, val rate: Float) {
@@ -10,6 +13,25 @@ internal data class DisplayPanelInfo(
     val modes: List<DisplayPanelMode> = emptyList(),
     val frameworkDefaultRate: Float? = null,
 )
+
+internal data class DisplayRates(val active: DisplayPanelMode, val reportedRate: Float, val modes: List<DisplayPanelMode>)
+
+internal fun DisplayManager.refreshRates(): DisplayRates? {
+    val display = getDisplay(Display.DEFAULT_DISPLAY) ?: return null
+    val mode = display.mode
+    val active = DisplayPanelMode(mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
+    val modes = buildList {
+        add(active)
+        for (supported in display.supportedModes) {
+            val option = DisplayPanelMode(supported.physicalWidth, supported.physicalHeight, supported.refreshRate)
+            add(option)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                for (rate in supported.alternativeRefreshRates) add(option.copy(rate = rate))
+            }
+        }
+    }
+    return DisplayRates(active, display.refreshRate, modes)
+}
 
 internal fun Float?.matchesDisplayRate(rate: Float?): Boolean =
     this != null && rate != null && abs(this - rate) < 0.01f
@@ -67,4 +89,7 @@ internal object DisplayPanelModes {
             }
         }.sortedBy { it.rate }
     }
+
+    fun profileChoices(active: DisplayPanelMode, modes: List<DisplayPanelMode>): List<DisplayPanelMode> =
+        choices(active, modes.filter { it.sameResolution(active) })
 }

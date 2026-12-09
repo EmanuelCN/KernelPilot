@@ -158,6 +158,10 @@ data class SpecialParams(
     val orientation: Int? = null,
     /** Brightness in percent of the panel range. */
     val brightnessPercent: Int? = null,
+    /** Refresh rate limit to request while an assigned app is in the foreground. */
+    val refreshRateHz: Float? = null,
+    /** Raise the minimum to the selected rate as well. Older profiles used a fixed rate. */
+    val forceRefreshRate: Boolean = true,
 )
 
 @Serializable

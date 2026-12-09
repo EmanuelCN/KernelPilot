@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,11 +45,15 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,7 +86,9 @@ import androidx.lifecycle.viewModelScope
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.AppProfile
+import io.github.kernelpilot.data.DisplayRates
 import io.github.kernelpilot.data.SpecialParams
+import io.github.kernelpilot.data.matchesDisplayRate
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.kernel.Tunable
 import io.github.kernelpilot.kernel.Validation
@@ -89,10 +97,12 @@ import io.github.kernelpilot.kernel.migrateSaved
 import io.github.kernelpilot.profiles.ProfileControls
 import io.github.kernelpilot.profiles.SpecialSettings
 import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.AppSheet
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.ResolvedText
 import io.github.kernelpilot.ui.components.SectionHeader
 import io.github.kernelpilot.ui.components.Segment
+import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
@@ -107,6 +117,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
 
 internal data class ProfileHardware(val groups: Map<ProfileControls, List<Tunable>>, val cpus: List<Int>) {
     val ids = groups.values.flatten().mapTo(HashSet()) { it.spec.id }
@@ -120,6 +131,7 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
     val kernel = MutableStateFlow(saved?.kernel.orEmpty())
     val special = MutableStateFlow(saved?.special ?: SpecialParams())
     val current = MutableStateFlow<SpecialParams?>(null)
+    val display = MutableStateFlow<DisplayRates?>(null)
     val loadingDevice = MutableStateFlow(true)
     val hardware = MutableStateFlow(cached())
 
@@ -136,6 +148,7 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
                 if (!rooted) current.value = null
                 hardware.value = cached() ?: hardware.value?.takeIf { rooted }
                 coroutineScope {
+                    launch { display.value = graph.displayRates.profileDisplay() }
                     launch {
                         loadingDevice.value = rooted && current.value == null
                         if (rooted) current.value = SpecialSettings.read(graph.priv)
@@ -177,6 +190,7 @@ internal fun ProfileConfigurator(
     val kernel by model.kernel.collectAsStateWithLifecycle()
     val special by model.special.collectAsStateWithLifecycle()
     val current by model.current.collectAsStateWithLifecycle()
+    val display by model.display.collectAsStateWithLifecycle()
     val loadingDevice by model.loadingDevice.collectAsStateWithLifecycle()
     val hardware by model.hardware.collectAsStateWithLifecycle()
     val cfg by graph.profiles.state.collectAsStateWithLifecycle()
@@ -188,7 +202,7 @@ internal fun ProfileConfigurator(
     var expanded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val conflict = cfg.profiles.any { it.name == name.trim() && it.name != model.original }
     val overrides = kernel.size + SpecialSettings.fields(special).size
-    val settings = deviceSettings(special, current)
+    val settings = deviceSettings(special, current, display)
     val hw = hardware
     val unavailable = remember(hw, kernel, model.imported) {
         if (hw == null) emptyList()
@@ -307,10 +321,16 @@ internal fun ProfileConfigurator(
         }, onDismiss = { picker = null })
         is ProfilePicker.Device -> {
             val setting = selection.setting
-            val inherit = inheritLabel(setting.currentLabel)
-            ChoiceSheet(stringResource(setting.label), listOf(null) + setting.options, setting.selected,
-                { it?.label ?: inherit }, { option -> model.special.update { setting.update(it, option?.value) } },
-                { picker = null })
+            if (setting.label == R.string.display_rate_title) {
+                ProfileRefreshRatePicker(setting, special.forceRefreshRate, onPick = { rate, force ->
+                    model.special.update { setting.update(it, rate).copy(forceRefreshRate = force) }
+                }, onDismiss = { picker = null })
+            } else {
+                val inherit = inheritLabel(setting.currentLabel)
+                ChoiceSheet(stringResource(setting.label), listOf(null) + setting.options, setting.selected,
+                    { it?.label ?: inherit }, { option -> model.special.update { setting.update(it, option?.value) } },
+                    { picker = null })
+            }
         }
         null -> Unit
     }
@@ -582,7 +602,45 @@ private data class DeviceSetting(
 }
 
 @Composable
-private fun deviceSettings(saved: SpecialParams, system: SpecialParams?): List<DeviceSetting> {
+private fun ProfileRefreshRatePicker(
+    setting: DeviceSetting,
+    forceSelectedRate: Boolean,
+    onPick: (String?, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var rate by rememberSaveable { mutableStateOf(setting.selected?.value) }
+    var force by rememberSaveable { mutableStateOf(forceSelectedRate) }
+    val inherit = inheritLabel(setting.currentLabel)
+    val options = listOf(null) + setting.options
+    val count = options.size + 1
+    AppSheet(onDismiss) { close ->
+        LazyColumn(Modifier.navigationBarsPadding().padding(bottom = Space.l)) {
+            item("title") {
+                Text(stringResource(setting.label), style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = Space.xl, vertical = Space.s))
+            }
+            itemsIndexed(options, key = { _, option -> option?.value ?: "unchanged" }) { index, option ->
+                Segment(index, count, option?.label ?: inherit, onClick = { rate = option?.value },
+                    leading = { RadioButton(selected = option?.value == rate, onClick = null) })
+            }
+            item("force") {
+                val rateSelected = rate != null
+                SwitchSegment(options.size, count, stringResource(R.string.display_rate_force),
+                    checked = rateSelected && force, onChange = { force = it },
+                    supporting = stringResource(R.string.display_rate_force_summary), enabled = rateSelected)
+            }
+            item("done") {
+                Button(onClick = { close { onPick(rate, force) } }, shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.s)) {
+                    Text(stringResource(R.string.done))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun deviceSettings(saved: SpecialParams, system: SpecialParams?, display: DisplayRates?): List<DeviceSetting> {
     val enabled = stringResource(R.string.enabled)
     val disabled = stringResource(R.string.disabled)
     val native = stringResource(R.string.native_value)
@@ -595,6 +653,13 @@ private fun deviceSettings(saved: SpecialParams, system: SpecialParams?): List<D
     val rotations = listOf(stringResource(R.string.portrait), stringResource(R.string.landscape),
         stringResource(R.string.reverse_portrait), stringResource(R.string.reverse_landscape))
     val resources = LocalResources.current
+    val locale = resources.configuration.locales[0]
+    val number = remember(locale) {
+        NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = 2
+            isGroupingUsed = false
+        }
+    }
     fun booleanLabel(value: String) = if (value == "true") enabled else disabled
     fun locationValue(value: Int?) = value?.let { if (modernLocation && it != 0) "3" else it.toString() }
     fun locationLabel(value: String) = location[value.toIntOrNull()] ?: value
@@ -602,6 +667,7 @@ private fun deviceSettings(saved: SpecialParams, system: SpecialParams?): List<D
     fun resolutionLabel(value: String) = if (value == "reset") native else value.replace("x", " × ")
     fun densityLabel(value: String) = if (value == "0") native else resources.getString(R.string.profile_density_value, value)
     fun brightnessLabel(value: String) = resources.getString(R.string.profile_brightness_value, value)
+    fun rateLabel(value: Float) = resources.getString(R.string.refresh_rate_hz, number.format(value))
     fun setting(
         label: Int, icon: ImageVector, value: String?, inherited: String?, options: List<String>,
         display: (String) -> String, update: (SpecialParams, String?) -> SpecialParams,
@@ -611,7 +677,7 @@ private fun deviceSettings(saved: SpecialParams, system: SpecialParams?): List<D
             (options + listOfNotNull(inherited, value)).distinct().map(::option), update)
     }
     val boolean = listOf("true", "false")
-    return listOf(
+    val settings = listOf(
         setting(R.string.wifi_status, Icons.Rounded.Wifi, saved.wifi?.toString(), system?.wifi?.toString(), boolean, ::booleanLabel) { p, v ->
             p.copy(wifi = v?.toBooleanStrictOrNull())
         },
@@ -628,6 +694,19 @@ private fun deviceSettings(saved: SpecialParams, system: SpecialParams?): List<D
         setting(R.string.display_brightness, Icons.Rounded.BrightnessMedium, saved.brightnessPercent?.toString(), system?.brightnessPercent?.toString(),
             listOf(10, 25, 40, 50, 60, 75, 90, 100).map(Int::toString), ::brightnessLabel) { p, v -> p.copy(brightnessPercent = v?.toIntOrNull()) },
     )
+    val rates = display?.modes.orEmpty().map { it.rate }
+    if (rates.size < 2 && saved.refreshRateHz == null) return settings
+    fun rateOption(rate: Float) = DeviceOption(rate.toString(), rateLabel(rate))
+    val selected = saved.refreshRateHz?.let { rate ->
+        val supported = rates.firstOrNull { rate.matchesDisplayRate(it) }
+        if (supported != null) rateOption(supported)
+        else DeviceOption(rate.toString(), resources.getString(R.string.profile_rate_unavailable, rateLabel(rate)))
+    }
+    return settings + DeviceSetting(
+        R.string.display_rate_title, Icons.Rounded.Speed,
+        display?.reportedRate?.takeIf { it.isFinite() && it > 0f }?.let(::rateLabel),
+        selected, rates.map(::rateOption),
+    ) { p, value -> p.copy(refreshRateHz = value?.toFloatOrNull()) }
 }
 
 private fun resolutionsFor(native: String?): List<String> {

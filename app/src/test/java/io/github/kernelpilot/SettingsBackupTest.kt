@@ -46,7 +46,8 @@ class SettingsBackupTest {
             "recording_overlay_fps_only" to "b:true", "boot_delay_sec" to "i:120")
         val governors = GovernorProfiles(mapOf("Balanced" to mapOf("cpu.policy0.gov" to "schedutil")))
         val profile = AppProfile("Game", mapOf("cpu.policy0.gov" to "performance",
-            "block.sda.scheduler" to "mq-deadline", "thermal.profile" to "2"), SpecialParams(orientation = 1))
+            "block.sda.scheduler" to "mq-deadline", "thermal.profile" to "2"),
+            SpecialParams(orientation = 1, refreshRateHz = 59.94f, forceRefreshRate = false))
         val profileConfig = ProfilesConfig(listOf(profile), mapOf("com.example.absent" to "Game"))
         val custom = CustomTunables(listOf(CustomTunable("/proc/sys/vm/swappiness", "Swap", "40")))
         val boot = BootConfig(mapOf("cpu.policy0.max" to "1800000"))

@@ -37,6 +37,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
@@ -398,6 +399,10 @@ internal class SettingsBackup(private val graph: AppGraph) {
             density = read("density") { it.takeUnless(JsonPrimitive::isString)?.intOrNull?.takeIf { dpi -> dpi == 0 || dpi in 72..1000 } },
             orientation = int("orientation", 0..3),
             brightnessPercent = int("brightnessPercent", 0..100),
+            refreshRateHz = read("refreshRateHz") {
+                it.takeUnless(JsonPrimitive::isString)?.floatOrNull?.takeIf { hz -> hz.isFinite() && hz > 0f }
+            },
+            forceRefreshRate = bool("forceRefreshRate") ?: true,
         )
     }
 

@@ -50,6 +50,7 @@
     <string name="display_rate_applied">Refresh rate settings applied.</string>
     <string name="display_rate_restored">Previous refresh rate settings restored.</string>
     <string name="display_rate_failed">Could not update the refresh rate settings.</string>
+    <string name="profile_rate_unavailable">%1$s unavailable</string>
     <string name="nav_about">About</string>
     <string name="open_navigation">Open navigation</string>
     <string name="back">Back</string>

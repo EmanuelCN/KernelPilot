@@ -10,6 +10,7 @@ import android.widget.Toast
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.Privileged
 import io.github.kernelpilot.data.AppProfile
+import io.github.kernelpilot.data.DisplayRateController
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.SpecialParams
 import io.github.kernelpilot.graph
@@ -43,12 +44,13 @@ import kotlinx.coroutines.withContext
 /** Reads and writes the Android-level "special parameters" through the root shell. */
 object SpecialSettings {
     /** Groups of Android settings a profile can change; each is captured and restored as a unit. */
-    enum class Field { WIFI, SAVER, LOCATION, RESOLUTION, DENSITY, ORIENTATION, BRIGHTNESS }
+    enum class Field { WIFI, SAVER, LOCATION, RESOLUTION, DENSITY, ORIENTATION, BRIGHTNESS, REFRESH_RATE }
 
     fun fields(p: SpecialParams): Set<Field> = buildSet {
         if (p.wifi != null) add(Field.WIFI); if (p.batterySaver != null) add(Field.SAVER); if (p.locationMode != null) add(Field.LOCATION)
         if (p.resolution != null) add(Field.RESOLUTION); if (p.density != null) add(Field.DENSITY)
         if (p.orientation != null) add(Field.ORIENTATION); if (p.brightnessPercent != null) add(Field.BRIGHTNESS)
+        if (p.refreshRateHz != null) add(Field.REFRESH_RATE)
     }
 
     /** Raw current values, one "key=value" line each; wm prints its physical and override lines. */
@@ -119,6 +121,7 @@ object SpecialSettings {
                 if (r != null && a != null) out[f] = listOf("settings put system user_rotation $r", "settings put system accelerometer_rotation $a") }
             Field.BRIGHTNESS -> { val b = int("bri"); val m = int("bri_auto")
                 if (b != null && m != null) out[f] = listOf("settings put system screen_brightness $b", "settings put system screen_brightness_mode $m") }
+            Field.REFRESH_RATE -> Unit // DisplayRateController captures and verifies the paired settings.
         }
         return out
     }
@@ -129,6 +132,8 @@ object SpecialSettings {
         locationMode = p.locationMode.takeIf { Field.LOCATION in keep }, resolution = p.resolution.takeIf { Field.RESOLUTION in keep },
         density = p.density.takeIf { Field.DENSITY in keep }, orientation = p.orientation.takeIf { Field.ORIENTATION in keep },
         brightnessPercent = p.brightnessPercent.takeIf { Field.BRIGHTNESS in keep },
+        refreshRateHz = p.refreshRateHz.takeIf { Field.REFRESH_RATE in keep },
+        forceRefreshRate = p.forceRefreshRate.takeIf { Field.REFRESH_RATE in keep } ?: true,
     )
 
     suspend fun apply(priv: Privileged, p: SpecialParams, sdk: Int = Build.VERSION.SDK_INT): Boolean {
@@ -148,12 +153,13 @@ object SpecialSettings {
  *   written (auto rotation and adaptive brightness are not turned off by a kernel-only profile);
  * - a baseline entry is dropped only after its restore succeeded, so failures are retried.
  */
-class ProfileApplier(
+internal class ProfileApplier(
     private val tunables: TunableRepository,
     private val priv: Privileged,
     private val discover: suspend () -> List<TunableSpec>,
     private val sdk: Int = Build.VERSION.SDK_INT,
     private val resolve: (suspend (Set<String>) -> List<TunableSpec>)? = null,
+    private val refreshRate: DisplayRateController.ProfileOverride? = null,
 ) {
     private var specs: Map<String, TunableSpec>? = null
     private var specsAt = 0L
@@ -163,7 +169,10 @@ class ProfileApplier(
         private set
 
     /** Tunable ids and Android setting groups waiting to be restored. */
-    val pending: Pair<Set<String>, Set<SpecialSettings.Field>> get() = baseKernel.keys.toSet() to baseSpecial.keys.toSet()
+    val pending: Pair<Set<String>, Set<SpecialSettings.Field>>
+        get() = baseKernel.keys.toSet() to
+            if (refreshRate?.needsRestore == true) baseSpecial.keys + SpecialSettings.Field.REFRESH_RATE
+            else baseSpecial.keys.toSet()
 
     private suspend fun specs(): Map<String, TunableSpec> {
         val now = System.currentTimeMillis()
@@ -171,7 +180,7 @@ class ProfileApplier(
         return specs!!
     }
 
-    val needsRestore get() = baseKernel.isNotEmpty() || baseSpecial.isNotEmpty()
+    val needsRestore get() = baseKernel.isNotEmpty() || baseSpecial.isNotEmpty() || refreshRate?.needsRestore == true
 
     suspend fun apply(p: AppProfile): Boolean {
         val all = when {
@@ -193,7 +202,7 @@ class ProfileApplier(
             baseKernel.putIfAbsent(id, XiaomiThermalProfiles.restoreSpec(t.spec) to baseline)
             t.spec to target
         }
-        val wanted = SpecialSettings.fields(p.special)
+        val wanted = SpecialSettings.fields(p.special) - SpecialSettings.Field.REFRESH_RATE
         val leaving = baseKernel.keys - entries.map { it.first.id }.toSet()
         val failed = mutableSetOf<String>()
         // Order new limits and restored limits together when a profile overrides only one side.
@@ -218,13 +227,16 @@ class ProfileApplier(
                 restoreSpecial(setOf(field))
             }
         }
+        val rateApplied = refreshRate?.apply(p.special.refreshRateHz, p.special.forceRefreshRate)
+            ?: (p.special.refreshRateHz == null)
         active = p.name
-        return failed.isEmpty() && entries.size == p.kernel.size && specialApplied && baseSpecial.keys.all { it in wanted }
+        return failed.isEmpty() && entries.size == p.kernel.size && specialApplied && rateApplied && baseSpecial.keys.all { it in wanted }
     }
 
     suspend fun restore() {
         restoreKernel(baseKernel.keys.toSet())
         restoreSpecial(baseSpecial.keys.toSet())
+        refreshRate?.apply(null)
         active = null
     }
 
@@ -253,7 +265,10 @@ class ProfileApplier(
 @OptIn(FlowPreview::class)
 class PerAppService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val applier by lazy { ProfileApplier(graph.tunables, graph.priv, { graph.discoverAll() }, resolve = ::resolveControls) }
+    private val applier by lazy {
+        ProfileApplier(graph.tunables, graph.priv, { graph.discoverAll() },
+            resolve = ::resolveControls, refreshRate = graph.displayRates.ProfileOverride())
+    }
     private var legacy: Map<String, TunableSpec>? = null
     private val foreground = MutableStateFlow<String?>(null)
     private var observer: Job? = null

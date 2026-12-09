@@ -19,7 +19,7 @@ import org.junit.Test
 class PerAppProfilesTest {
     @Test fun oldProfilesKeepTheirAssignmentsWhenRenamedOrCopied() {
         val original = AppJson.decodeFromString<ProfilesConfig>(
-            """{"profiles":[{"name":"Gaming","kernel":{"cpu.7.online":"0"}}],"assignments":{"game.app":"Gaming"}}""",
+            """{"profiles":[{"name":"Gaming","kernel":{"cpu.7.online":"0"},"special":{"refreshRateHz":60.0}}],"assignments":{"game.app":"Gaming"}}""",
         )
         val profile = original.profiles.single()
         val renamed = original.saveProfile(profile.copy(name = "Performance"), profile.name)
@@ -27,6 +27,7 @@ class PerAppProfilesTest {
         assertEquals(mapOf("game.app" to "Performance"), copy.assignments)
         assertEquals(listOf("Performance", "Copy"), copy.profiles.map { it.name })
         assertTrue(copy.profiles.all { it.kernel == mapOf("cpu.7.online" to "0") })
+        assertTrue(copy.profiles.all { it.special.refreshRateHz == 60f && it.special.forceRefreshRate })
         assertEquals(copy, copy.saveProfile(profile.copy(name = "Performance"), null))
         assertEquals(copy, AppJson.decodeFromString<ProfilesConfig>(AppJson.encodeToString(ProfilesConfig.serializer(), copy)))
     }

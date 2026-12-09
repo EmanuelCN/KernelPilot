@@ -54,6 +54,8 @@ class DisplayRatePolicyTest {
         val otherResolutionAt60 = DisplayPanelMode(1440, 3200, 60f)
         val choices = DisplayPanelModes.choices(full, system + listOf(otherResolutionAt60, full))
         assertEquals(listOf(full, DisplayPanelMode(1080, 2400, 120f), DisplayPanelMode(720, 1600, 185f)), choices)
+        val profileChoices = DisplayPanelModes.profileChoices(full, system + listOf(otherResolutionAt60, full))
+        assertEquals(listOf(full, DisplayPanelMode(1080, 2400, 120f)), profileChoices)
     }
 
     @Test fun readsTheFrameworkDefaultSeparatelyFromThePeak() {

@@ -1,6 +1,8 @@
 package io.github.kernelpilot.data
 
-import android.content.ContentResolver
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.provider.Settings.System as SystemSettings
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.Privileged
@@ -55,9 +57,11 @@ internal data class DisplayRatePolicy(val min: String, val peak: String) {
 internal class DisplayRateController(
     private val root: Privileged,
     private val settings: Settings,
-    private val resolver: ContentResolver,
+    private val context: Context,
 ) {
     private val lock = Mutex()
+    private val discoveryLock = Mutex()
+    private var profilePanelModes: List<DisplayPanelMode> = emptyList()
     private val lastPolicy = MutableStateFlow<DisplayRatePolicy?>(null)
     val policy = lastPolicy.asStateFlow()
 
@@ -65,7 +69,7 @@ internal class DisplayRateController(
         val privileged = if (hasRoot) readSystemPolicy()?.policy else null
         lastPolicy.value = privileged ?: withContext(Dispatchers.IO) {
             runCatching {
-                DisplayRatePolicy.parse(listOf(minKey, peakKey).map { SystemSettings.getString(resolver, it) ?: "null" })
+                DisplayRatePolicy.parse(listOf(minKey, peakKey).map { SystemSettings.getString(context.contentResolver, it) ?: "null" })
             }.getOrNull()
         }
     }
@@ -80,6 +84,62 @@ internal class DisplayRateController(
     }
 
     private data class SystemPolicy(val command: String, val policy: DisplayRatePolicy)
+
+    suspend fun profileDisplay(): DisplayRates? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val display = context.getSystemService(DisplayManager::class.java)?.refreshRates() ?: return null
+        val panel = discoveryLock.withLock {
+            if (profilePanelModes.isEmpty() && root.isRoot) profilePanelModes = panelInfo().modes
+            profilePanelModes
+        }
+        return display.copy(modes = DisplayPanelModes.profileChoices(display.active, panel + display.modes))
+    }
+
+    /** A foreground profile's temporary override, independent of the Kernel Tweaks Restore setting. */
+    inner class ProfileOverride {
+        private var original: SystemPolicy? = null
+        val needsRestore get() = original != null
+
+        suspend fun apply(rate: Float?, force: Boolean = true): Boolean {
+            if (rate == null && original == null) return true
+            val target = rate?.let { requested ->
+                profileDisplay()?.modes?.firstOrNull { requested.matchesDisplayRate(it.rate) }
+                    ?.let { DisplayRatePolicy.forRate(it.rate, force) }
+            }
+            return lock.withLock {
+                if (target == null) {
+                    val restored = withContext(NonCancellable) { restoreLocked() }
+                    return@withLock restored && rate == null
+                }
+                val system = readSystemPolicy() ?: return@withLock false
+                if (system.policy.matches(target)) {
+                    lastPolicy.value = system.policy
+                    return@withLock true
+                }
+                withContext(NonCancellable) {
+                    if (original == null) original = system
+                    if (write(system.command, system.policy, target) && read(system.command)?.matches(target) == true) {
+                        lastPolicy.value = target
+                        true
+                    } else {
+                        restoreLocked()
+                        false
+                    }
+                }
+            }
+        }
+
+        private suspend fun restoreLocked(): Boolean {
+            val saved = original ?: return true
+            val before = read(saved.command) ?: return false
+            if (!before.matches(saved.policy) &&
+                (!write(saved.command, before, saved.policy) || read(saved.command)?.matches(saved.policy) != true)
+            ) return false
+            original = null
+            lastPolicy.value = saved.policy
+            return true
+        }
+    }
 
     private data class Baseline(val policy: DisplayRatePolicy, val preferredMode: String? = null) {
         fun encode(): String = "${policy.min} ${policy.peak}" +

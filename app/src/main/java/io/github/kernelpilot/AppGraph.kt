@@ -75,7 +75,7 @@ class AppGraph(context: Context) {
     val app: Context = context.applicationContext
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val priv = LibsuPrivileged()
-    internal val displayRates by lazy { DisplayRateController(priv, settings, app.contentResolver) }
+    internal val displayRates by lazy { DisplayRateController(priv, settings, app) }
     private val kernelIdentity = listOf(Build.FINGERPRINT, Build.VERSION.INCREMENTAL,
         System.getProperty("os.version"), runCatching { File("/proc/version").bufferedReader().use { it.readLine() } }.getOrNull()
     ).joinToString("\u0000")
