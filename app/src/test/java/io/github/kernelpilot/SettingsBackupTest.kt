@@ -94,6 +94,22 @@ class SettingsBackupTest {
         assertEquals(migrated, migrated.migrated())
     }
 
+    @Test fun scriptTileActionsAndBootStateSurviveLocalStorage() {
+        val single = AppJson.decodeFromString(ScriptTileConfig.serializer(),
+            """{"script":"game.sh","name":"Game"}""")
+        val toggle = single.copy(offScript = "normal.sh")
+        val saved = QuickTiles(mapOf(0 to single, 1 to toggle),
+            bootScripts = setOf("game.sh"), activeToggles = setOf(1), toggleBootSession = "42")
+        val restored = AppJson.decodeFromString(QuickTiles.serializer(),
+            AppJson.encodeToString(QuickTiles.serializer(), saved))
+        assertEquals(saved, restored)
+        assertEquals("game.sh", single.scriptFor(false))
+        assertEquals("game.sh", toggle.scriptFor(false))
+        assertEquals("normal.sh", toggle.scriptFor(true))
+        assertEquals(setOf(1), restored.activeIn("42"))
+        assertTrue(restored.activeIn("43").isEmpty())
+    }
+
     @Test fun legacyArchiveKeepsValidSiblingsAndUsesTypedPreferences() {
         val doc = BackupDocument.parse("""{"version":1,"prefs":{"theme":"s:dark","live_monitor_tab":"i:6"},"stores":[]}""")
         assertEquals(1, doc.version)

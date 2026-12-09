@@ -195,7 +195,8 @@ fun SettingsScreen() {
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val boot by graph.boot.state.collectAsStateWithLifecycle()
     val properties by graph.props.state.collectAsStateWithLifecycle()
-    val savedCount = boot.values.size + properties.props.count { it.value.onBoot }
+    val scriptConfig by graph.tiles.state.collectAsStateWithLifecycle()
+    val savedCount = boot.values.size + properties.props.count { it.value.onBoot } + scriptConfig.bootScripts.size
     var choice by rememberSaveable { mutableStateOf<SettingsChoice?>(null) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -428,6 +429,7 @@ fun SettingsScreen() {
                     try {
                         graph.boot.restore { BootConfig() }
                         graph.propertyEditor.clearBootOverrides()
+                        graph.scripts.clearBootScripts()
                         snackbar.showSnackbar(resources.getString(R.string.cleared))
                     } catch (_: IOException) {
                         snackbar.showSnackbar(resources.getString(R.string.save_failed))

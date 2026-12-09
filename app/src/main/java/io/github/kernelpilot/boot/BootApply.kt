@@ -24,6 +24,7 @@ import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.launcherIconAccent
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.Props
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -161,9 +162,11 @@ class BootApplyService : Service() {
 
     private suspend fun runApply() {
         val s = graph.settings
+        if (!s.get(Settings.bootEnabled)) { done(null); return }
         val initialBoot = graph.boot.value
         val initialProps = graph.props.value.props.filterValues { it.onBoot }
-        if (!s.get(Settings.bootEnabled) || (initialBoot.values.isEmpty() && initialProps.isEmpty())) { done(null); return }
+        val initialScripts = graph.scripts.bootSnapshot()
+        if (initialBoot.values.isEmpty() && initialProps.isEmpty() && initialScripts.isEmpty()) { done(null); return }
 
         val (guard, proceed) = BootGuard.onBoot(loadGuard(),
             s.get(Settings.bootProtection) || initialBoot.imported.isNotEmpty())
@@ -204,7 +207,8 @@ class BootApplyService : Service() {
             latestBoot.values[id] == value && latestBoot.imported[id] == initialBoot.imported[id]
         }
         val props = initialProps.filter { (name, value) -> graph.props.value.props[name] == value }
-        if (boot.isEmpty() && props.isEmpty()) { done(null); return }
+        val scripts = initialScripts.filterKeys { it in graph.tiles.value.bootScripts }
+        if (boot.isEmpty() && props.isEmpty() && scripts.isEmpty()) { done(null); return }
         val portableIds = boot.keys.intersect(initialBoot.imported.keys)
         val protection = s.get(Settings.bootProtection) || portableIds.isNotEmpty()
         saveGuard(BootGuard.beforeWrites(writing, protection))
@@ -242,12 +246,28 @@ class BootApplyService : Service() {
         val eemSpecs = if (eemReady) Eem.bootSpecs(graph.io, activeEem).filterNot { it.readOnly } else emptyList()
         graph.tunables.applyAll(eemSpecs.map { it to boot.getValue(it.id) }) { _, out -> count(out) }
 
+        var scriptsRun = 0
+        var scriptsFailed = 0
+        for ((filename, digest) in scripts) {
+            try {
+                val result = graph.scripts.runBootScript(filename, digest) ?: continue
+                if (result.ok) scriptsRun++ else scriptsFailed++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scriptsFailed++
+                Log.w("BootApply", "Could not run boot script $filename", e)
+            }
+        }
+
         val skipped = if (eemReady) 0 else activeEem.size
         val missing = boot.size - entries.size - eemSpecs.size - skipped
         val summary = buildString {
             append(getString(R.string.boot_summary, applied, overridden, failed, missing))
             if (requested > 0) append("\n").append(getString(R.string.boot_eem_requests, requested, matching))
             if (skipped > 0) append("\n").append(getString(R.string.boot_eem_skipped))
+            if (scripts.isNotEmpty()) append("\n").append(getString(R.string.boot_script_summary,
+                scriptsRun, scriptsFailed, scripts.size - scriptsRun - scriptsFailed))
         }
         alert(getString(R.string.boot_done), summary)
         if (!protection) { done(null); return }

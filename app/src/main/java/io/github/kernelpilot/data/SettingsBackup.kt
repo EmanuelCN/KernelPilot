@@ -473,7 +473,7 @@ internal class SettingsBackup(private val graph: AppGraph) {
             for ((key, value) in group.obj("configured")) {
                 val slot = key.toIntOrNull()?.takeIf { it in QuickTiles.slots && it.toString() == key }
                 val tile = runCatching { AppJson.decodeFromJsonElement(ScriptTileConfig.serializer(), value) }.getOrNull()
-                if (slot == null || tile == null || !graph.scripts.validFilename(tile.script) ||
+                if (slot == null || tile == null || !tile.filenames.all(graph.scripts::validFilename) ||
                     !ScriptTileConfig.validName(tile.name)
                 ) failed("Quick Settings tile ($key)", "Invalid tile configuration")
                 else configured[slot] = tile
@@ -488,7 +488,7 @@ internal class SettingsBackup(private val graph: AppGraph) {
                 val label = "Quick Settings tile ${requested + 1} / ${tile.name}"
                 when {
                     saved == null -> add(RestoreStatus.UNAVAILABLE, label, "All tile components are configured")
-                    !graph.scripts.available(tile.script) ->
+                    !tile.filenames.all(graph.scripts::available) ->
                         add(RestoreStatus.UNAVAILABLE, label, "Assignment saved; script is missing")
                     tile.reviewRequired ->
                         add(RestoreStatus.UNAVAILABLE, label, "Assignment saved; review it in Scripts Manager")

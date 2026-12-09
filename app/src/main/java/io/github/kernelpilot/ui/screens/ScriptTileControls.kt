@@ -24,6 +24,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,7 +57,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ScriptTileCard(
     tile: ScriptTileConfig,
-    available: Boolean,
+    missingScript: String?,
     modifier: Modifier,
     onEdit: () -> Unit,
     onAdd: () -> Unit,
@@ -62,8 +65,9 @@ internal fun ScriptTileCard(
 ) {
     val scriptName = tile.script.removeSuffix(".sh")
     val detail = when {
-        !available -> stringResource(R.string.script_tile_missing, scriptName)
+        missingScript != null -> stringResource(R.string.script_tile_missing, missingScript.removeSuffix(".sh"))
         tile.reviewRequired -> stringResource(R.string.script_tile_review)
+        tile.offScript != null -> stringResource(R.string.script_tile_toggle_mode)
         tile.name != scriptName -> scriptName
         else -> null
     }
@@ -79,7 +83,7 @@ internal fun ScriptTileCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Icon(painterResource(tile.icon.scriptTileIconRes), null, Modifier.size(20.dp))
-                if (available && !tile.reviewRequired) {
+                if (missingScript == null && !tile.reviewRequired) {
                     ToolOverflow(
                         R.string.script_tile_edit to onEdit,
                         R.string.script_tile_add_to_qs to onAdd,
@@ -111,32 +115,39 @@ internal fun ScriptTileSheet(
     onCreated: (Int, ScriptTileConfig) -> Unit,
 ) {
     var script by rememberSaveable(slot, initialScript) { mutableStateOf(initialScript) }
+    var offScript by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.offScript) }
+    var toggleMode by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.offScript != null) }
     var name by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.name ?: initialScript.removeSuffix(".sh")) }
     var icon by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.icon ?: ScriptTileIcon.TERMINAL) }
-    var pickingScript by rememberSaveable { mutableStateOf(false) }
+    var pickerLabel by rememberSaveable { mutableStateOf<Int?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val genericError = stringResource(R.string.save_failed)
     val title = stringResource(if (slot == null) R.string.script_tile_add else R.string.script_tile_edit)
-    val available = script in filenames
-    val enabled = available && ScriptTileConfig.validName(name.trim()) && !saving
+    val enabled = script in filenames && (!toggleMode || offScript in filenames) &&
+        ScriptTileConfig.validName(name.trim()) && !saving
 
     AppSheet(onDismiss = onDismiss) { close ->
-        if (pickingScript) {
+        val picking = pickerLabel
+        if (picking != null) {
+            val pickingOff = picking == R.string.script_tile_off_script
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.script_tile_assigned_script), Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = { pickingScript = false }) { Text(stringResource(R.string.cancel)) }
+                Text(stringResource(picking), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = { pickerLabel = null }) { Text(stringResource(R.string.cancel)) }
             }
             LazyColumn(Modifier.heightIn(max = 360.dp).padding(bottom = Space.m)) {
                 itemsIndexed(filenames, key = { _, file -> file }, contentType = { _, _ -> "script" }) { index, file ->
                     Segment(index, filenames.size, file.removeSuffix(".sh"),
-                        leading = { RadioButton(selected = file == script, onClick = null) },
+                        leading = { RadioButton(selected = file == if (pickingOff) offScript else script, onClick = null) },
                         onClick = {
-                            if (name == script.removeSuffix(".sh")) name = file.removeSuffix(".sh")
-                            script = file
-                            pickingScript = false
+                            if (pickingOff) {
+                                offScript = file
+                            } else {
+                                if (name == script.removeSuffix(".sh")) name = file.removeSuffix(".sh")
+                                script = file
+                            }
+                            pickerLabel = null
                         })
                 }
             }
@@ -147,18 +158,22 @@ internal fun ScriptTileSheet(
                 verticalArrangement = Arrangement.spacedBy(Space.s),
             ) {
                 Text(title, style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.script_tile_assigned_script), style = MaterialTheme.typography.labelMedium)
-                FilledTonalButton(
-                    onClick = { pickingScript = true }, modifier = Modifier.fillMaxWidth(),
-                    enabled = filenames.isNotEmpty() && !saving, shapes = ButtonDefaults.shapes(),
-                ) {
-                    Icon(painterResource(R.drawable.ic_qs_terminal), null, Modifier.size(18.dp))
-                    val displayScript = script.removeSuffix(".sh")
-                    Text(
-                        if (available) displayScript else stringResource(R.string.script_tile_missing, displayScript),
-                        Modifier.weight(1f).padding(start = Space.s), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = !toggleMode, onClick = { toggleMode = false }, enabled = !saving,
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    ) { Text(stringResource(R.string.script_tile_single_mode)) }
+                    SegmentedButton(
+                        selected = toggleMode, onClick = { toggleMode = true }, enabled = !saving,
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    ) { Text(stringResource(R.string.script_tile_toggle_mode)) }
+                }
+                val scriptLabel = if (toggleMode) R.string.script_tile_on_script else R.string.script_tile_assigned_script
+                ScriptAssignmentButton(scriptLabel, script, filenames, !saving) { pickerLabel = scriptLabel }
+                if (toggleMode) {
+                    ScriptAssignmentButton(R.string.script_tile_off_script, offScript, filenames, !saving) {
+                        pickerLabel = R.string.script_tile_off_script
+                    }
                 }
                 if (existing?.reviewRequired == true) {
                     Text(stringResource(R.string.script_tile_review_note), style = MaterialTheme.typography.bodySmall)
@@ -208,7 +223,7 @@ internal fun ScriptTileSheet(
                         if (!saving) {
                             saving = true
                             error = null
-                            val config = ScriptTileConfig(script, name.trim(), icon)
+                            val config = ScriptTileConfig(script, name.trim(), icon, offScript = offScript.takeIf { toggleMode })
                             scope.launch {
                                 try {
                                     val saved = onSave(slot, config)
@@ -228,6 +243,30 @@ internal fun ScriptTileSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScriptAssignmentButton(
+    @StringRes label: Int,
+    script: String?,
+    filenames: List<String>,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val displayName = when {
+        script == null -> stringResource(R.string.script_tile_select_script)
+        script !in filenames -> stringResource(R.string.script_tile_missing, script.removeSuffix(".sh"))
+        else -> script.removeSuffix(".sh")
+    }
+    Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
+    FilledTonalButton(
+        onClick = onClick, modifier = Modifier.fillMaxWidth(),
+        enabled = enabled && filenames.isNotEmpty(), shapes = ButtonDefaults.shapes(),
+    ) {
+        Icon(painterResource(R.drawable.ic_qs_terminal), null, Modifier.size(18.dp))
+        Text(displayName, Modifier.weight(1f).padding(start = Space.s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
     }
 }
 

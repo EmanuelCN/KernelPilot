@@ -182,14 +182,20 @@ data class QuickTiles(
     // Read assignments written by releases which only had three manifest components.
     val scripts: List<String?> = emptyList(),
     val pending: Set<Int> = emptySet(),
+    val bootScripts: Set<String> = emptySet(),
+    val activeToggles: Set<Int> = emptySet(),
+    val toggleBootSession: String? = null,
 ) {
     fun migrated(): QuickTiles {
         if (scripts.isEmpty() && pending.isEmpty()) return this
         val legacy = scripts.take(CAPACITY).mapIndexedNotNull { slot, script ->
             script?.let { slot to ScriptTileConfig(it, it.removeSuffix(".sh"), reviewRequired = slot in pending) }
         }
-        return QuickTiles(legacy.toMap() + configured)
+        return copy(configured = legacy.toMap() + configured, scripts = emptyList(), pending = emptySet())
     }
+
+    fun activeIn(bootSession: String): Set<Int> =
+        if (toggleBootSession == bootSession) activeToggles else emptySet()
 
     companion object {
         const val CAPACITY = 32
@@ -203,7 +209,13 @@ data class ScriptTileConfig(
     val name: String,
     val icon: ScriptTileIcon = ScriptTileIcon.TERMINAL,
     val reviewRequired: Boolean = false,
+    // When set, script is the on action and offScript is the off action.
+    val offScript: String? = null,
 ) {
+    val filenames: List<String> get() = listOfNotNull(script, offScript)
+
+    fun scriptFor(active: Boolean): String = if (active) offScript ?: script else script
+
     companion object {
         const val MAX_NAME_LENGTH = 64
         fun validName(name: String) = name.isNotBlank() && name.length <= MAX_NAME_LENGTH && name.none(Char::isISOControl)

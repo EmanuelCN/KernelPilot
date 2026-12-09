@@ -138,15 +138,18 @@ abstract class ScriptTile(private val slot: Int) : TileService() {
                 }
                 config to ready
             }
-            combine(presentation, graph.scripts.runningTiles.map { slot in it }.distinctUntilChanged()) { (config, ready), running ->
-                Triple(config, ready, running)
-            }.collect { (config, ready, running) ->
+            val active = graph.tiles.state.map { slot in it.activeIn(graph.scripts.bootSession) }.distinctUntilChanged()
+            val running = graph.scripts.runningTiles.map { slot in it }.distinctUntilChanged()
+            combine(presentation, active, running) { (config, ready), toggledOn, inProgress ->
+                val highlighted = if (config?.offScript != null) toggledOn else inProgress
+                Triple(config, ready, highlighted)
+            }.collect { (config, ready, highlighted) ->
                 qsTile?.apply {
                     label = config?.name ?: getString(R.string.script_tile_number, slot + 1)
                     icon = (config?.icon ?: ScriptTileIcon.TERMINAL).toSystemIcon(this@ScriptTile)
                     state = when {
                         !ready -> Tile.STATE_UNAVAILABLE
-                        running -> Tile.STATE_ACTIVE
+                        highlighted -> Tile.STATE_ACTIVE
                         else -> Tile.STATE_INACTIVE
                     }
                     updateTile()

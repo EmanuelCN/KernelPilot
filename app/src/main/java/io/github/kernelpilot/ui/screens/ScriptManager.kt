@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -25,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Warning
@@ -32,11 +34,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,6 +83,50 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+@Composable
+private fun ScriptRunButton(
+    running: Boolean,
+    canRun: Boolean,
+    applyOnBoot: Boolean,
+    onApplyOnBoot: (Boolean) -> Unit,
+    onRun: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    SplitButtonLayout(
+        leadingButton = {
+            SplitButtonDefaults.TonalLeadingButton(
+                onClick = onRun,
+                enabled = canRun,
+                modifier = Modifier.width(48.dp),
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Crossfade(running, animationSpec = motion.fastEffectsSpec()) {
+                    if (it) {
+                        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                            CircularWavyProgressIndicator(Modifier.size(18.dp))
+                        }
+                    } else Icon(Icons.Rounded.PlayArrow, stringResource(R.string.run))
+                }
+            }
+        },
+        trailingButton = {
+            SplitButtonDefaults.TonalTrailingButton(
+                checked = applyOnBoot,
+                onCheckedChange = onApplyOnBoot,
+                modifier = Modifier.width(48.dp),
+                colors = if (applyOnBoot) ButtonDefaults.filledTonalButtonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                ) else ButtonDefaults.filledTonalButtonColors(),
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Icon(Icons.Rounded.RestartAlt, stringResource(R.string.apply_on_boot))
+            }
+        },
+    )
+}
 
 @Composable
 fun ScriptsScreen() {
@@ -141,7 +187,7 @@ fun ScriptsScreen() {
     }
 
     fun requestAdd(slot: Int, tile: ScriptTileConfig) {
-        if (tile.reviewRequired || tile.script !in available) tileSlot = slot
+        if (tile.reviewRequired || !tile.filenames.all { it in available }) tileSlot = slot
         else requestScriptTile(context, slot, tile, ::message)
     }
 
@@ -226,10 +272,12 @@ fun ScriptsScreen() {
                     onClick = { navigate(ScriptEditor(file.name)) },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilledTonalIconButton(
-                                enabled = running == null,
-                                shapes = IconButtonDefaults.shapes(),
-                                onClick = {
+                            ScriptRunButton(
+                                running = isRunning,
+                                canRun = running == null,
+                                applyOnBoot = file.name in tiles.bootScripts,
+                                onApplyOnBoot = { enabled -> perform { scripts.setApplyOnBoot(file.name, enabled) } },
+                                onRun = {
                                     running = file.name
                                     scope.launch {
                                         try { output = file.name to scripts.run(file.name) }
@@ -239,15 +287,7 @@ fun ScriptsScreen() {
                                         } finally { running = null }
                                     }
                                 },
-                            ) {
-                                Crossfade(isRunning, animationSpec = motion.fastEffectsSpec()) {
-                                    if (it) {
-                                        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                            CircularWavyProgressIndicator(Modifier.size(18.dp))
-                                        }
-                                    } else Icon(Icons.Rounded.PlayArrow, stringResource(R.string.run))
-                                }
-                            }
+                            )
                             ToolOverflow(
                                 R.string.script_tile_create to { createTile(file.name) },
                                 R.string.tool_rename to { renaming = file },
@@ -271,7 +311,7 @@ fun ScriptsScreen() {
             itemsIndexed(tileItems, key = { _, item -> item.key }, contentType = { _, _ -> "tile" }) { index, (slot, tile) ->
                 val left = index % 2 == 0
                 ScriptTileCard(
-                    tile, available = tile.script in available,
+                    tile, missingScript = tile.filenames.firstOrNull { it !in available },
                     modifier = Modifier
                         .animateItem(motion.fastEffectsSpec(), motion.fastSpatialSpec(), motion.fastEffectsSpec())
                         .padding(start = if (left) Space.gutter else Space.xs, end = if (left) Space.xs else Space.gutter,

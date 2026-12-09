@@ -801,7 +801,7 @@
     <string name="settings_unit_f">°F</string>
     <string name="settings_saved_count">%1$d</string>
     <string name="settings_saved_label">Saved settings</string>
-    <string name="settings_clear_boot_message">Remove the saved kernel values and property overrides that KernelPilot applies at start-up?</string>
+    <string name="settings_clear_boot_message">Clear saved kernel values and property overrides, and turn off Apply on boot for scripts?</string>
     <string name="settings_backup_tile">Backup</string>
     <string name="settings_restore_tile">Restore</string>
     <string name="settings_export_label">Export settings</string>
@@ -911,6 +911,7 @@
     <string name="boot_stabilising">Watching for stability…</string>
     <string name="boot_done">Boot settings applied</string>
     <string name="boot_summary">%1$d applied, %2$d limited by the kernel, %3$d failed, %4$d no longer supported</string>
+    <string name="boot_script_summary">Scripts · %1$d completed, %2$d failed, %3$d skipped</string>
     <string name="boot_eem_requests">%1$d EEM requests accepted, %2$d matched the kernel cache.</string>
     <string name="boot_eem_skipped">EEM requests skipped because Android did not report boot completion.</string>
     <string name="boot_cancelled">Cancelled for this boot</string>
@@ -1340,12 +1341,17 @@
     <string name="script_tiles_full">All 32 Quick Settings tiles are configured</string>
     <string name="script_tile_needs_script">Create or import a script to add a tile</string>
     <string name="script_tile_assigned_script">Assigned script</string>
+    <string name="script_tile_single_mode">Single script</string>
+    <string name="script_tile_toggle_mode">Toggle</string>
+    <string name="script_tile_on_script">On script</string>
+    <string name="script_tile_off_script">Off script</string>
+    <string name="script_tile_select_script">Select script</string>
     <string name="script_tile_name">Tile name</string>
     <string name="script_tile_icon">Tile icon</string>
     <string name="script_tile_preview">Quick Settings preview</string>
     <string name="script_tile_missing">Missing script · %1$s</string>
     <string name="script_tile_review">Review assignment</string>
-    <string name="script_tile_review_note">Verify the script before saving this assignment.</string>
+    <string name="script_tile_review_note">Verify each assigned script before saving this tile.</string>
     <string name="script_tile_add_manually">Open Quick Settings, tap Edit, then add Script %1$d from KernelPilot.</string>
     <string name="script_tile_added">Tile added to Quick Settings</string>
     <string name="script_tile_already_added">Tile is already in Quick Settings</string>
