@@ -231,9 +231,13 @@ internal object Ufs {
     }
 
     suspend fun specs(io: KernelIo, hosts: List<Host>): List<TunableSpec> = io.batch {
-        val attributes = listOf("available_frequencies", "available_governors", "governor", "min_freq", "max_freq")
-        val readings = io.readMany(hosts.flatMap { host -> attributes.map { "${host.dir}/$it" } },
-            bounded = true, classified = true)
+        val attributes = listOf(
+            "available_frequencies", "available_governors", "governor", "min_freq", "max_freq", "userspace/set_freq",
+        )
+        val paths = hosts.flatMap { host ->
+            attributes.map { "${host.dir}/$it" } + host.liveClockPaths
+        }.distinct()
+        val readings = io.readMany(paths, bounded = true, classified = true)
         hosts.flatMap { host ->
             val dir = host.dir
             val id = "ufs:${host.identity}"
@@ -243,12 +247,30 @@ internal object Ufs {
             val governors = Parse.words(readings["$dir/available_governors"]).filter(entryName::matches).distinct()
             val min = "$dir/min_freq"
             val max = "$dir/max_freq"
+            val setFreq = "$dir/userspace/set_freq"
             val hasMin = frequencies.isNotEmpty() && readings[min]?.toLongOrNull()?.let { it >= 0 } == true
             val hasMax = frequencies.isNotEmpty() && readings[max]?.toLongOrNull()?.let { it >= 0 } == true
+            val hasSetFreq = frequencies.isNotEmpty() && readings[setFreq]?.toLongOrNull()?.let { it >= 0 } == true
+            val liveKhz = currentClockKhz(host, readings)
             buildList {
+                if (liveKhz != null) {
+                    val livePaths = host.liveClockPaths
+                    add(TunableSpec(
+                        "$id:current", host.clock ?: "$dir/cur_freq", "Current frequency", ValueKind.FREQ, group,
+                        freqUnit = FreqUnit.KHZ, order = 449, readOnly = true, allowBoot = false,
+                        readDependencies = livePaths,
+                        reader = Reader { access ->
+                            currentClockKhz(host, access.readMany(livePaths, bounded = true, classified = true))?.toString()
+                        },
+                    ))
+                }
                 if (governors.isNotEmpty() && readings["$dir/governor"]?.matches(entryName) == true) {
                     add(TunableSpec("$id:governor", "$dir/governor", "Governor", ValueKind.CHOICE, group,
                         staticChoices = governors, order = 450))
+                }
+                if (hasSetFreq) {
+                    add(TunableSpec("$id:set_freq", setFreq, "Target frequency", ValueKind.FREQ, group,
+                        staticChoices = frequencies, freqUnit = host.freqUnit, order = 450, allowBoot = false))
                 }
                 if (hasMin) add(TunableSpec("$id:min", min, "Min freq", ValueKind.FREQ, group,
                     staticChoices = frequencies, freqUnit = host.freqUnit, order = 451,

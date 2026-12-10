@@ -212,7 +212,7 @@ open class TunablesViewModel(
             }
             if (saved != null && t.spec.id in boot.value)
                 graph.boot.update { it.withValue(t.spec.id, saved) }
-            refresh(rediscover = out is WriteOutcome.Failed)
+            refresh(rediscover = out is WriteOutcome.Failed || t.spec.id.endsWith(":governor"))
             if (changingZramState) loadJob?.join()
             _messages.send(outcomeMessage(graph.app, t.spec, out))
         } finally {

@@ -204,6 +204,9 @@ class TensorHardwareTest {
             assertEquals("DDR", p11.name)
             assertEquals(2_400_000L, p11.current(io11.readMany(p11.currentPaths)))
             assertEquals(4_224_000L, p11.hardwareMax)
+            val p11Rows = TunableRepository(io11).load(Bus.specs(io11, p11)).associateBy { it.spec.id }
+            assertEquals("2400 MHz", p11Rows.getValue("ddr.current").display)
+            assertEquals(Availability.READ_ONLY, p11Rows.getValue("ddr.current").availability)
             val p11Clocks = p11.clocks.associateBy { it.domain }
             assertEquals(711_000L, p11Clocks.getValue(Bus.ClockDomain.INT).maxKhz)
             assertEquals(1_920_000L, p11Clocks.getValue(Bus.ClockDomain.L3).maxKhz)

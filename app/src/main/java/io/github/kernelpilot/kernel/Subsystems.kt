@@ -670,7 +670,7 @@ object Bus {
         val cur = n.cur ?: return@batch if (qualcomm.isNotEmpty()) qualcomm else listOfNotNull(oppFloor(io))
         val mtk = n.isDvfsrc
         val settings = listOfNotNull(n.min, n.max, n.dataRatePath, n.liveMif, n.mifFloor, n.mifCeiling,
-            n.cur.takeUnless { mtk || it == n.dataRatePath })
+            n.cur.takeUnless { mtk || it == n.dataRatePath }, n.fallbackCur)
         val values = io.readMany(settings)
         val choices = n.availableFrequencies.map(Long::toString)
 
@@ -735,8 +735,18 @@ object Bus {
 
                 }
             } else if (!mtk && n.cur != n.dataRatePath) {
-                control("ddr.current", n.cur, if (n.isBandwidth) "Current bandwidth vote" else "Current frequency",
-                    group, readOnly = true, boot = false)?.let(::add)
+                if (!n.isBandwidth && n.fallbackCur != null) {
+                    if (n.current(values) != null) {
+                        val livePaths = listOfNotNull(n.cur, n.fallbackCur)
+                        add(TunableSpec("ddr.current", cur, "Current frequency", ValueKind.FREQ, group,
+                            readOnly = true, allowBoot = false, freqUnit = FreqUnit.KHZ,
+                            readDependencies = livePaths,
+                            reader = Reader { access -> n.current(access.readMany(livePaths))?.toString() }))
+                    }
+                } else {
+                    control("ddr.current", n.cur, if (n.isBandwidth) "Current bandwidth vote" else "Current frequency",
+                        group, readOnly = true, boot = false)?.let(::add)
+                }
                 val minLabel = if (n.isBandwidth) "Minimum bandwidth vote" else "Minimum ${if (n.isDramController) "controller" else "DDR"} frequency"
                 val maxLabel = if (n.isBandwidth) "Maximum bandwidth vote" else "Maximum ${if (n.isDramController) "controller" else "DDR"} frequency"
                 control("ddr.min", n.min, minLabel, group, choices, "ddr.max")?.let(::add)

@@ -36,9 +36,14 @@ class UfsDevfreqTest {
             assertEquals(300_000L, Ufs.clockKhz(io.read(requireNotNull(ufs.maxClock))))
             val repository = TunableRepository(io)
             val controls = repository.load(Ufs.specs(io, listOf(ufs))).associateBy { it.spec.path.substringAfterLast('/') }
+            val current = controls.getValue("cur_freq")
             val min = controls.getValue("min_freq")
             val max = controls.getValue("max_freq")
             val governor = controls.getValue("governor")
+            assertEquals(Availability.READ_ONLY, current.availability)
+            assertEquals("Current frequency", current.spec.label)
+            assertEquals("75 MHz", current.display)
+            assertFalse(current.canApplyOnBoot)
             assertEquals(Availability.WRITABLE, min.availability)
             assertEquals(FreqUnit.HZ, min.spec.freqUnit)
             assertEquals("75 MHz", min.display)
@@ -51,6 +56,17 @@ class UfsDevfreqTest {
             assertTrue(repository.apply(governor.spec, "performance") is WriteOutcome.Applied)
             assertEquals("300000000", kernel.read("$devfreq/min_freq"))
             assertEquals("performance", kernel.read("$devfreq/governor"))
+
+            // When userspace governor exposes set_freq, Ufs.specs includes Target frequency.
+            kernel.file("$devfreq/governor", "userspace")
+                .file("$devfreq/userspace/set_freq", "75000000")
+            val userspaceControls = repository.load(Ufs.specs(io, listOf(ufs))).associateBy { it.spec.path.substringAfterLast('/') }
+            val target = userspaceControls.getValue("set_freq")
+            assertEquals(Availability.WRITABLE, target.availability)
+            assertEquals("Target frequency", target.spec.label)
+            assertEquals("75 MHz", target.display)
+            assertTrue(repository.apply(target.spec, "300000000") is WriteOutcome.Applied)
+            assertEquals("300000000", kernel.read("$devfreq/userspace/set_freq"))
         } finally {
             kernel.cleanup()
         }
@@ -77,7 +93,11 @@ class UfsDevfreqTest {
             assertEquals("/sys/class/devfreq/devfreq3/cur_freq", hosts[0].clock)
             assertNull(hosts[0].maxClock)
             assertNull(hosts[1].clock)
-            assertEquals("$exynos/governor", Ufs.specs(io, hosts).single().path)
+            val specs = Ufs.specs(io, hosts)
+            assertEquals(listOf("/sys/class/devfreq/devfreq3/cur_freq", "$exynos/governor"), specs.map { it.path })
+            val loaded = TunableRepository(io).load(specs).associateBy { it.spec.path }
+            assertEquals("96 MHz", loaded.getValue("/sys/class/devfreq/devfreq3/cur_freq").display)
+            assertEquals(Availability.READ_ONLY, loaded.getValue("/sys/class/devfreq/devfreq3/cur_freq").availability)
             assertNull(Ufs.clockKhz("0"))
         } finally {
             kernel.cleanup()
@@ -130,10 +150,18 @@ class UfsDevfreqTest {
             assertEquals(499_200L, Ufs.currentClockKhz(ufs, values))
             assertEquals(499_200L, Ufs.maxClockKhz(ufs, values))
 
+            // Memory HW UFS specs also expose the resolved Current frequency row on MediaTek.
+            val repo = TunableRepository(io)
+            val bootSpecs = Ufs.specs(io, listOf(ufs))
+            val bootCurrent = repo.load(bootSpecs).single { it.spec.id.endsWith(":current") }
+            assertEquals(Availability.READ_ONLY, bootCurrent.availability)
+            assertEquals("499 MHz", bootCurrent.display)
+
             // MediaTek mtkpower forces scale-down via clkscale_control while cur_freq remains 0.
             kernel.file("$host/clkscale/clkscale_control", "current: 3\n1: scale down\n")
             values = io.readMany(ufs.liveClockPaths)
             assertEquals(273_000L, Ufs.currentClockKhz(ufs, values))
+            assertEquals("273 MHz", repo.load(bootSpecs).single { it.spec.id.endsWith(":current") }.display)
 
             // Active trans_stat row wins over clkscale_control when devfreq has tracked a level.
             kernel.file("$devfreq/trans_stat", "     From  :   To\n* 499200000:         1         0       500\nTotal transition : 1\n")
