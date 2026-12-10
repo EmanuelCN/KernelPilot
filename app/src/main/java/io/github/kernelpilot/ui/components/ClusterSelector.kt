@@ -29,7 +29,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -38,7 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -72,7 +71,7 @@ internal fun ClusterSelector(
                 get() = selection.requestedPage == null && pager.isScrollInProgress
         }
     }
-    val settingsRotation by animateFloatAsState(
+    val settingsRotation = animateFloatAsState(
         if (settingsOpen && !reduced) 30f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "CPU Stats settings",
     )
     val minimumWidth = 64.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -103,7 +102,7 @@ internal fun ClusterSelector(
                 clusters.forEachIndexed { index, name ->
                     val selected = (selection.requestedPage ?: pager.currentPage) == index
                     val highlight = if (reduced) Modifier.fadeTabSelection(selected, Space.xs)
-                        else Modifier.onGloballyPositioned { bounds[index] = Rect(it.positionInParent(), it.size.toSize()) }
+                        else Modifier.onPlaced { bounds[index] = Rect(it.positionInParent(), it.size.toSize()) }
                     Box(
                         Modifier.weight(1f).fillMaxRowHeight().heightIn(min = 52.dp)
                             .then(highlight)
@@ -138,7 +137,7 @@ internal fun ClusterSelector(
                         shapes = IconButtonDefaults.shapes(shape = MaterialTheme.shapes.large, pressedShape = MaterialTheme.shapes.small),
                     ) {
                         Icon(Icons.Rounded.Settings, stringResource(R.string.settings),
-                            Modifier.size(22.dp).graphicsLayer { rotationZ = settingsRotation }, tint = colors.onSurfaceVariant)
+                            Modifier.size(22.dp).graphicsLayer { rotationZ = settingsRotation.value }, tint = colors.onSurfaceVariant)
                     }
                 }
             }
