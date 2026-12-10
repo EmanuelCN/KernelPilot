@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -483,40 +481,70 @@ private fun DashboardCardHeader(
         ) {
             Icon(icon, null, Modifier.size(DashboardLayout.icon), tint = colors.onPrimaryContainer)
         }
-        BoxWithConstraints(Modifier.weight(1f).padding(horizontal = Space.m)) {
-            val detailMaxWidth = maxWidth * 0.45f
+        val headerModifier = Modifier.weight(1f).padding(horizontal = Space.m)
+        if (endDetail == null) {
             Row(
-                Modifier.fillMaxWidth(),
+                headerModifier,
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(Space.s),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                DashboardText(
+                    titleText,
+                    Modifier.weight(1f, fill = false).alignByBaseline().semantics { heading() },
+                    style = titleStyle,
+                )
+                if (percentage != null) {
                     DashboardText(
-                        titleText,
-                        Modifier.weight(1f, fill = false).alignByBaseline().semantics { heading() },
-                        style = titleStyle,
+                        percentage,
+                        Modifier.alignByBaseline(),
+                        style = titleStyle.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum"),
+                        color = colors.primary,
                     )
-                    if (percentage != null) {
-                        DashboardText(
-                            percentage,
-                            Modifier.alignByBaseline(),
-                            style = titleStyle.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum"),
-                            color = colors.primary,
-                        )
-                    }
                 }
-                if (endDetail != null) {
+            }
+        } else {
+            Layout(
+                modifier = headerModifier,
+                content = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DashboardText(
+                            titleText,
+                            Modifier.weight(1f, fill = false).alignByBaseline().semantics { heading() },
+                            style = titleStyle,
+                        )
+                        if (percentage != null) {
+                            DashboardText(
+                                percentage,
+                                Modifier.alignByBaseline(),
+                                style = titleStyle.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum"),
+                                color = colors.primary,
+                            )
+                        }
+                    }
                     DashboardText(
                         endDetail,
-                        Modifier.widthIn(max = detailMaxWidth),
                         style = DashboardLayout.meta.copy(fontFeatureSettings = "tnum"),
                         color = colors.onSurfaceVariant,
                         textAlign = TextAlign.End,
                     )
+                },
+            ) { measurables, constraints ->
+                val gap = Space.s.roundToPx()
+                val detailMaxWidth = (constraints.maxWidth * 0.45f).roundToInt().coerceAtLeast(0)
+                val detail = measurables[1].measure(
+                    constraints.copy(minWidth = 0, maxWidth = detailMaxWidth, minHeight = 0),
+                )
+                val leadWidth = (constraints.maxWidth - detail.width - gap).coerceAtLeast(0)
+                val lead = measurables[0].measure(
+                    constraints.copy(minWidth = 0, maxWidth = leadWidth, minHeight = 0),
+                )
+                val height = maxOf(lead.height, detail.height)
+                layout(constraints.maxWidth, height) {
+                    lead.placeRelative(0, (height - lead.height) / 2)
+                    detail.placeRelative(constraints.maxWidth - detail.width, (height - detail.height) / 2)
                 }
             }
         }
@@ -973,21 +1001,41 @@ private fun MetricGrid(
     cell: @Composable (Int) -> Unit,
 ) {
     if (size == 0) return
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fit = fittingColumns(maxColumns, maxWidth, cellWidth, LocalDensity.current.fontScale)
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            for (index in 0 until size) {
+                Box { cell(index) }
+            }
+        },
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val fit = fittingColumns(maxColumns, width.toDp(), cellWidth, fontScale)
         val effectiveFit = minOf(maxOf(size, minColumns), fit)
         val rows = (size + effectiveFit - 1) / effectiveFit
         val count = if (rows == 1) maxOf(size, minOf(minColumns, fit)) else (size + rows - 1) / rows
-        Column(verticalArrangement = Arrangement.spacedBy(DashboardLayout.rowGap)) {
-            for (first in 0 until size step count) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {
-                    repeat(count) { offset ->
-                        Box(Modifier.weight(1f)) {
-                            val index = first + offset
-                            if (index < size) cell(index)
-                        }
-                    }
+        val colGap = DashboardLayout.columnGap.roundToPx()
+        val rowGap = DashboardLayout.rowGap.roundToPx()
+        val cellPx = (width - colGap * (count - 1)).coerceAtLeast(0) / count
+        val childConstraints = Constraints(minWidth = cellPx, maxWidth = cellPx)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val rowHeights = IntArray(rows)
+        for (i in placeables.indices) {
+            val r = i / count
+            if (placeables[i].height > rowHeights[r]) rowHeights[r] = placeables[i].height
+        }
+        val totalHeight = rowHeights.sum() + rowGap * (rows - 1).coerceAtLeast(0)
+        layout(width, totalHeight) {
+            var y = 0
+            for (r in 0 until rows) {
+                var x = 0
+                val start = r * count
+                val end = minOf(start + count, placeables.size)
+                for (i in start until end) {
+                    placeables[i].placeRelative(x, y)
+                    x += cellPx + colGap
                 }
+                y += rowHeights[r] + rowGap
             }
         }
     }
