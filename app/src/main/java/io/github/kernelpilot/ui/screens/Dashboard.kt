@@ -735,39 +735,29 @@ private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier.fillM
 
 private data class InterconnectReading(
     val name: String,
-    val liveHeading: Int,
-    val maximumHeading: Int?,
     val live: String,
     val maximum: String?,
 )
 
 @Composable
 private fun InterconnectReadings(nodes: Bus.Nodes?, bus: BusSample?, ufs: List<UfsSample>) {
-    // Discovery defines the rows and headings even when a sample temporarily lacks a reading.
+    // Discovery defines the rows even when a sample temporarily lacks a reading.
     val rows = buildList {
         if (nodes?.hasPrimaryReading == true) {
-            val liveHeading = when {
-                nodes.dataRatePath != null -> R.string.dram_transfer_rate
-                nodes.isBandwidth -> R.string.ddr_bandwidth_vote
-                nodes.isVote -> R.string.dashboard_vote
-                else -> R.string.dashboard_current
-            }
-            val maximumHeading = when {
-                nodes.isDvfsrc || (nodes.max == null && nodes.hardwareMax == null) -> null
-                nodes.isBandwidth -> R.string.dashboard_max_bandwidth
-                nodes.isMif -> if (nodes.hardwareMax != null) R.string.hardware_max_freq else R.string.devfreq_maximum
-                else -> R.string.dashboard_max_freq
-            }
-            val max = bus?.maxKhz ?: if (nodes.isMif && nodes.hardwareMax == null) bus?.devfreqMax else nodes.hardwareMax
+            val hasMax = !(nodes.isDvfsrc || (nodes.max == null && nodes.hardwareMax == null))
+            val max = if (!hasMax) null else bus?.maxKhz ?: if (nodes.isMif && nodes.hardwareMax == null) bus?.devfreqMax else nodes.hardwareMax
             val live = when {
                 nodes.dataRatePath != null -> bus?.dataRate?.let { stringResource(R.string.megatransfers_per_second, it) } ?: "—"
                 nodes.isBandwidth -> bus?.curKhz?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else -> Format.mhzFromKhz(bus?.curKhz, exact = true)
             }
-            val maximum = if (nodes.isBandwidth) max?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
-                else Format.mhzFromKhz(max, exact = true)
+            val maximum = when {
+                !hasMax -> null
+                nodes.isBandwidth -> max?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
+                else -> Format.mhzFromKhz(max, exact = true)
+            }
             val name = if (nodes.isVote) R.string.tab_ddr else nodes.memoryTabLabel()
-            add(InterconnectReading(stringResource(name), liveHeading, maximumHeading, live, maximum))
+            add(InterconnectReading(stringResource(name), live, maximum))
         }
         nodes?.clocks.orEmpty().forEach { clock ->
             val name = when (clock.domain) {
@@ -777,25 +767,26 @@ private fun InterconnectReadings(nodes: Bus.Nodes?, bus: BusSample?, ufs: List<U
                 Bus.ClockDomain.INT -> R.string.internal_bus_clock
                 Bus.ClockDomain.CCI -> R.string.cci_clock
             }
-            val liveHeading = when {
-                clock.bandwidth -> R.string.ddr_bandwidth_vote
-                clock.domain in setOf(Bus.ClockDomain.INT, Bus.ClockDomain.CCI) -> R.string.dashboard_current
-                else -> R.string.dashboard_vote
-            }
-            val maximumHeading = if (clock.bandwidth) R.string.dashboard_max_bandwidth else R.string.dashboard_max_freq
             val live = bus?.clocks?.get(clock.domain)
             val frequencyUnit = clock.domain.frequencyChartUnit
-            add(InterconnectReading(stringResource(name), liveHeading, maximumHeading.takeIf { clock.maxKhz != null },
+            add(InterconnectReading(
+                stringResource(name),
                 if (clock.bandwidth) live?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else formatInterconnectClock(live, frequencyUnit),
-                if (clock.bandwidth) clock.maxKhz?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
-                else formatInterconnectClock(clock.maxKhz, frequencyUnit)))
+                clock.maxKhz?.let {
+                    if (clock.bandwidth) stringResource(R.string.ddr_mbps, it)
+                    else formatInterconnectClock(it, frequencyUnit)
+                },
+            ))
         }
         ufs.forEach { drive ->
             val name = if (ufs.size > 1) stringResource(R.string.dashboard_ufs_device, drive.device)
                 else stringResource(R.string.dashboard_ufs)
-            add(InterconnectReading(name, R.string.dashboard_vote, R.string.dashboard_max_freq.takeIf { drive.maxKhz != null },
-                Format.mhzFromKhz(drive.clockKhz, exact = true), drive.maxKhz?.let { Format.mhzFromKhz(it, exact = true) }))
+            add(InterconnectReading(
+                name,
+                Format.mhzFromKhz(drive.clockKhz, exact = true),
+                drive.maxKhz?.let { Format.mhzFromKhz(it, exact = true) },
+            ))
         }
     }
     InterconnectTable(rows)
@@ -804,21 +795,14 @@ private fun InterconnectReadings(nodes: Bus.Nodes?, bus: BusSample?, ufs: List<U
 @Composable
 private fun InterconnectTable(rows: List<InterconnectReading>) {
     if (rows.isEmpty()) return
-    val liveHeadings = rows.map { it.liveHeading }.distinct()
-    val maximumHeadings = rows.mapNotNull { it.maximumHeading }.distinct()
-    val liveHeading = liveHeadings.singleOrNull() ?: R.string.dashboard_reading
-    val maximumHeading = when (maximumHeadings.size) {
-        0 -> null
-        1 -> maximumHeadings.single()
-        else -> R.string.dashboard_maximum
-    }
+    val hasMaximum = rows.any { it.maximum != null }
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DashboardLayout.columnGap)) {
             MetricLabel(stringResource(R.string.dashboard_domain), Modifier.weight(1f).alignByBaseline())
-            MetricLabel(stringResource(liveHeading), Modifier.weight(1f).alignByBaseline())
-            if (maximumHeading != null) {
-                MetricLabel(stringResource(maximumHeading), Modifier.weight(1f).alignByBaseline())
+            MetricLabel(stringResource(R.string.dashboard_reading), Modifier.weight(1f).alignByBaseline())
+            if (hasMaximum) {
+                MetricLabel(stringResource(R.string.dashboard_maximum), Modifier.weight(1f).alignByBaseline())
             }
         }
         rows.forEach { reading ->
@@ -832,40 +816,23 @@ private fun InterconnectTable(rows: List<InterconnectReading>) {
                     style = DashboardLayout.value.copy(fontWeight = FontWeight.Medium),
                     color = colors.onSurface,
                 )
-                InterconnectCell(
+                DashboardValue(
                     reading.live,
-                    reading.liveHeading.takeIf { liveHeadings.size > 1 },
                     Modifier.weight(1f).alignByBaseline(),
                     emphasized = reading.live != "—",
                 )
-                if (maximumHeading != null && reading.maximum == null) {
-                    Spacer(Modifier.weight(1f))
-                } else if (maximumHeading != null) {
-                    InterconnectCell(
-                        reading.maximum.takeIf { reading.maximumHeading != null } ?: "—",
-                        reading.maximumHeading.takeIf { maximumHeadings.size > 1 },
-                        Modifier.weight(1f).alignByBaseline(),
-                        emphasized = false,
-                    )
+                if (hasMaximum) {
+                    if (reading.maximum == null) {
+                        Spacer(Modifier.weight(1f))
+                    } else {
+                        DashboardValue(
+                            reading.maximum,
+                            Modifier.weight(1f).alignByBaseline(),
+                            emphasized = false,
+                        )
+                    }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun InterconnectCell(value: String, qualifier: Int?, modifier: Modifier, emphasized: Boolean) {
-    if (qualifier == null) {
-        DashboardValue(value, modifier, emphasized)
-    } else {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            DashboardValue(value, Modifier.fillMaxWidth(), emphasized)
-            DashboardText(
-                stringResource(qualifier),
-                Modifier.fillMaxWidth(),
-                style = DashboardLayout.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
