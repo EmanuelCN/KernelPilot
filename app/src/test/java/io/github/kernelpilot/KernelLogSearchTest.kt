@@ -2,6 +2,7 @@ package io.github.kernelpilot
 
 import io.github.kernelpilot.core.parse.Parse
 import io.github.kernelpilot.ui.screens.findKernelLogMatches
+import io.github.kernelpilot.ui.screens.kernelLogErrors
 import io.github.kernelpilot.ui.screens.kernelLogFilename
 import io.github.kernelpilot.ui.screens.logListIndex
 import io.github.kernelpilot.ui.screens.logMatchRanges
@@ -17,6 +18,18 @@ class KernelLogSearchTest {
     @Test fun exportFilenameUsesDayWeekdayAnd24HourTime() {
         val timestamp = GregorianCalendar(2026, Calendar.OCTOBER, 20, 20, 1).time
         assertEquals("DMESG-20-Tue-20:01.txt", kernelLogFilename(timestamp))
+        assertEquals("DMESG-ERRORS-20-Tue-20:01.txt", kernelLogFilename(timestamp, errorsOnly = true))
+    }
+
+    @Test fun errorExportKeepsOnlyRedHighlightedPriorities() {
+        val records = listOf(
+            Parse.KmsgRecord(1, 0, 0, "emerg"),
+            Parse.KmsgRecord(2, 0, 2, "crit"),
+            Parse.KmsgRecord(3, 0, 3, "err"),
+            Parse.KmsgRecord(4, 0, 4, "warn"),
+            Parse.KmsgRecord(5, 0, 6, "info"),
+        )
+        assertEquals(listOf(1L, 2L, 3L), kernelLogErrors(records).map { it.seq })
     }
 
     @Test fun matchPointsIntoUnfilteredReversedHistory() = runTest {

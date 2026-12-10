@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
@@ -196,26 +197,44 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
     val snackbar = LocalSnackbar.current
     val saveError = stringResource(R.string.kernel_log_save_failed)
     val saveSuccess = stringResource(R.string.kernel_log_saved)
+    val saveErrorsSuccess = stringResource(R.string.kernel_log_errors_saved)
+    val noErrorsMessage = stringResource(R.string.kernel_log_no_errors)
     val folderError = stringResource(R.string.kernel_log_folder_unavailable)
     val root by app.priv.state.collectAsStateWithLifecycle()
     var saving by remember { mutableStateOf(false) }
+    var pendingSave by remember { mutableStateOf<Pair<List<Parse.KmsgRecord>, Boolean>?>(null) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val pending = pendingSave
+        pendingSave = null
         uri ?: return@rememberLauncherForActivityResult
-        val snapshot = session.records.toList()
+        val snapshot = pending?.first ?: session.records.toList()
+        val errorsOnly = pending?.second == true
         scope.launch {
             val saved = withContext(Dispatchers.IO) { saveKernelLog(resolver, uri, snapshot) }
-            snackbar.showSnackbar(if (saved) saveSuccess else saveError)
+            snackbar.showSnackbar(when {
+                !saved -> saveError
+                errorsOnly -> saveErrorsSuccess
+                else -> saveSuccess
+            })
         }
     }
-    fun chooseFile(name: String): Boolean = try {
+    fun chooseFile(name: String, snapshot: List<Parse.KmsgRecord>, errorsOnly: Boolean): Boolean = try {
+        pendingSave = snapshot to errorsOnly
         saver.launch(name)
         true
     } catch (_: ActivityNotFoundException) {
+        pendingSave = null
         false
     }
-    fun save() {
-        val name = kernelLogFilename()
-        val snapshot = session.records.toList()
+    fun save(errorsOnly: Boolean = false) {
+        val all = session.records.toList()
+        val snapshot = if (errorsOnly) kernelLogErrors(all) else all
+        if (errorsOnly && snapshot.isEmpty()) {
+            scope.launch { snackbar.showSnackbar(noErrorsMessage) }
+            return
+        }
+        val name = kernelLogFilename(errorsOnly = errorsOnly)
+        val okMessage = if (errorsOnly) saveErrorsSuccess else saveSuccess
         saving = true
         scope.launch {
             val message = try {
@@ -225,19 +244,19 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
                     }
                 }.first()
                 if (folder == null) {
-                    if (chooseFile(name)) null else saveError
+                    if (chooseFile(name, snapshot, errorsOnly)) null else saveError
                 } else {
                     val saved = withContext(Dispatchers.IO) {
                         saveKernelLogInFolder(resolver, folder.toUri(), name, snapshot)
                     }
                     when {
-                        saved -> saveSuccess
-                        chooseFile(name) -> folderError
+                        saved -> okMessage
+                        chooseFile(name, snapshot, errorsOnly) -> folderError
                         else -> saveError
                     }
                 }
             } catch (_: IOException) {
-                if (chooseFile(name)) folderError else saveError
+                if (chooseFile(name, snapshot, errorsOnly)) folderError else saveError
             } finally {
                 saving = false
             }
@@ -353,7 +372,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             shape = MaterialTheme.shapes.extraLarge,
             contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xxs),
         ) {
-            val action = Modifier.size(width = 52.dp, height = 48.dp)
+            val action = Modifier.size(width = 46.dp, height = 48.dp)
             val shapes = MaterialTheme.shapes
             val actionShapes = IconButtonDefaults.shapes(shape = shapes.large, pressedShape = shapes.medium)
             IconButton(onClick = {
@@ -385,15 +404,35 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             }, modifier = action, shapes = actionShapes) {
                 Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.scroll_bottom))
             }
-            IconButton(onClick = { focus.clearFocus(); save() }, enabled = session.loaded && !saving, modifier = action, shapes = actionShapes) {
-                Icon(Icons.Rounded.Save, stringResource(R.string.save))
+            ActionTooltip(stringResource(R.string.save)) {
+                IconButton(onClick = { focus.clearFocus(); save(errorsOnly = false) }, enabled = session.loaded && !saving, modifier = action, shapes = actionShapes) {
+                    Icon(Icons.Rounded.Save, stringResource(R.string.save))
+                }
+            }
+            ActionTooltip(stringResource(R.string.kernel_log_save_errors)) {
+                val canSave = session.loaded && !saving
+                IconButton(onClick = { focus.clearFocus(); save(errorsOnly = true) }, enabled = canSave, modifier = action, shapes = actionShapes) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        stringResource(R.string.kernel_log_save_errors),
+                        tint = MaterialTheme.colorScheme.error.copy(alpha = if (canSave) 1f else 0.38f),
+                    )
+                }
             }
         }
     }
 }
 
-internal fun kernelLogFilename(time: Date = Date()): String =
-    SimpleDateFormat("'DMESG-'dd-EEE-HH:mm'.txt'", Locale.US).format(time)
+internal fun isKernelLogError(record: Parse.KmsgRecord): Boolean = record.priority <= 3
+
+internal fun kernelLogErrors(records: List<Parse.KmsgRecord>): List<Parse.KmsgRecord> =
+    records.filter(::isKernelLogError)
+
+internal fun kernelLogFilename(time: Date = Date(), errorsOnly: Boolean = false): String =
+    SimpleDateFormat(
+        if (errorsOnly) "'DMESG-ERRORS-'dd-EEE-HH:mm'.txt'" else "'DMESG-'dd-EEE-HH:mm'.txt'",
+        Locale.US,
+    ).format(time)
 
 private fun saveKernelLog(resolver: ContentResolver, uri: Uri, snapshot: List<Parse.KmsgRecord>): Boolean =
     try {
@@ -554,7 +593,7 @@ private fun KernelLogRow(record: Parse.KmsgRecord, term: String, selected: Boole
         }
         Spacer(Modifier.width(Space.s))
         Text(text, style = AppTheme.ext.monoSmall,
-            color = if (record.priority <= 3) colors.error else colors.onSurface)
+            color = if (isKernelLogError(record)) colors.error else colors.onSurface)
     }
 }
 

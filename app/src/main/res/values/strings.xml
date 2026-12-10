@@ -1470,4 +1470,7 @@
     </plurals>
     <string name="backup_operation_finished">%1$s complete</string>
     <string name="backup_operation_failed">%1$s failed</string>
+    <string name="kernel_log_save_errors">Save errors only</string>
+    <string name="kernel_log_errors_saved">Kernel errors saved</string>
+    <string name="kernel_log_no_errors">No errors in kernel log</string>
 </resources>
