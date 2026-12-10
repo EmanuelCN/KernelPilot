@@ -344,9 +344,11 @@ private fun ProcessesTab() {
         }
     }
     confirmKill?.takeIf { root == RootState.GRANTED }?.let { row ->
+        val detailsRes = if (row.category == Processes.Category.USER_APP) R.string.process_kill_details
+        else R.string.process_kill_system_details
         AppDialog(onDismissRequest = { confirmKill = null },
             title = { Text(stringResource(R.string.process_kill_title, row.name)) },
-            text = { Text(stringResource(R.string.process_kill_details, row.pid)) },
+            text = { Text(stringResource(detailsRes, row.pid)) },
             confirmButton = {
                 Button(
                     onClick = {

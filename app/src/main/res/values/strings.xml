@@ -1124,8 +1124,9 @@
     <string name="process_kill">Kill process</string>
     <string name="process_kill_title">Kill %1$s?</string>
     <string name="process_kill_details">This ends PID %1$d immediately and can discard unsaved work. Android may start the process again.</string>
+    <string name="process_kill_system_details">This is a system process (PID %1$d). Stopping it can make the device unstable or trigger a reboot.</string>
     <string name="process_kill_success">Sent kill signal to PID %1$d</string>
-    <string name="process_kill_protected">This process is protected or its app could not be verified.</string>
+    <string name="process_kill_protected">This process cannot be killed safely.</string>
     <string name="process_kill_changed">The process has already ended or changed.</string>
     <string name="process_kill_failed">Could not kill process. %1$s</string>
     <string name="process_layout">Layout</string>

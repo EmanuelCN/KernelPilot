@@ -271,15 +271,19 @@ class ControlFollowUpTest {
         assertEquals(0, kernel.readsOf(path))
     }
 
-    @Test fun processKillEligibilityRejectsSystemSharedCrossUserAndStaleTargets() {
-        val candidate = Processes.Row(410, "org.example.app:worker", 0f, 1024L, 500L, "S", 2, 1,
+    @Test fun processKillEligibilityAllowsSystemProcessesWhileProtectingSelfInitAndKernelThreads() {
+        val candidate = Processes.Row(410, "org.example.app:worker", 0f, 1024L, 500L, "S", 200, 1,
             uid = 10_033, category = Processes.Category.USER_APP)
         fun allowed(row: Processes.Row) = ProcessTermination.isCandidate(row, 10_025, 100)
         assertTrue(allowed(candidate))
-        assertFalse(allowed(candidate.copy(category = Processes.Category.SYSTEM_APP)))
-        assertFalse(allowed(candidate.copy(category = Processes.Category.SHARED_APP)))
-        assertFalse(allowed(candidate.copy(category = Processes.Category.NATIVE)))
-        assertFalse(allowed(candidate.copy(uid = 110_033)))
+        assertTrue(allowed(candidate.copy(category = Processes.Category.SYSTEM_APP)))
+        assertTrue(allowed(candidate.copy(category = Processes.Category.SHARED_APP)))
+        assertTrue(allowed(candidate.copy(uid = 1000, name = "surfaceflinger", category = Processes.Category.NATIVE)))
+        assertTrue(allowed(candidate.copy(uid = 110_033)))
+        assertFalse(allowed(candidate.copy(pid = 1, uid = 0, name = "init")))
+        assertFalse(allowed(candidate.copy(pid = 2, uid = 0, name = "[kthreadd]")))
+        assertFalse(allowed(candidate.copy(pid = 55, parentPid = 2, uid = 0, name = "[kworker/0:1]")))
+        assertFalse(allowed(candidate.copy(pid = 100)))
         assertFalse(allowed(candidate.copy(uid = 10_025)))
         assertFalse(allowed(candidate.copy(state = "Z")))
         assertTrue(ProcessTermination.matchesPackage(candidate.name, "org.example.app", null))
