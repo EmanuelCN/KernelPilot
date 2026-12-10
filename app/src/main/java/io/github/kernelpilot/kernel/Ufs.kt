@@ -30,6 +30,7 @@ internal object Ufs {
         val clkScaleControl: String? = null,
         val hardwareMinKhz: Long? = null,
         val hardwareMaxKhz: Long? = null,
+        val supportedKhz: List<Long> = emptyList(),
         val freqUnit: FreqUnit = FreqUnit.HZ,
     ) {
         val liveClockPaths: List<String>
@@ -158,8 +159,9 @@ internal object Ufs {
                 sampleRates.any { it in 10_000L until 10_000_000L } -> FreqUnit.KHZ
                 else -> FreqUnit.HZ
             }
-            val hardwareMinKhz = opps.firstOrNull()?.let { clockKhz(it.toString(), unit) }
-            val hardwareMaxKhz = opps.lastOrNull()?.let { clockKhz(it.toString(), unit) }
+            val supportedKhz = opps.mapNotNull { clockKhz(it.toString(), unit) }.distinct().sorted()
+            val hardwareMinKhz = supportedKhz.firstOrNull()
+            val hardwareMaxKhz = supportedKhz.lastOrNull()
             Host(
                 device = path.substringAfterLast('/'),
                 dir = path,
@@ -173,6 +175,7 @@ internal object Ufs {
                 clkScaleControl = scaleCtrl.takeIf { readings[it] != null },
                 hardwareMinKhz = hardwareMinKhz,
                 hardwareMaxKhz = hardwareMaxKhz,
+                supportedKhz = supportedKhz,
                 freqUnit = unit,
             )
         }.distinctBy { it.identity }

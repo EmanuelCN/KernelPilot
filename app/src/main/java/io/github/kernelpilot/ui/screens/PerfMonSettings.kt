@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.VideogameAsset
@@ -67,6 +68,7 @@ import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.GpuNodes
 import io.github.kernelpilot.kernel.Thermal
+import io.github.kernelpilot.kernel.Ufs
 import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.monitor.PerfMonService
 import io.github.kernelpilot.ui.components.AppSwitch
@@ -89,7 +91,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private data class OverlayCapabilities(
-    val topology: CpuTopology?, val gpu: GpuNodes?, val bus: Bus.Nodes?, val cpuTemperature: Boolean,
+    val topology: CpuTopology?, val gpu: GpuNodes?, val bus: Bus.Nodes?, val ufsHosts: List<Ufs.Host>, val cpuTemperature: Boolean,
 )
 
 private data class OverlayComponent(
@@ -117,6 +119,7 @@ internal fun PerfMonTab(onRecording: () -> Unit) {
                 app.cachedTopology() ?: app.topology(),
                 app.monitor.cachedGpuNodes() ?: app.monitor.gpuNodes(),
                 app.monitor.cachedBusNodes() ?: app.monitor.busNodes(),
+                app.monitor.cachedUfsHosts() ?: app.monitor.ufsHosts(),
                 Thermal.cpuZones(app.monitor.thermalZones()).isNotEmpty(),
             )
         }
@@ -149,7 +152,8 @@ internal fun PerfMonTab(onRecording: () -> Unit) {
             val hardware = capabilities
             val rows = remember(context, saved, hardware, root) {
                 PerfMonService.exampleRows(context, saved, hardware?.topology, hardware?.gpu,
-                    hardware?.bus, hardware?.cpuTemperature == true, root == RootState.GRANTED)
+                    hardware?.bus, hardware?.cpuTemperature == true, root == RootState.GRANTED,
+                    hardware?.ufsHosts.orEmpty())
             }
             PerfMonCard {
                 Column(Modifier.padding(start = Space.m, end = Space.m, bottom = Space.s),
@@ -309,8 +313,33 @@ private fun OverlayComponents(
 ) {
     val cpu = saved.value(Settings.perfmonCpus)
     val perCore = saved.value(Settings.perfmonFreq) || saved.value(Settings.perfmonLoad)
-    val groups = listOf(
-        OverlayComponentGroup(stringResource(R.string.cpu), listOf(
+    val bus = capabilities?.bus
+    val ufsAvailable = capabilities?.ufsHosts?.any { it.liveClockPaths.isNotEmpty() } == true
+    val memoryHwComponents = buildList {
+        if (capabilities == null) {
+            add(OverlayComponent(Settings.perfmonBus, R.string.tab_ddr, Icons.Rounded.Layers))
+        } else {
+            if (bus?.hasPrimaryReading == true) {
+                val label = if (bus.isVote) R.string.tab_ddr else bus.memoryTabLabel()
+                add(OverlayComponent(Settings.perfmonBus, label, Icons.Rounded.Layers))
+            }
+            bus?.clocks.orEmpty().forEach { clock ->
+                val (pref, label) = when (clock.domain) {
+                    Bus.ClockDomain.LLCC -> Settings.perfmonLlcc to R.string.dashboard_llcc
+                    Bus.ClockDomain.L3 -> Settings.perfmonL3 to R.string.dashboard_l3
+                    Bus.ClockDomain.L3_1 -> Settings.perfmonL3Secondary to R.string.dashboard_l3_secondary
+                    Bus.ClockDomain.INT -> Settings.perfmonIntBus to R.string.internal_bus_clock
+                    Bus.ClockDomain.CCI -> Settings.perfmonCci to R.string.cci_clock
+                }
+                add(OverlayComponent(pref, label, Icons.Rounded.Layers))
+            }
+            if (ufsAvailable) {
+                add(OverlayComponent(Settings.perfmonUfs, R.string.dashboard_ufs, Icons.Rounded.Storage))
+            }
+        }
+    }
+    val groups = buildList {
+        add(OverlayComponentGroup(stringResource(R.string.cpu), listOf(
             listOf(
                 OverlayComponent(Settings.perfmonCpus, R.string.comp_cpus, Icons.Rounded.Memory),
                 OverlayComponent(Settings.perfmonClusters, R.string.perfmon_group_by_cluster, Icons.Rounded.Dashboard,
@@ -322,20 +351,21 @@ private fun OverlayComponents(
                 OverlayComponent(Settings.perfmonTemp, R.string.perfmon_cpu_temp, Icons.Rounded.Thermostat,
                     capabilities?.cpuTemperature != false),
             ),
-        )),
-        OverlayComponentGroup(stringResource(R.string.perfmon_graphics_memory), listOf(listOf(
+        )))
+        add(OverlayComponentGroup(stringResource(R.string.perfmon_graphics_memory), listOf(listOf(
             OverlayComponent(Settings.perfmonGpu, R.string.comp_gpu, Icons.Rounded.VideogameAsset,
                 capabilities == null || capabilities.gpu != null),
             OverlayComponent(Settings.perfmonRam, R.string.comp_ram, Icons.Rounded.Memory),
-            OverlayComponent(Settings.perfmonBus, R.string.perfmon_memory_hw, Icons.Rounded.Layers,
-                capabilities == null || capabilities.bus?.hasReadings == true),
-        ))),
-        OverlayComponentGroup(stringResource(R.string.perfmon_battery_performance), listOf(listOf(
+        ))))
+        if (memoryHwComponents.isNotEmpty()) {
+            add(OverlayComponentGroup(stringResource(R.string.perfmon_memory_hw), memoryHwComponents.chunked(3)))
+        }
+        add(OverlayComponentGroup(stringResource(R.string.perfmon_battery_performance), listOf(listOf(
             OverlayComponent(Settings.perfmonBatteryTemp, R.string.perfmon_battery_temp, Icons.Rounded.Thermostat),
             OverlayComponent(Settings.perfmonPower, R.string.perfmon_power, Icons.Rounded.ElectricBolt),
             OverlayComponent(Settings.perfmonFps, R.string.comp_fps, Icons.Rounded.Speed, hasRoot),
-        ))),
-    )
+        ))))
+    }
     val count = groups.sumOf { group -> group.rows.sumOf { row -> row.count { it.available && saved.value(it.pref) } } }
     val expansion = stringResource(if (expanded) R.string.appearance_expanded else R.string.appearance_collapsed)
     val panelMotion = motion

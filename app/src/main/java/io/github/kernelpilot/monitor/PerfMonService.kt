@@ -50,6 +50,7 @@ import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.GpuNodes
+import io.github.kernelpilot.kernel.Ufs
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.OverlayPalette
 import io.github.kernelpilot.graph
@@ -469,11 +470,14 @@ class PerfMonService : Service() {
             .flatMapLatest { if (it) graph.monitor.overlayGpu else flowOf(null) }
         val memory = visibleConfig.map { it?.ram == true }.distinctUntilChanged()
             .flatMapLatest { if (it) graph.monitor.memoryReadings else flowOf(null) }
-        val bus = visibleConfig.map { it?.bus == true }.distinctUntilChanged()
+        val bus = visibleConfig.map { it?.anyBus == true }.distinctUntilChanged()
             .flatMapLatest { if (it) graph.monitor.busCurrentReadings else flowOf(null) }
+        val ufs = visibleConfig.map { it?.ufs == true }.distinctUntilChanged()
+            .flatMapLatest { if (it) graph.monitor.overlayUfs else flowOf(null) }
+        val memoryHw = combine(bus, ufs, ::Pair)
         val hardware = combine(cpu, gpu, memory, ::Triple)
-        val rows = combine(visibleConfig, hardware, extras, bus) { cfg, hw, extra, busSample ->
-            if (cfg == null) emptyList() else render(this@PerfMonService, cfg, hw.first, hw.second, hw.third, extra, busSample,
+        val rows = combine(visibleConfig, hardware, extras, memoryHw) { cfg, hw, extra, (busSample, ufsSample) ->
+            if (cfg == null) emptyList() else render(this@PerfMonService, cfg, hw.first, hw.second, hw.third, extra, busSample, ufsSample,
                 if (cfg.cpus && cfg.clusters && (cfg.freq || cfg.load) && hw.first != null)
                     graph.cachedTopology() ?: graph.topology() else null)
         }.distinctUntilChanged()
@@ -755,13 +759,23 @@ class PerfMonService : Service() {
             val cpus: Boolean, val clusters: Boolean, val freq: Boolean, val load: Boolean,
             val gpu: Boolean, val ram: Boolean, val fps: Boolean, val temp: Boolean, val power: Boolean, val fahr: Boolean,
             val batteryTemp: Boolean, val batteryFahr: Boolean, val bus: Boolean,
-        )
+            val llcc: Boolean, val l3: Boolean, val l3Secondary: Boolean, val intBus: Boolean, val cci: Boolean, val ufs: Boolean,
+        ) {
+            val anyBus: Boolean get() = bus || llcc || l3 || l3Secondary || intBus || cci
+            fun domainEnabled(domain: Bus.ClockDomain): Boolean = when (domain) {
+                Bus.ClockDomain.LLCC -> llcc
+                Bus.ClockDomain.L3 -> l3
+                Bus.ClockDomain.L3_1 -> l3Secondary
+                Bus.ClockDomain.INT -> intBus
+                Bus.ClockDomain.CCI -> cci
+            }
+        }
 
         private data class ExtraMetrics(val temp: Float? = null, val watts: Double? = null, val batteryTemp: Float? = null)
 
         private fun render(
             context: Context, cfg: Config, c: CpuSample?, g: GpuSample?, m: MemSample?,
-            extras: ExtraMetrics, bus: BusSample?, topology: CpuTopology?,
+            extras: ExtraMetrics, bus: BusSample?, ufs: List<UfsSample>?, topology: CpuTopology?,
         ): List<Pair<String, String>> {
             val out = ArrayList<Pair<String, String>>()
             if (cfg.cpus && c != null) {
@@ -782,17 +796,20 @@ class PerfMonService : Service() {
             if (cfg.gpu && g != null) {
                 out += "GPU" to "${Format.gpuClock(g.freqKhz)} ${Format.percent(g.load)}"
             }
-            if (cfg.bus && bus != null) {
-                val label = bus.name.takeIf { !bus.reportedVote && (it == "MIF" || it == "DRAM controller") }
-                    ?: context.getString(R.string.tab_ddr)
-                val reading = when {
-                    bus.dataRate != null -> context.getString(R.string.megatransfers_per_second, bus.dataRate)
-                    bus.curKhz == null -> null
-                    bus.bandwidth -> context.getString(R.string.ddr_mbps, bus.curKhz)
-                    else -> Format.mhzFromKhz(bus.curKhz, exact = true)
+            if (bus != null) {
+                if (cfg.bus) {
+                    val label = bus.name.takeIf { !bus.reportedVote && (it == "MIF" || it == "DRAM controller") }
+                        ?: context.getString(R.string.tab_ddr)
+                    val reading = when {
+                        bus.dataRate != null -> context.getString(R.string.megatransfers_per_second, bus.dataRate)
+                        bus.curKhz == null -> null
+                        bus.bandwidth -> context.getString(R.string.ddr_mbps, bus.curKhz)
+                        else -> Format.mhzFromKhz(bus.curKhz, exact = true)
+                    }
+                    if (reading != null) out += label to reading
                 }
-                if (reading != null) out += label to reading
                 for ((domain, value) in bus.clocks) {
+                    if (!cfg.domainEnabled(domain)) continue
                     val name = when (domain) {
                         Bus.ClockDomain.LLCC -> R.string.dashboard_llcc
                         Bus.ClockDomain.L3 -> R.string.dashboard_l3
@@ -803,6 +820,13 @@ class PerfMonService : Service() {
                     val clockReading = if (domain in bus.bandwidthDomains) context.getString(R.string.ddr_mbps, value)
                         else Format.mhzFromKhz(value, exact = true)
                     out += context.getString(name) to clockReading
+                }
+            }
+            if (cfg.ufs && !ufs.isNullOrEmpty()) {
+                ufs.forEach { drive ->
+                    val label = if (ufs.size > 1) context.getString(R.string.dashboard_ufs_device, drive.device)
+                        else context.getString(R.string.dashboard_ufs)
+                    out += label to Format.mhzFromKhz(drive.clockKhz, exact = true)
                 }
             }
             if (cfg.ram && m?.totalKb != null && m.availKb != null) out += "RAM" to Format.percent((m.totalKb - m.availKb).toFloat() / m.totalKb * 100)
@@ -818,14 +842,16 @@ class PerfMonService : Service() {
                 value(Settings.perfmonLoad), value(Settings.perfmonGpu), value(Settings.perfmonRam),
                 value(Settings.perfmonFps), value(Settings.perfmonTemp), value(Settings.perfmonPower),
                 value(Settings.fahrenheit), value(Settings.perfmonBatteryTemp), value(Settings.batteryFahrenheit),
-                value(Settings.perfmonBus))
+                value(Settings.perfmonBus), value(Settings.perfmonLlcc), value(Settings.perfmonL3),
+                value(Settings.perfmonL3Secondary), value(Settings.perfmonIntBus), value(Settings.perfmonCci),
+                value(Settings.perfmonUfs))
         }
 
         private fun fpsLine(rate: Float?) = "FPS" to (rate?.let { String.format(java.util.Locale.US, "%.0f", it) } ?: "—")
 
         internal fun exampleRows(
             context: Context, prefs: Preferences, topology: CpuTopology?, gpu: GpuNodes?, bus: Bus.Nodes?,
-            cpuTemperature: Boolean, hasRoot: Boolean,
+            cpuTemperature: Boolean, hasRoot: Boolean, ufsHosts: List<Ufs.Host> = emptyList(),
         ): List<Pair<String, String>> {
             val cfg = overlayConfig(prefs)
             val cpuIds = topology?.possible?.takeIf { it.isNotEmpty() } ?: listOf(0)
@@ -847,8 +873,11 @@ class PerfMonService : Service() {
                     bandwidthDomains = nodes.clocks.filter { it.bandwidth }.mapTo(mutableSetOf()) { it.domain },
                     reportedVote = nodes.isVote)
             }
+            val storage = ufsHosts.filter { it.liveClockPaths.isNotEmpty() }.map { host ->
+                UfsSample(host.device, host.hardwareMaxKhz ?: host.hardwareMinKhz ?: 300_000L, host.hardwareMaxKhz, Series.EMPTY)
+            }
             val rows = render(context, cfg, CpuSample(cores, 16f, emptyList()), graphics, memory,
-                ExtraMetrics(47f.takeIf { cpuTemperature }, -1.43, 32f), interconnect, topology)
+                ExtraMetrics(47f.takeIf { cpuTemperature }, -1.43, 32f), interconnect, storage, topology)
             return if (cfg.fps) rows + fpsLine(90f.takeIf { hasRoot }) else rows
         }
 

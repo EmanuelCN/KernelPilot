@@ -11,6 +11,7 @@ import io.github.kernelpilot.ui.nav.*
 import io.github.kernelpilot.ui.screens.AppSort
 import io.github.kernelpilot.ui.screens.MonitorPage
 import io.github.kernelpilot.ui.screens.isXiaomiDevice
+import io.github.kernelpilot.ui.screens.memoryTabLabel
 import io.github.kernelpilot.ui.screens.profileTabs
 
 private class Catalog(private val graph: AppGraph) {
@@ -229,6 +230,7 @@ internal suspend fun AppGraph.hardwareSearchEntries(
 ): List<SearchEntry> {
     val gpu = monitor.gpuNodes()
     val bus = monitor.busNodes()
+    val ufsHosts = monitor.ufsHosts()
     val zones = monitor.thermalZones()
     val hasCpuStats = topology.clusters.any { io.exists("${it.dir}/stats/time_in_state") }
     val hasWakelocks = io.exists("/sys/class/wakeup") || io.exists("/sys/kernel/debug/wakeup_sources") || io.exists("/proc/wakelocks") ||
@@ -285,8 +287,22 @@ internal suspend fun AppGraph.hardwareSearchEntries(
             monitor(MonitorPage.HARDWARE, R.string.comp_gpu, "gpu", keywords = "graphics utilization load clock current minimum maximum frequency")
             component(R.string.comp_gpu, "graphics overlay")
         }
-        if (bus?.hasReadings == true) {
-            component(R.string.perfmon_memory_hw, "DRAM DDR MIF INT CCI LLCC L3 clock transfer rate bandwidth overlay")
+        if (bus?.hasPrimaryReading == true) {
+            val primaryLabel = if (bus.isVote) R.string.tab_ddr else bus.memoryTabLabel()
+            component(primaryLabel, "DRAM DDR MIF memory hw clock transfer rate bandwidth overlay")
+        }
+        bus?.clocks.orEmpty().forEach { clock ->
+            val title = when (clock.domain) {
+                Bus.ClockDomain.LLCC -> R.string.dashboard_llcc
+                Bus.ClockDomain.L3 -> R.string.dashboard_l3
+                Bus.ClockDomain.L3_1 -> R.string.dashboard_l3_secondary
+                Bus.ClockDomain.INT -> R.string.internal_bus_clock
+                Bus.ClockDomain.CCI -> R.string.cci_clock
+            }
+            component(title, "memory hw interconnect clock frequency overlay")
+        }
+        if (ufsHosts.any { it.liveClockPaths.isNotEmpty() }) {
+            component(R.string.dashboard_ufs, "ufs storage clock frequency memory hw overlay")
         }
         if (swaps.any { "zram" in it }) monitor(MonitorPage.MEMORY, R.string.tab_zram, "ZRAM", keywords = "swap compressed ram")
         if (swaps.any { "vbswap" in it }) monitor(MonitorPage.MEMORY, R.string.vbswap_title, "VBSWAP", keywords = "swap ram")

@@ -227,6 +227,7 @@ class Monitor(
     fun invalidate() {
         gpuResolved = false
         busResolved = false
+        ufsResolved = false
         gpuMisses = 0
         busMisses = 0
         ufsResolvedAt = -PROVIDER_RETRY_MS
@@ -540,16 +541,20 @@ class Monitor(
     internal val busCurrentReadings = busStream.readings(READ)
 
     private val ufsMutex = Mutex()
-    private var ufsHosts = emptyList<Ufs.Host>()
-    private var ufsWasRoot = false
+    @Volatile private var ufsHosts = emptyList<Ufs.Host>()
+    @Volatile private var ufsResolved = false
+    @Volatile private var ufsWasRoot = false
     @Volatile private var ufsResolvedAt = -PROVIDER_RETRY_MS
+
+    internal fun cachedUfsHosts(): List<Ufs.Host>? = ufsHosts.takeIf { ufsResolved && ufsWasRoot == io.priv.isRoot }
 
     internal suspend fun ufsHosts(): List<Ufs.Host> = ufsMutex.withLock {
         val root = io.priv.isRoot
         val now = SystemClock.elapsedRealtime()
-        if (ufsWasRoot != root || now - ufsResolvedAt >= PROVIDER_RETRY_MS) {
+        if (!ufsResolved || ufsWasRoot != root || now - ufsResolvedAt >= PROVIDER_RETRY_MS) {
             ufsHosts = onLane(Lane.DISCOVERY) { Ufs.discover(io) }
             ufsWasRoot = root
+            ufsResolved = true
             ufsResolvedAt = now
         }
         ufsHosts
@@ -584,6 +589,7 @@ class Monitor(
     }
     internal val ufs = ufsStream.graphs
     internal val ufsReadings = ufsStream.readings(READ or DETAILS)
+    internal val overlayUfs = ufsStream.readings(READ)
 
     // ---- I/O ----
     private var prevIo: Pair<Long, Map<String, Parse.BlockStat>>? = null
