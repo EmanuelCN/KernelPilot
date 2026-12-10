@@ -363,7 +363,7 @@ private fun ProfileValueRow(
     val scheme = MaterialTheme.motionScheme
     val container by animateColorAsState(
         if (overridden) colors.secondaryContainer else colors.surfaceContainer,
-        if (LocalReducedMotion.current) snap() else scheme.fastEffectsSpec(), label = "Profile setting color",
+        scheme.fastEffectsSpec(), label = "Profile setting color",
     )
     val valueColor = if (overridden) colors.onSecondaryContainer else colors.onSurfaceVariant
     val state = stringResource(if (overridden) R.string.profile_overridden else R.string.profile_inherited)
@@ -415,8 +415,8 @@ internal fun ProfileExpandable(
                 if (!expanded) summary?.invoke()
             }
             AnimatedVisibility(expanded,
-                enter = expandVertically(animationSpec = if (reduced) snap() else motion.defaultSpatialSpec()),
-                exit = shrinkVertically(animationSpec = if (reduced) snap() else motion.defaultSpatialSpec())) {
+                enter = expandVertically(animationSpec = motion.defaultSpatialSpec()),
+                exit = shrinkVertically(animationSpec = motion.defaultSpatialSpec())) {
                 Column(content = content)
             }
         }
@@ -470,7 +470,7 @@ private fun FrequencyTile(modifier: Modifier, title: String, t: Tunable, value: 
     val animation = MaterialTheme.motionScheme
     val container by animateColorAsState(
         if (value == null) colors.surfaceContainerHigh else colors.secondaryContainer,
-        if (LocalReducedMotion.current) snap() else animation.fastEffectsSpec(), label = "Frequency selection",
+        animation.fastEffectsSpec(), label = "Frequency selection",
     )
     val foreground = if (value == null) colors.onSurface else colors.onSecondaryContainer
     Surface(onClick = onPick, modifier = modifier, shape = MaterialTheme.shapes.medium, color = container, contentColor = foreground) {
@@ -526,17 +526,16 @@ private fun CoreGrid(cpus: List<Int>, controls: Map<Int, Tunable>, overrides: Ma
 private fun CoreTile(cpu: Int, state: CoreState, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val reduced = LocalReducedMotion.current
     val corner by animateDpAsState(when (state) {
         CoreState.DEFAULT -> 8.dp
         CoreState.OFFLINE -> 16.dp
         CoreState.ONLINE -> 24.dp
-    }, if (reduced) snap() else motion.fastSpatialSpec(), label = "CPU core shape")
+    }, motion.fastSpatialSpec(), label = "CPU core shape")
     val background by animateColorAsState(when (state) {
         CoreState.DEFAULT -> colors.surfaceContainer
         CoreState.OFFLINE -> colors.secondaryContainer
         CoreState.ONLINE -> colors.primaryContainer
-    }, if (reduced) snap() else motion.fastEffectsSpec(), label = "CPU core color")
+    }, motion.fastEffectsSpec(), label = "CPU core color")
     val foreground = when (state) {
         CoreState.DEFAULT -> colors.onSurfaceVariant
         CoreState.OFFLINE -> colors.onSecondaryContainer

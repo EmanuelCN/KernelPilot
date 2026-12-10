@@ -132,6 +132,8 @@ import io.github.kernelpilot.ui.theme.LocalSystemRemovesAnimations
 import io.github.kernelpilot.ui.theme.Motion
 import io.github.kernelpilot.ui.theme.motion
 import io.github.kernelpilot.ui.theme.motionFrameRate
+import io.github.kernelpilot.ui.theme.navigationEasing
+import io.github.kernelpilot.ui.theme.navigationPanelSpec
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -180,7 +182,7 @@ internal fun AppShell(
     val panelVisible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
     val reduced = LocalReducedMotion.current
     val m = motion
-    val panelSpec = m.navigationPanelSpec(LocalSystemRemovesAnimations.current)
+    val panelSpec = navigationPanelSpec(LocalSystemRemovesAnimations.current)
     val closePanel: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, panelSpec) } }
     val toolbarAnchor = remember { ToolbarAnchor() }
     val centerAnchor = remember { ToolbarAnchor() }
@@ -274,7 +276,8 @@ internal fun AppShell(
             graph.prefetch.navigationChanged()
             handoff.value = null
             openingFromBar.value = null
-            if (route == Dashboard) returningFromCard = previous?.takeUnless { it is ToolbarRoute }
+            if (fromToolbar && existing >= 0) dockBack.value = previous
+            if (route == Dashboard) returningFromCard = previous?.takeUnless { fromToolbar || it is ToolbarRoute }
             while (backStack.lastIndex > keepThrough) backStack.removeAt(backStack.lastIndex)
             if (existing < 0) {
                 val key = if (fromToolbar) ToolbarRoute(route) else route
@@ -287,7 +290,7 @@ internal fun AppShell(
         }
         if (!previous?.destination().isBatteryDestination() && route.isBatteryDestination()) BatterySelection.enter()
         if (panelVisible || panel.targetValue == NavigationExpansion.Expanded) {
-            if (previous?.destination() == route) closePanel()
+            if (reduced || previous?.destination() == route) closePanel()
             // The handoff has captured the dock bounds. Close on selection so the incoming
             // transition cannot override a later request to reopen the panel.
             else scope.launch(start = CoroutineStart.UNDISPATCHED) { panel.snapTo(NavigationExpansion.Collapsed) }
@@ -423,7 +426,7 @@ internal fun AppShell(
                     ),
                     transitionSpec = {
                         when {
-                            targetState.metadata[Motion.KIND] == Motion.TOOLBAR -> m.containerFade()
+                            targetState.metadata[Motion.KIND] == Motion.TOOLBAR -> m.dock()
                             targetState.metadata[Motion.KIND] == Motion.CONTAINER -> m.containerFade()
                             else -> if (backStack.lastOrNull()?.destination() in topLevel) m.fadeThrough() else m.forward()
                         }
@@ -431,7 +434,7 @@ internal fun AppShell(
                     popTransitionSpec = {
                         when {
                             initialState.metadata[Motion.KIND] == Motion.TOOLBAR ||
-                                initialState.metadata[ToolbarEntryIdentity] == dockBack.value -> if (reduced) m.containerFade(returning = true) else
+                                initialState.metadata[ToolbarEntryIdentity] == dockBack.value -> if (reduced) m.dock(returning = true) else
                                 ContentTransform(EnterTransition.None, ExitTransition.KeepUntilTransitionsFinished, targetContentZIndex = -1f)
                             initialState.metadata[Motion.KIND] == Motion.CONTAINER -> m.containerFade(returning = true)
                             else -> m.back(keepIncomingStationary = targetState.metadata[Motion.KIND] == Motion.DASHBOARD)
@@ -439,7 +442,7 @@ internal fun AppShell(
                     },
                     predictivePopTransitionSpec = { edge ->
                         when {
-                            initialState.metadata[Motion.KIND] == Motion.TOOLBAR -> if (reduced) m.containerFade(returning = true) else
+                            initialState.metadata[Motion.KIND] == Motion.TOOLBAR -> if (reduced) m.dock(returning = true) else
                                 ContentTransform(EnterTransition.None, ExitTransition.KeepUntilTransitionsFinished, targetContentZIndex = -1f)
                             initialState.metadata[Motion.KIND] == Motion.CONTAINER -> m.containerFade(returning = true)
                             else -> m.predictiveBack(edge, keepIncomingStationary = targetState.metadata[Motion.KIND] == Motion.DASHBOARD)
@@ -478,7 +481,7 @@ internal fun AppShell(
                 }
                 val start = closing.start
                 if (start != null && closing.opening.recorded) {
-                    Box(Modifier.fillMaxSize().then(scene)
+                    Box(Modifier.fillMaxSize().then(scene).motionFrameRate(true)
                         .drawBehind {
                             if (closing.fromGesture && closing.opening.source == returnTo && closing.opening.sourceRecorded) drawLayer(sourceLayer)
                         }
@@ -734,7 +737,7 @@ internal fun toolbarReturnOutline(dock: Rect, viewport: Size, fraction: Float): 
     return RoundRect(rect, CornerRadius(dock.height / 2f * fraction))
 }
 
-private val dockFoldSpec = tween<Float>(durationMillis = 320)
+private val dockFoldSpec = tween<Float>(durationMillis = 320, easing = navigationEasing)
 
 private class DockClip(val height: Float, val radius: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =

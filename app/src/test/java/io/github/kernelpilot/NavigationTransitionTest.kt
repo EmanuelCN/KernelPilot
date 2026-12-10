@@ -6,6 +6,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.material3.MotionScheme
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -20,8 +21,10 @@ import io.github.kernelpilot.ui.nav.ToolbarRoute
 import io.github.kernelpilot.ui.nav.returnsThroughToolbar
 import io.github.kernelpilot.ui.nav.toolbarReturnOutline
 import io.github.kernelpilot.ui.nav.toolbarRole
+import io.github.kernelpilot.ui.theme.AppMotionScheme
 import io.github.kernelpilot.ui.theme.Motion
-import io.github.kernelpilot.ui.theme.ReducedAppMotionScheme
+import io.github.kernelpilot.ui.theme.appAnimationScale
+import io.github.kernelpilot.ui.theme.navigationPanelSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -33,30 +36,50 @@ class NavigationTransitionTest {
     private val battery = ToolbarRoute(BatteryMonitor)
     private val dock = Rect(42f, 2180f, 1038f, 2316f)
 
-    @Test fun reducedNavigationKeepsBriefFadesAndBackLayerOrdering() {
-        val scheme = ReducedAppMotionScheme()
-        val motion = Motion(scheme, rtl = false, reduced = true)
-        assertEquals(100, scheme.defaultEffectsSpec<Float>().durationMillis)
-        for (transform in listOf(motion.forward(), motion.back(), motion.predictiveBack(edge = 0), motion.fadeThrough())) {
+    @Test fun reducedNavigationKeepsCardMotionInPlaceAndUsesTheDockOnReturn() {
+        val motion = Motion(MotionScheme.standard(), rtl = false, reduced = true, reducedTravelPx = 20)
+        val card = motion.containerFade()
+        val cardReturn = motion.containerFade(returning = true)
+        assertNotEquals(motion.fadeThrough().targetContentEnter, card.targetContentEnter)
+        assertNotEquals(motion.fadeThrough().initialContentExit, card.initialContentExit)
+        assertEquals(card.targetContentEnter, cardReturn.targetContentEnter)
+        assertEquals(card.initialContentExit, cardReturn.initialContentExit)
+        assertNotEquals(card.targetContentEnter, motion.dock().targetContentEnter)
+        assertNotEquals(cardReturn.initialContentExit, motion.dock(returning = true).initialContentExit)
+        for (transform in listOf(motion.forward(), motion.fadeThrough(), motion.dock())) {
             assertNotEquals(EnterTransition.None, transform.targetContentEnter)
             assertNotEquals(ExitTransition.None, transform.initialContentExit)
+            assertEquals(0f, transform.targetContentZIndex, 0f)
             assertNull(transform.sizeTransform)
         }
-        assertEquals(0f, motion.forward().targetContentZIndex, 0f)
-        assertEquals(-1f, motion.back().targetContentZIndex, 0f)
-        assertEquals(-1f, motion.predictiveBack(edge = 0).targetContentZIndex, 0f)
+        for (transform in listOf(motion.back(), motion.predictiveBack(edge = 0), cardReturn, motion.dock(returning = true))) {
+            assertNotEquals(EnterTransition.None, transform.targetContentEnter)
+            assertNotEquals(ExitTransition.None, transform.initialContentExit)
+            assertEquals(-1f, transform.targetContentZIndex, 0f)
+            assertNull(transform.sizeTransform)
+        }
     }
 
-    @Test fun reducedNavigationPanelRevealsBeforeReachingTheOpenAnchor() {
-        val motion = Motion(ReducedAppMotionScheme(), rtl = false, reduced = true)
-        val spec = motion.navigationPanelSpec(animationsDisabled = false).vectorize(Float.VectorConverter)
+    @Test fun navigationPanelSharesTheNormalOpeningSpring() {
+        val spring = navigationPanelSpec(animationsDisabled = false)
+        assertEquals(AppMotionScheme().defaultSpatialSpec<Float>(), spring)
+        val spec = spring.vectorize(Float.VectorConverter)
         val closed = AnimationVector1D(0f)
-        val open = AnimationVector1D(1f)
-        val duration = spec.getDurationNanos(closed, open, closed)
-        assertEquals(160_000_000L, duration)
-        val halfway = spec.getValueFromNanos(duration / 2, closed, open, closed).value
-        assertTrue(halfway > 0f && halfway < 1f)
-        assertTrue(motion.navigationPanelSpec(animationsDisabled = true) is SnapSpec)
+        val open = AnimationVector1D(-600f)
+        val firstFrame = spec.getValueFromNanos(16_666_667L, closed, open, closed).value
+        assertTrue(firstFrame > open.value && firstFrame < closed.value)
+        assertTrue(navigationPanelSpec(animationsDisabled = true) is SnapSpec)
+    }
+
+    @Test fun fractionalAnimatorScalesKeepDistinctDurationsWithTimeForIntermediateFrames() {
+        val scales = (1..10).map { appAnimationScale(it / 10f) }
+        assertTrue(scales.first() > 0.1f)
+        assertTrue(scales.zipWithNext().all { (shorter, longer) -> shorter < longer })
+        assertEquals(1f, scales.last(), 0f)
+        assertEquals(0f, appAnimationScale(0f), 0f)
+        assertEquals(0.5f, appAnimationScale(0.5f), 0f)
+        assertEquals(0.75f, appAnimationScale(0.75f), 0f)
+        assertEquals(2f, appAnimationScale(2f), 0f)
     }
 
     @Test fun childScreensKeepTheirOwnTransitionsWhateverOpenedTheParent() {

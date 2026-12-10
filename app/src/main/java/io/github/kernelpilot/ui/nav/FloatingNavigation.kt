@@ -366,8 +366,7 @@ internal fun FloatingNavigation(
                 shadowElevation = if (appearance == ThemeAppearance.Dark) NavigationElevation else 0.dp,
             ) {
                 Column {
-                    // Measure one menu at its full size and clip its viewport. Its first rows
-                    // are revealed first while the toolbar keeps the same on-screen bounds.
+                    // In reduced motion the dock uncovers rows at their final screen positions.
                     Layout(
                         content = {
                             Column(
@@ -385,9 +384,7 @@ internal fun FloatingNavigation(
                                 )
                             }
                         },
-                        modifier = Modifier.clipToBounds().then(
-                            if (reduced) Modifier.graphicsLayer { alpha = panel.expansion } else Modifier,
-                        ),
+                        modifier = Modifier.clipToBounds(),
                     ) { measurables, constraints ->
                         val menu = measurables.single().measure(constraints.copy(minHeight = 0))
                         val distance = menu.height.toFloat()
@@ -398,7 +395,9 @@ internal fun FloatingNavigation(
                             })
                         }
                         val revealed = (distance * panel.expansion).roundToInt()
-                        layout(menu.width, revealed) { if (revealed > 0) menu.placeRelative(0, 0) }
+                        layout(menu.width, revealed) {
+                            if (revealed > 0) menu.placeRelative(0, if (reduced) revealed - menu.height else 0)
+                        }
                     }
                     val actionWidth = 56.dp
                     Row(
@@ -438,7 +437,8 @@ internal fun FloatingNavigation(
                                 style = MaterialTheme.typography.labelLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Rounded.KeyboardArrowUp, if (expanded) closeLabel else menuLabel,
                                 Modifier.size(20.dp).graphicsLayer {
-                                    rotationZ = if (reduced) { if (expanded) 180f else 0f } else panel.expansion * 180f
+                                    if (reduced) scaleY = 1f - 2f * panel.expansion
+                                    else rotationZ = panel.expansion * 180f
                                 })
                         }
                         val label = stringResource(R.string.open_shortcut, shortcut.label(LocalResources.current))
@@ -458,13 +458,16 @@ internal fun FloatingNavigation(
         val restore = panel.targetValue
         try {
             val origin = panel.offset
-            panel.anchoredDrag(dragPriority = MutatePriority.PreventUserInput) {
-                events.collect { event -> dragTo(origin * (1f - event.progress)) }
+            try {
+                panel.anchoredDrag(dragPriority = MutatePriority.PreventUserInput) {
+                    events.collect { event -> dragTo(origin * (1f - event.progress)) }
+                }
+            } catch (cancelled: CancellationException) {
+                scope.launch { panel.animateTo(restore, panelSpec) }
+                throw cancelled
             }
+            // A new interaction can interrupt the settle after Back has already committed.
             panel.animateTo(NavigationExpansion.Collapsed, panelSpec)
-        } catch (cancelled: CancellationException) {
-            scope.launch { panel.animateTo(restore, panelSpec) }
-            throw cancelled
         } finally {
             predicting = false
         }

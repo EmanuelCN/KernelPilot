@@ -2,12 +2,12 @@ package io.github.kernelpilot.ui.theme
 
 import android.content.Context
 import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -134,6 +134,7 @@ internal fun KernelTheme(
     accent: Accent,
     wallpaperRevision: Int,
     reduceAppMotion: Boolean,
+    systemRemovesAnimations: Boolean,
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -151,9 +152,6 @@ internal fun KernelTheme(
         effectiveScheme to icon
     } else {
         remember(ctx, appearance, accent) { manualColorScheme(ctx, appearance, accent) } to accent
-    }
-    val systemRemovesAnimations = remember(ctx) {
-        runCatching { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
     }
     val reduceMotion = reduceAppMotion || systemRemovesAnimations
     val ext = remember(scheme, appearance) {
@@ -177,7 +175,7 @@ internal fun KernelTheme(
     }
     MaterialExpressiveTheme(
         colorScheme = scheme,
-        motionScheme = remember(reduceMotion) { if (reduceMotion) ReducedAppMotionScheme() else AppMotionScheme() },
+        motionScheme = remember(reduceMotion) { if (reduceMotion) MotionScheme.standard() else AppMotionScheme() },
         typography = Typography(
             titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
             bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),

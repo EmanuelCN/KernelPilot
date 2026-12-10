@@ -29,8 +29,7 @@ internal fun <T> ResultTransition(
     var shown by remember { mutableStateOf(selection) }
     LaunchedEffect(selection, scheme, reduceMotion) {
         if (shown != selection) {
-            if (reduceMotion) opacity.snapTo(0.75f)
-            else opacity.animateTo(0f, scheme.fastEffectsSpec())
+            opacity.animateTo(if (reduceMotion) 0.75f else 0f, scheme.fastEffectsSpec())
             shown = selection
         }
         if (opacity.value < 1f) opacity.animateTo(1f, scheme.defaultEffectsSpec())

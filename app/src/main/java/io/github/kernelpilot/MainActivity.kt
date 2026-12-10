@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.core.view.WindowCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
@@ -51,6 +52,7 @@ import io.github.kernelpilot.ui.nav.startPages
 import io.github.kernelpilot.ui.screens.AppUpdateDialog
 import io.github.kernelpilot.ui.screens.LocalOpenAppUpdate
 import io.github.kernelpilot.ui.theme.KernelTheme
+import io.github.kernelpilot.ui.theme.SystemMotionScale
 import io.github.kernelpilot.ui.theme.ThemeAppearance
 import io.github.kernelpilot.update.OPEN_APP_UPDATE
 import kotlinx.coroutines.CoroutineScope
@@ -178,7 +180,10 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         })
-        setContent {
+        val motionScale = SystemMotionScale(contentResolver)
+        lifecycle.addObserver(motionScale)
+        val recomposer = decor.createLifecycleAwareWindowRecomposer(motionScale, lifecycle)
+        setContent(parent = recomposer) {
             val preferences = graph.settingsSnapshot.collectAsStateWithLifecycle()
             val appearance by remember(preferences) {
                 derivedStateOf(structuralEqualityPolicy()) {
@@ -212,7 +217,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> ThemeAppearance.Light
                 ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) ThemeAppearance.Dark else ThemeAppearance.Light
             }
-            KernelTheme(effective, dynamic, accent, wallpaperRevision, reduceAppMotion) {
+            KernelTheme(effective, dynamic, accent, wallpaperRevision, reduceAppMotion, motionScale.scaleFactor == 0f) {
                 val surface = MaterialTheme.colorScheme.surface
                 SideEffect {
                     val light = effective == ThemeAppearance.Light
