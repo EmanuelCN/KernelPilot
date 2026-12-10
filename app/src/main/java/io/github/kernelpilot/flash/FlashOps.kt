@@ -32,7 +32,13 @@ import java.io.File
  * to [current] when they come back.
  */
 class FlashOps(private val app: Context, private val scope: CoroutineScope, private val logsDir: () -> File) {
-    data class ManualTarget(val fileName: String, val target: String?, val anyKernel: Boolean)
+    data class ManualTarget(
+        val fileName: String,
+        val target: String?,
+        val anyKernel: Boolean,
+        val backup: Boolean = true,
+        val rebootAfter: Boolean = false,
+    )
 
     data class Op(
         val kind: String, val title: String, val log: FlashLog, val running: Boolean = true,
@@ -47,6 +53,7 @@ class FlashOps(private val app: Context, private val scope: CoroutineScope, priv
     /** Starts [block] unless another operation is running (returns false then). */
     fun launch(
         kind: String, title: String, recoveryImage: Boolean = false, manualTarget: ManualTarget? = null,
+        onSuccess: (suspend () -> Unit)? = null,
         block: suspend (FlashLog) -> Unit,
     ): Boolean {
         if (!mutex.tryLock()) return false
@@ -59,6 +66,7 @@ class FlashOps(private val app: Context, private val scope: CoroutineScope, priv
             r.exceptionOrNull()?.let { log.add("ERROR: ${it.message}") }
             log.save(kind)?.let { log.add("Log saved to ${it.path}") }
             _current.value = op.copy(running = false, ok = r.isSuccess, message = r.exceptionOrNull()?.message)
+            if (r.isSuccess && onSuccess != null) runCatching { onSuccess() }
             FlashService.stop(app)
             mutex.unlock()
         }

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.flash.Ak3Check
 import io.github.kernelpilot.flash.Ak3Info
 import io.github.kernelpilot.flash.AnyKernel
@@ -57,6 +58,7 @@ internal data class FlashUi(
     val checking: Boolean = false,
     val checks: List<Check> = emptyList(),
     val confirming: Boolean = false,
+    val confirmReboot: Boolean = false,
     val busy: Boolean = false,
 ) {
     val canFlash get() = !checking && checks.isNotEmpty() && checks.all { it.ok }
@@ -164,8 +166,9 @@ internal class FlashViewModel : ViewModel() {
         if (s.picked !is Picked.Ak3 && (s.picked !is Picked.Image || s.target == null)) return
         _ui.value = s.copy(checking = true, checks = emptyList())
         checking = viewModelScope.launch {
+            val backupEnabled = graph.settings.get(Settings.flashAutoBackup)
             val checks = try {
-                checksFor(s)
+                checksFor(s, backupEnabled)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -175,34 +178,36 @@ internal class FlashViewModel : ViewModel() {
         }
     }
 
-    private suspend fun checksFor(s: FlashUi): List<Check> = when (val p = s.picked) {
-        is Picked.Image -> flasher.preflight(p.file, p.info, requireNotNull(s.target))
-        is Picked.Ak3 -> {
-            val backupTargets = s.layout?.anyKernelBackupTargets().orEmpty()
-            listOf(
-                Check("AnyKernel3 package", true, p.info.kernelString ?: p.name),
-                Check("Device check", p.deviceOk,
-                    if (p.info.deviceCheck) "Supports: ${p.info.devices.joinToString()}" else "Package does not restrict devices",
-                    warning = !p.info.deviceCheck),
-                Check("Root", graph.priv.ensure(), "Required to run the installer"),
-                Check("Partitions found", s.layout != null, s.layout?.byNameDir ?: "Partition layout unavailable"),
-                Check("Backup targets", backupTargets.isNotEmpty(),
-                    backupTargets.joinToString { it.fullName }.ifEmpty { "No supported targets on the active slot" }),
-            )
+    private suspend fun checksFor(s: FlashUi, backupEnabled: Boolean): List<Check> = when (val p = s.picked) {
+        is Picked.Image -> flasher.preflight(p.file, p.info, requireNotNull(s.target), backupEnabled)
+        is Picked.Ak3 -> buildList {
+            add(Check("AnyKernel3 package", true, p.info.kernelString ?: p.name))
+            add(Check("Device check", p.deviceOk,
+                if (p.info.deviceCheck) "Supports: ${p.info.devices.joinToString()}" else "Package does not restrict devices",
+                warning = !p.info.deviceCheck))
+            add(Check("Root", graph.priv.ensure(), "Required to run the installer"))
+            add(Check("Partitions found", s.layout != null, s.layout?.byNameDir ?: "Partition layout unavailable"))
+            if (backupEnabled) {
+                val backupTargets = s.layout?.anyKernelBackupTargets().orEmpty()
+                add(Check("Backup targets", backupTargets.isNotEmpty(),
+                    backupTargets.joinToString { it.fullName }.ifEmpty { "No supported targets on the active slot" }))
+            }
         }
         else -> error("Nothing to flash")
     }
 
-    fun confirm() {
+    fun confirm(rebootAfter: Boolean = false) {
         val s = _ui.value
-        if (s.canFlash && operations.value?.running != true) _ui.value = s.copy(confirming = true, busy = false)
+        if (s.canFlash && operations.value?.running != true) {
+            _ui.value = s.copy(confirming = true, confirmReboot = rebootAfter, busy = false)
+        }
     }
 
-    fun cancel() { _ui.value = _ui.value.copy(confirming = false) }
+    fun cancel() { _ui.value = _ui.value.copy(confirming = false, confirmReboot = false) }
 
-    fun run() {
+    fun run(backupEnabled: Boolean, rebootAfter: Boolean = _ui.value.confirmReboot, direct: Boolean = false) {
         val s = _ui.value
-        if (!s.confirming || !s.canFlash) return
+        if ((!direct && !s.confirming) || !s.canFlash) return
         val layout = s.layout ?: return
         val picked = s.picked ?: return
         val target = s.target?.fullName ?: layout.activeSlot.takeIf(String::isNotEmpty)?.uppercase()?.removePrefix("_")
@@ -210,29 +215,33 @@ internal class FlashViewModel : ViewModel() {
         val started = graph.flashOps.launch(
             KIND, graph.app.getString(io.github.kernelpilot.R.string.nav_flasher),
             recoveryImage = s.target?.name == "recovery",
-            manualTarget = FlashOps.ManualTarget(picked.name, target, picked is Picked.Ak3),
+            manualTarget = FlashOps.ManualTarget(picked.name, target, picked is Picked.Ak3, backup = backupEnabled, rebootAfter = rebootAfter),
+            onSuccess = if (rebootAfter) ({ withContext(Dispatchers.IO) { flasher.reboot() } }) else null,
         ) { log ->
             log.step(FlashStep.INSPECT, s.target?.fullName)
             log.add("Inspecting ${picked.name}…")
-            // Recheck the selected target before backup in case root or storage changed during review.
-            val results = checksFor(s)
+            // Recheck the selected target before backup/write in case root or storage changed during review.
+            val results = checksFor(s, backupEnabled)
             results.forEach { log.add("${it.label}: ${it.detail}") }
             val failures = results.filterNot(Check::ok)
             if (failures.isNotEmpty()) throw FlashException(failures.joinToString("\n") { "${it.label}: ${it.detail}" })
             when (picked) {
                 is Picked.Image -> {
                     val t = requireNotNull(s.target)
-                    flasher.backup(t, kernel, log)
+                    if (backupEnabled) flasher.backup(t, kernel, log)
+                    else log.add("Automatic backup disabled; skipping backup.")
                     flasher.flashImage(picked.file, t, log)
                 }
                 is Picked.Ak3 -> {
-                    layout.anyKernelBackupTargets().forEach { flasher.backup(it, kernel, log) }
+                    if (backupEnabled) layout.anyKernelBackupTargets().forEach { flasher.backup(it, kernel, log) }
+                    else log.add("Automatic backup disabled; skipping backup.")
                     if (!flasher.flashAk3(picked.file, log)) throw FlashException("AnyKernel3 installer failed")
                 }
                 else -> throw FlashException("Nothing to flash")
             }
+            if (rebootAfter) log.add("Flash complete. Rebooting…")
         }
-        _ui.value = s.copy(confirming = false, busy = !started)
+        _ui.value = s.copy(confirming = false, confirmReboot = false, busy = !started)
     }
 
     fun reset() {

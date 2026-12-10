@@ -85,7 +85,9 @@ import kotlin.math.roundToInt
 private enum class ExecutionStatus { RUNNING, SUCCEEDED, FAILED }
 
 private val rawSteps = listOf(FlashStep.INSPECT, FlashStep.BACKUP, FlashStep.VERIFY_BACKUP, FlashStep.WRITE, FlashStep.VERIFY_WRITE)
+private val rawDirectSteps = listOf(FlashStep.INSPECT, FlashStep.WRITE, FlashStep.VERIFY_WRITE)
 private val installerSteps = listOf(FlashStep.INSPECT, FlashStep.BACKUP, FlashStep.INSTALL)
+private val installerDirectSteps = listOf(FlashStep.INSPECT, FlashStep.INSTALL)
 
 private fun FlashStep.label() = when (this) {
     FlashStep.INSPECT -> R.string.flash_step_inspect
@@ -203,7 +205,13 @@ private fun ExecutionSummary(op: FlashOps.Op, status: ExecutionStatus) {
 @Composable
 private fun ExecutionSteps(op: FlashOps.Op, status: ExecutionStatus) {
     val anyKernel = op.manualTarget?.anyKernel == true
-    val steps = if (anyKernel) installerSteps else rawSteps
+    val backup = op.manualTarget?.backup != false
+    val steps = when {
+        anyKernel && backup -> installerSteps
+        anyKernel -> installerDirectSteps
+        backup -> rawSteps
+        else -> rawDirectSteps
+    }
     val activeStep by remember(op.log) {
         op.log.execution.map { execution ->
             val stage = execution?.step

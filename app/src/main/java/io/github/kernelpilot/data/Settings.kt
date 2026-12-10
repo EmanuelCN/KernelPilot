@@ -277,6 +277,8 @@ class Settings(context: Context) {
         val flashShowLogs = pref(booleanPreferencesKey("flash_logs"), true)
         val flashShowHelp = pref(booleanPreferencesKey("flash_help"), true)
         val dailyKernelCheck = pref(booleanPreferencesKey("daily_check"), false)
+        val flashAutoBackup = pref(booleanPreferencesKey("flash_auto_backup"), true)
+        val flashDirectly = pref(booleanPreferencesKey("flash_directly"), false)
 
         // Per-app profiles
         val perAppService = pref(booleanPreferencesKey("per_app"), false)

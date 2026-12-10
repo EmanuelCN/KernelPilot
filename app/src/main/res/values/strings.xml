@@ -1473,4 +1473,13 @@
     <string name="kernel_log_save_errors">Save errors only</string>
     <string name="kernel_log_errors_saved">Kernel errors saved</string>
     <string name="kernel_log_no_errors">No errors in kernel log</string>
+    <string name="flash_auto_backup">Backup before flashing</string>
+    <string name="flash_auto_backup_summary">Save a verified partition backup before writing.</string>
+    <string name="flash_directly">Flash directly</string>
+    <string name="flash_directly_summary">Start flashing immediately without a confirmation dialog.</string>
+    <string name="flash_and_reboot_action">Flash &amp; reboot</string>
+    <string name="backup_flash_and_reboot">Backup, flash &amp; reboot</string>
+    <string name="flash_no_backup_note">Automatic backup is off. Flashing writes without creating a backup first.</string>
+    <string name="flash_confirm_raw_no_backup">The image will be written directly to the partition without a backup, then verified by readback.</string>
+    <string name="flash_confirm_reboot_note">The device will reboot automatically after flashing succeeds.</string>
 </resources>

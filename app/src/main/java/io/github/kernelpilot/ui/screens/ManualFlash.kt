@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
@@ -42,13 +44,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -60,9 +65,11 @@ import io.github.kernelpilot.flash.PartitionLayout
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.IconAction
+import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motion
+import kotlinx.coroutines.launch
 
 @Composable
 fun ManualFlasherScreen() {
@@ -71,19 +78,46 @@ fun ManualFlasherScreen() {
     val active by vm.operations.collectAsStateWithLifecycle()
     val operation = active?.takeIf { it.kind == FlashViewModel.KIND }
     val showHelp by graph.settings.flow(Settings.flashShowHelp).collectAsStateWithLifecycle(true)
+    val autoBackup by graph.settings.flow(Settings.flashAutoBackup).collectAsStateWithLifecycle(Settings.flashAutoBackup.default)
+    val flashDirectly by graph.settings.flow(Settings.flashDirectly).collectAsStateWithLifecycle(Settings.flashDirectly.default)
+    val scope = rememberCoroutineScope()
     var help by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::pick) }
     val transition = motion
     val launchPicker = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+    val triggerFlash: (Boolean) -> Unit = { rebootAfter ->
+        if (flashDirectly) vm.run(backupEnabled = autoBackup, rebootAfter = rebootAfter, direct = true)
+        else vm.confirm(rebootAfter = rebootAfter)
+    }
 
     FlashPage(footer = if (operation == null && (ui.picked is Picked.Image || ui.picked is Picked.Ak3)) {
         {
-            val label = ui.target?.fullName?.let { stringResource(R.string.flash_partition_action, it) }
-                ?: stringResource(R.string.flash_action)
-            Button(onClick = vm::confirm, enabled = ui.canFlash && active?.running != true,
-                modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.Bolt, null)
-                Text(label, Modifier.padding(start = Space.s))
+            val enabled = ui.canFlash && active?.running != true
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 290.dp || LocalDensity.current.fontScale > 1.4f
+                if (stacked) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                        FilledTonalButton(onClick = { triggerFlash(false) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Rounded.Bolt, null)
+                            Text(stringResource(R.string.flash_action), Modifier.padding(start = Space.s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(onClick = { triggerFlash(true) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Rounded.RestartAlt, null)
+                            Text(stringResource(R.string.flash_and_reboot_action), Modifier.padding(start = Space.s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        FilledTonalButton(onClick = { triggerFlash(false) }, enabled = enabled, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Bolt, null)
+                            Text(stringResource(R.string.flash_action), Modifier.padding(start = Space.xs), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(onClick = { triggerFlash(true) }, enabled = enabled, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.RestartAlt, null)
+                            Text(stringResource(R.string.flash_and_reboot_action), Modifier.padding(start = Space.xs), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
             }
         }
     } else null, scrollKey = operation?.log) {
@@ -107,6 +141,21 @@ fun ManualFlasherScreen() {
                     null -> {
                         ui.layout?.let { DeviceInfo(it) }
                         if (ui.layout == null && !ui.layoutError) FlashNote(Icons.Rounded.HourglassEmpty, stringResource(R.string.flash_loading_layout))
+                        FlashSection(R.string.flasher_options)
+                        Column {
+                            SwitchSegment(
+                                0, 2, stringResource(R.string.flash_auto_backup), autoBackup,
+                                { enabled -> scope.launch { graph.settings.set(Settings.flashAutoBackup, enabled) } },
+                                supporting = stringResource(R.string.flash_auto_backup_summary),
+                                horizontalPadding = 0.dp,
+                            )
+                            SwitchSegment(
+                                1, 2, stringResource(R.string.flash_directly), flashDirectly,
+                                { enabled -> scope.launch { graph.settings.set(Settings.flashDirectly, enabled) } },
+                                supporting = stringResource(R.string.flash_directly_summary),
+                                horizontalPadding = 0.dp,
+                            )
+                        }
                         if (showHelp) FlashNote(Icons.Rounded.Security, stringResource(R.string.flash_safety_short))
                     }
                     is Picked.Invalid -> FlashNote(Icons.Rounded.Warning, picked.reason, error = true)
@@ -114,7 +163,10 @@ fun ManualFlasherScreen() {
                         val targets = picked.targets(ui.layout)
                         TargetCard(ui.target, targets, ui.layout, vm::choose)
                         Compatibility(ui, vm::runChecks)
-                        if (ui.target != null) FlashNote(Icons.Rounded.Security, stringResource(R.string.flash_backup_note))
+                        if (ui.target != null) {
+                            if (autoBackup) FlashNote(Icons.Rounded.Security, stringResource(R.string.flash_backup_note))
+                            else FlashNote(Icons.Rounded.Warning, stringResource(R.string.flash_no_backup_note))
+                        }
                     }
                     is Picked.Ak3 -> {
                         FlashSection(R.string.flash_target)
@@ -125,6 +177,7 @@ fun ManualFlasherScreen() {
                             picked.info.supportedVersions?.let { FlashValue(stringResource(R.string.android_versions), it) }
                         }
                         Compatibility(ui, vm::runChecks)
+                        if (!autoBackup) FlashNote(Icons.Rounded.Warning, stringResource(R.string.flash_no_backup_note))
                         FlashNote(Icons.Rounded.Warning, stringResource(R.string.ak3_warning))
                     }
                 }
@@ -137,7 +190,9 @@ fun ManualFlasherScreen() {
         text = { Text(stringResource(R.string.manual_flasher_help), Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { help = false }) { Text(stringResource(R.string.done)) } },
     )
-    if (ui.confirming && ui.canFlash && operation == null) ConfirmFlash(ui, active?.running != true, vm::run, vm::cancel)
+    if (ui.confirming && ui.canFlash && operation == null) {
+        ConfirmFlash(ui, autoBackup, active?.running != true, { vm.run(backupEnabled = autoBackup) }, vm::cancel)
+    }
 }
 
 @Composable
@@ -335,9 +390,15 @@ private fun Compatibility(ui: FlashUi, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun ConfirmFlash(ui: FlashUi, canStart: Boolean, onFlash: () -> Unit, onDismiss: () -> Unit) {
+private fun ConfirmFlash(ui: FlashUi, autoBackup: Boolean, canStart: Boolean, onFlash: () -> Unit, onDismiss: () -> Unit) {
     val target = ui.target
     val physical = ui.checks.firstOrNull { it.label == "Physical partition" && it.ok }?.detail
+    val confirmLabel = when {
+        autoBackup && ui.confirmReboot -> R.string.backup_flash_and_reboot
+        autoBackup -> R.string.backup_and_flash
+        ui.confirmReboot -> R.string.flash_and_reboot_action
+        else -> R.string.flash_action
+    }
     AppDialog(
         onDismissRequest = onDismiss, title = { Text(stringResource(R.string.confirm_flash)) },
         text = {
@@ -348,17 +409,25 @@ private fun ConfirmFlash(ui: FlashUi, canStart: Boolean, onFlash: () -> Unit, on
                     FlashValue(stringResource(R.string.flash_partition), target.fullName, mono = true)
                     FlashValue(stringResource(R.string.flash_target_slot), slotChoice(target, ui.layout))
                     physical?.let { FlashValue(stringResource(R.string.flash_physical_path), it, mono = true) }
-                    FlashNote(Icons.Rounded.Security, stringResource(R.string.flash_confirm_raw))
+                    if (autoBackup) FlashNote(Icons.Rounded.Security, stringResource(R.string.flash_confirm_raw))
+                    else FlashNote(Icons.Rounded.Warning, stringResource(R.string.flash_confirm_raw_no_backup))
                 } else {
                     Text(anyKernelTarget(ui.layout), style = MaterialTheme.typography.bodyMedium)
-                    val backups = ui.layout?.anyKernelBackupTargets().orEmpty().joinToString { it.fullName }
-                    FlashNote(Icons.Rounded.Security, if (backups.isEmpty()) stringResource(R.string.flash_ak3_no_backups)
-                        else stringResource(R.string.flash_confirm_ak3, backups))
+                    if (autoBackup) {
+                        val backups = ui.layout?.anyKernelBackupTargets().orEmpty().joinToString { it.fullName }
+                        FlashNote(Icons.Rounded.Security, if (backups.isEmpty()) stringResource(R.string.flash_ak3_no_backups)
+                            else stringResource(R.string.flash_confirm_ak3, backups))
+                    } else {
+                        FlashNote(Icons.Rounded.Warning, stringResource(R.string.flash_no_backup_note))
+                    }
                     FlashNote(Icons.Rounded.Warning, stringResource(R.string.ak3_warning))
+                }
+                if (ui.confirmReboot) {
+                    FlashNote(Icons.Rounded.RestartAlt, stringResource(R.string.flash_confirm_reboot_note))
                 }
             }
         },
-        confirmButton = { Button(onClick = onFlash, enabled = canStart) { Text(stringResource(R.string.backup_and_flash)) } },
+        confirmButton = { Button(onClick = onFlash, enabled = canStart) { Text(stringResource(confirmLabel)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }

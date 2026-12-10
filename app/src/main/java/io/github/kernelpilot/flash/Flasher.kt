@@ -258,7 +258,12 @@ class Flasher(private val context: Context, private val priv: Privileged) {
     }
 
     /** Everything that must hold before writing [image] to [target]. All must pass. */
-    suspend fun preflight(image: File, info: ImageInfo, target: Partition): List<Check> = withContext(Dispatchers.IO) {
+    suspend fun preflight(
+        image: File,
+        info: ImageInfo,
+        target: Partition,
+        backupEnabled: Boolean = true,
+    ): List<Check> = withContext(Dispatchers.IO) {
         val checks = ArrayList<Check>()
         checks += if (target.name == "recovery") {
             Check("Image type", info.supportsRecovery, "Recovery requires an Android boot-format image containing a ramdisk")
@@ -278,8 +283,10 @@ class Flasher(private val context: Context, private val priv: Privileged) {
             "Image v${info.headerVersion ?: "-"}, partition v${current?.headerVersion ?: "-"}" +
                 if (current == null || current.kind == ImageKind.UNKNOWN) " (partition header unavailable)" else "",
             warning = info.headerVersion != null && (current == null || current.kind == ImageKind.UNKNOWN))
-        checks += Check("Backup space", backupRoot.apply { mkdirs() }.usableSpace > target.size + 64L * 1024 * 1024,
-            "${backupsDir.usableSpace / 1_048_576} MiB free")
+        if (backupEnabled) {
+            checks += Check("Backup space", backupRoot.apply { mkdirs() }.usableSpace > target.size + 64L * 1024 * 1024,
+                "${backupsDir.usableSpace / 1_048_576} MiB free")
+        }
         checks
     }
 
