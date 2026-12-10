@@ -193,10 +193,12 @@ class MainActivity : ComponentActivity() {
                         dynamic = saved[Settings.dynamicColor.key] ?: Settings.dynamicColor.default,
                         accent = Accent.fromId(saved[Settings.accentColor.key]),
                         reduceMotion = saved[Settings.reduceAppMotion.key] ?: Settings.reduceAppMotion.default,
+                        predictiveBack = saved[Settings.predictiveBackAnimations.key]
+                            ?: Settings.predictiveBackAnimations.default,
                     )
                 }
             }
-            val (theme, dynamic, accent, reduceAppMotion) = appearance ?: return@setContent
+            val (theme, dynamic, accent, reduceAppMotion, predictiveBack) = appearance ?: return@setContent
             val wallpaperRevision = if (dynamic && supportsWallpaperColors) {
                 (application as KernelPilotApp).launcherAccent.wallpaperRevision.collectAsStateWithLifecycle().value
             } else 0
@@ -217,7 +219,10 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> ThemeAppearance.Light
                 ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) ThemeAppearance.Dark else ThemeAppearance.Light
             }
-            KernelTheme(effective, dynamic, accent, wallpaperRevision, reduceAppMotion, motionScale.scaleFactor == 0f) {
+            KernelTheme(
+                effective, dynamic, accent, wallpaperRevision, reduceAppMotion,
+                motionScale.scaleFactor == 0f, predictiveBack,
+            ) {
                 val surface = MaterialTheme.colorScheme.surface
                 SideEffect {
                     val light = effective == ThemeAppearance.Light
@@ -264,4 +269,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Appearance(val theme: ThemeMode, val dynamic: Boolean, val accent: Accent, val reduceMotion: Boolean)
+private data class Appearance(
+    val theme: ThemeMode,
+    val dynamic: Boolean,
+    val accent: Accent,
+    val reduceMotion: Boolean,
+    val predictiveBack: Boolean,
+)

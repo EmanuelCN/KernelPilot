@@ -1,8 +1,6 @@
 package io.github.kernelpilot.ui.nav
 
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.draw.drawWithContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -134,6 +132,7 @@ import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.screens.LocalOpenAppUpdate
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalPredictiveBack
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.Space
@@ -180,14 +179,14 @@ private val NavigationElevation = 5.dp
 private val LightNavigationElevation = 2.dp
 private val LightNavigationAmbientShadow = Color.Black.copy(alpha = 0.32f)
 private val LightNavigationSpotShadow = Color.Black.copy(alpha = 0.42f)
-internal const val NavigationScrimAlpha = 0.42f
+internal const val NavigationScrimAlpha = 0.36f
 
 /** The floating surface's corner radius: the pill's when collapsed, slightly tighter as the menu. */
 internal fun navigationCornerRadius(expansion: Float): Dp = toolbarHeight / 2 - 8.dp * expansion
 
 internal enum class NavigationExpansion { Collapsed, Expanded }
 
-/** Dock bounds are sampled when a destination returns to the floating bar. */
+/** Dock pill bounds queried on demand when a destination opens from or closes into the floating bar. */
 internal class ToolbarAnchor {
     internal var node: Modifier.Node? = null
 
@@ -235,8 +234,6 @@ internal fun FloatingNavigation(
     onBack: () -> Unit,
     onDestination: (Route) -> Unit,
     toolbarAnchor: ToolbarAnchor,
-    centerAnchor: ToolbarAnchor,
-    centerLayer: GraphicsLayer,
 ) {
     val current = destinations.firstOrNull { it.route == currentRoute } ?: destinations.first()
     val settings = graph.settings
@@ -247,13 +244,14 @@ internal fun FloatingNavigation(
     val colors = MaterialTheme.colorScheme
     val appearance = LocalThemeAppearance.current
     val reduced = LocalReducedMotion.current
+    val predictiveBack = LocalPredictiveBack.current
     val visible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
     val moving by remember(panel) {
         derivedStateOf { panel.isAnimationRunning || panel.expansion.let { it > 0f && it < 1f } }
     }
     val expanded = panel.targetValue == NavigationExpansion.Expanded
-    // Expose destinations to accessibility once their complete touch targets are revealed.
-    val menuReady by remember(panel) { derivedStateOf { panel.expansion >= 0.995f } }
+    // Expose destinations to accessibility once their touch targets are nearly in place.
+    val menuReady by remember(panel) { derivedStateOf { panel.expansion >= 0.92f } }
     val menuLabel = stringResource(R.string.open_navigation)
     val closeLabel = stringResource(R.string.close_navigation)
     val close: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, panelSpec) } }
@@ -371,6 +369,9 @@ internal fun FloatingNavigation(
                         content = {
                             Column(
                                 Modifier.fillMaxWidth().heightIn(max = maxMenuHeight)
+                                    .graphicsLayer {
+                                        alpha = if (reduced) 1f else ((panel.expansion - 0.08f) / 0.62f).coerceIn(0f, 1f)
+                                    }
                                     .then(if (menuReady) Modifier else Modifier.semantics { hideFromAccessibility() })
                             ) {
                                 Box(Modifier.fillMaxWidth().height(Space.l).then(drag), contentAlignment = Alignment.Center) {
@@ -419,18 +420,14 @@ internal fun FloatingNavigation(
                                 Modifier.size(21.dp).graphicsLayer {
                                     val progress = backProgress.value.coerceIn(0f, 1f)
                                     alpha = lerp(0.38f, 1f, progress)
-                                    val scale = if (reduced) 1f else lerp(0.85f, 1f, progress)
+                                    val scale = if (reduced) 1f else lerp(0.90f, 1f, progress)
                                     scaleX = scale
                                     scaleY = scale
                                 },
                                 tint = colors.onSurface,
                             )
                         }
-                        DockButton(toggle, Modifier.weight(1f).height(48.dp).focusRequester(focus)
-                            .then(ToolbarAnchorElement(centerAnchor)).drawWithContent {
-                                centerLayer.record { this@drawWithContent.drawContent() }
-                                drawLayer(centerLayer)
-                            },
+                        DockButton(toggle, Modifier.weight(1f).height(48.dp).focusRequester(focus),
                             PaddingValues(horizontal = Space.xs)) {
                             Icon(current.icon, null, Modifier.size(19.dp))
                             Text(stringResource(current.label), Modifier.weight(1f, fill = false).padding(horizontal = Space.s),
@@ -452,8 +449,9 @@ internal fun FloatingNavigation(
         }
     }
 
+    BackHandler(enabled = !predictiveBack && visible, onBack = close)
     var predicting by remember { mutableStateOf(false) }
-    PredictiveBackHandler(enabled = visible || predicting) { events ->
+    PredictiveBackHandler(enabled = predictiveBack && (visible || predicting)) { events ->
         predicting = true
         val restore = panel.targetValue
         try {
@@ -560,24 +558,23 @@ private fun DestinationItem(
     val motion = MaterialTheme.motionScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val press by animateFloatAsState(
+    val press = animateFloatAsState(
         if (pressed) 1f else 0f, motion.fastSpatialSpec(), label = "Tile press",
     )
-    val pressedFraction = press.coerceIn(0f, 1f)
     val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
     val containerColor = if (selected) colors.secondaryContainer else tileColor
-    val shape = remember(shapes, selected, pressedFraction) {
+    val shape = remember(shapes, selected) {
         RoundedCornerShape(object : CornerSize {
             override fun toPx(shapeSize: Size, density: Density): Float {
                 val resting = (if (selected) shapes.extraLarge else shapes.large).topStart.toPx(shapeSize, density)
-                val pressed = shapes.medium.topStart.toPx(shapeSize, density)
-                return lerp(resting, pressed, pressedFraction)
+                val pressedRadius = shapes.medium.topStart.toPx(shapeSize, density)
+                return lerp(resting, pressedRadius, press.value.coerceIn(0f, 1f))
             }
         })
     }
     Row(
         modifier.heightIn(min = 48.dp).clip(shape)
-            .background(lerp(containerColor, contentColor, 0.04f * pressedFraction))
+            .drawBehind { drawRect(lerp(containerColor, contentColor, 0.04f * press.value.coerceIn(0f, 1f))) }
             .selectable(selected, enabled = enabled, role = Role.Tab, interactionSource = interaction, onClick = onClick)
             .padding(start = Space.m, end = Space.xs, top = Space.xxs, bottom = Space.xxs),
         verticalAlignment = Alignment.CenterVertically,
@@ -626,10 +623,10 @@ private fun DockButton(
         ) {
             Row(
                 Modifier.graphicsLayer {
-                    val scale = if (reduced) 1f else 1f - 0.08f * press.value
+                    val scale = if (reduced) 1f else 1f - 0.05f * press.value
                     scaleX = scale
                     scaleY = scale
-                    alpha = 1f - 0.28f * press.value
+                    alpha = 1f - 0.22f * press.value
                 }.drawBehind {
                     if (focused) {
                         val half = 7.dp.toPx()

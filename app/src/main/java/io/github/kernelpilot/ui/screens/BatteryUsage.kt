@@ -346,8 +346,11 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
     val fahrenheit = if (chargingTab) graph.settings.flow(Settings.batteryFahrenheit)
         .collectAsStateWithLifecycle(Settings.batteryFahrenheit.default).value else false
     val scope = rememberCoroutineScope()
-    SearchLazyColumn(modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding(),
-        verticalArrangement = Arrangement.spacedBy(Space.s)) {
+    SearchLazyColumn(
+        modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).submenuInsets(),
+        contentPadding = batteryListPadding(),
+        verticalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
         item("heading") { SubmenuHeading(stringResource(R.string.battery_monitor)) }
         item("graph") {
             Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,

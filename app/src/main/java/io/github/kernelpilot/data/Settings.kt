@@ -218,6 +218,7 @@ class Settings(context: Context) {
         internal val automaticAppUpdates = pref(booleanPreferencesKey("automatic_app_updates"), true)
         internal val showAppUpdateButton = pref(booleanPreferencesKey("show_app_update_button"), true)
         val reduceAppMotion = pref(booleanPreferencesKey("reduce_app_motion"), false)
+        val predictiveBackAnimations = pref(booleanPreferencesKey("predictive_back_animations"), true)
         internal val formatKernelTweakNames = pref(booleanPreferencesKey("format_kernel_tweak_names"), true)
         val navOnRight = pref(booleanPreferencesKey("nav_right"), false)
         val refreshMs = pref(longPreferencesKey("refresh_ms"), 1000L)

@@ -996,6 +996,8 @@
     <string name="wireguard">WireGuard</string>
     <string name="reduce_app_motion">Reduce app motion</string>
     <string name="reduce_app_motion_summary">Use gentler transitions and keep live charts steady.</string>
+    <string name="predictive_back_animations">Predictive back animations</string>
+    <string name="predictive_back_animations_summary">Preview the previous screen while swiping back. Regular back animations stay active when off.</string>
     <string name="chart_ram_used">RAM</string>
     <string name="chart_swap_used">ZRAM</string>
     <string name="chart_bus_freq">%1$s frequency</string>

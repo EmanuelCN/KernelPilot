@@ -427,7 +427,7 @@ private fun DashboardCard(
             bottomEnd = outerShape.bottomEnd,
         )
         Column(
-            modifier.fillMaxWidth().then(click),
+            modifier.fillMaxWidth().background(colors.surface, outerShape).then(click),
             verticalArrangement = Arrangement.spacedBy(Space.segment),
         ) {
             Surface(

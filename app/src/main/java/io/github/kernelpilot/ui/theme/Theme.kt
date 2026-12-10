@@ -135,6 +135,7 @@ internal fun KernelTheme(
     wallpaperRevision: Int,
     reduceAppMotion: Boolean,
     systemRemovesAnimations: Boolean,
+    predictiveBackAnimations: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -195,6 +196,7 @@ internal fun KernelTheme(
             LocalLauncherAccent provides launcherAccent,
             LocalReducedMotion provides reduceMotion,
             LocalSystemRemovesAnimations provides systemRemovesAnimations,
+            LocalPredictiveBack provides (predictiveBackAnimations && !systemRemovesAnimations),
         ) {
             content()
         }

@@ -39,7 +39,7 @@ internal fun <T> ResultTransition(
     Box(modifier.then(accessibility).motionFrameRate(opacity.isRunning).graphicsLayer {
         val progress = opacity.value.coerceIn(0f, 1f)
         alpha = progress
-        val scale = if (reduceMotion) 1f else 0.975f + 0.025f * progress
+        val scale = if (reduceMotion) 1f else 0.988f + 0.012f * progress
         scaleX = scale
         scaleY = scale
         transformOrigin = TransformOrigin(0.5f, 0f)

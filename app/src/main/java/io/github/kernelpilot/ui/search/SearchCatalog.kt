@@ -33,6 +33,7 @@ private class Catalog(private val graph: AppGraph) {
             val summary = when (title) {
                 R.string.backup_settings -> R.string.backup_settings_summary
                 R.string.reduce_app_motion -> R.string.reduce_app_motion_summary
+                R.string.predictive_back_animations -> R.string.predictive_back_animations_summary
                 R.string.boot_recovery -> R.string.boot_recovery_summary
                 R.string.battery_service -> R.string.battery_service_summary
                 R.string.battery_background_settings -> R.string.battery_background_settings_summary
@@ -111,7 +112,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
         keywords = "screen hertz hz min peak force")
 
     rows(settings, SettingsRoute, R.string.nav_settings,
-        R.string.root_status, R.string.theme, R.string.reduce_app_motion, R.string.startup_page,
+        R.string.root_status, R.string.theme, R.string.reduce_app_motion, R.string.predictive_back_animations, R.string.startup_page,
         R.string.app_update_automatic, R.string.app_update_floating, R.string.app_update_check,
         R.string.live_monitor_start, R.string.refresh_interval, R.string.shortcut_destination,
         R.string.kernel_log_use_folder, R.string.kernel_log_choose_folder, R.string.apply_on_boot_enabled,
