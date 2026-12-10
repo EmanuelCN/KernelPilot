@@ -21,7 +21,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,13 +40,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -68,20 +77,24 @@ import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.LocalMenuSettled
 import io.github.kernelpilot.ui.search.SearchCategory
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
-import io.github.kernelpilot.ui.theme.LocalSystemRemovesAnimations
 import io.github.kernelpilot.ui.theme.Space
-import io.github.kernelpilot.ui.theme.motionFrameRate
 import java.io.IOException
 import java.text.NumberFormat
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val previewFling = tween<Float>(
     durationMillis = 1_350,
     easing = CubicBezierEasing(0.18f, 0f, 0.30f, 1f),
 )
+
+private val previewMotionScale = object : MotionDurationScale {
+    override val scaleFactor = 1f
+}
 
 @Composable
 internal fun DisplayRefreshRateTab(pad: PaddingValues, previewActive: Boolean) {
@@ -282,41 +295,75 @@ internal fun DisplayRefreshRateTab(pad: PaddingValues, previewActive: Boolean) {
 @Composable
 private fun RefreshRatePreview(active: Boolean, rateLabel: String?, modifier: Modifier) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val animationsEnabled = active && !LocalReducedMotion.current && !LocalSystemRemovesAnimations.current
+    var playback by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val playing = playback ?: !LocalReducedMotion.current
+    val running = active && playing
+    // Explicit playback runs even when Android's animator duration scale is zero.
+    val previewContext = if (playback == true) previewMotionScale else EmptyCoroutineContext
     val categories = SearchCategory.entries
     val state = rememberLazyListState()
     val travel = with(LocalDensity.current) { 900.dp.toPx() }
-    LaunchedEffect(lifecycle, animationsEnabled, travel) {
-        if (animationsEnabled) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                state.scroll {
-                    var previousOffset = 0f
-                    animate(0f, travel, animationSpec = previewFling) { offset, _ ->
-                        scrollBy(offset - previousOffset)
-                        previousOffset = offset
+    LaunchedEffect(lifecycle, running, travel, previewContext) {
+        if (running) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            withContext(previewContext) {
+                while (true) {
+                    state.scroll {
+                        var previousOffset = 0f
+                        animate(0f, travel, animationSpec = previewFling) { offset, _ ->
+                            scrollBy(offset - previousOffset)
+                            previousOffset = offset
+                        }
                     }
+                    delay(450)
                 }
-                delay(450)
             }
         }
     }
     val colors = MaterialTheme.colorScheme
-    Column(modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.xl)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            Text(stringResource(R.string.display_rate_preview),
-                modifier = Modifier.weight(1f).alignByBaseline(),
-                style = MaterialTheme.typography.titleSmall)
-            if (rateLabel != null) {
-                Text(rateLabel, Modifier.alignByBaseline(),
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    val frameRate = if (running && state.isScrollInProgress) {
+        Modifier.preferredFrameRate(FrameRateCategory.High)
+    } else Modifier
+    Surface(
+        modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(top = Space.xl),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+    ) {
+        Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Text(
+                        stringResource(R.string.display_rate_preview),
+                        modifier = Modifier.weight(1f, fill = false).alignByBaseline().semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (rateLabel != null) {
+                        Text(
+                            rateLabel,
+                            modifier = Modifier.alignByBaseline(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(onClick = { playback = !playing }) {
+                    Icon(
+                        if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                        stringResource(if (playing) R.string.display_rate_preview_stop else R.string.display_rate_preview_play),
+                    )
+                }
             }
-        }
-        Surface(Modifier.fillMaxWidth().weight(1f), shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainerLow) {
             LazyColumn(
                 state = state,
                 userScrollEnabled = false,
-                modifier = Modifier.fillMaxSize()
-                    .motionFrameRate(state.isScrollInProgress)
+                modifier = Modifier.fillMaxWidth().weight(1f)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(colors.surfaceContainerHighest)
+                    .then(frameRate)
                     .clearAndSetSemantics { },
             ) {
                 items(Int.MAX_VALUE) { index ->

@@ -43,6 +43,8 @@
     <string name="display_rate_single_mode">Android reports fewer than two display refresh rates.</string>
     <string name="display_rate_mode">%1$s · %2$d × %3$d</string>
     <string name="display_rate_preview">Motion preview</string>
+    <string name="display_rate_preview_play">Play motion preview</string>
+    <string name="display_rate_preview_stop">Stop motion preview</string>
     <string name="display_rate_mismatch">Requested %1$s. Android reports %2$s.</string>
     <string name="display_rate_prefer_mode">Set preferred display mode</string>
     <string name="display_rate_prefer_mode_summary">Ask Android to prefer %1$s. Android can keep this resolution and refresh rate across reboots. Use Restore previous settings to undo it.</string>
