@@ -5,14 +5,18 @@ import io.github.kernelpilot.data.RecordingOverlayAppearance
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Thermal
+import io.github.kernelpilot.kernel.Ufs
 import io.github.kernelpilot.monitor.FpsSource
 import io.github.kernelpilot.monitor.PerfMonService
+import io.github.kernelpilot.monitor.Series
 import io.github.kernelpilot.monitor.ThermalReading
 import io.github.kernelpilot.monitor.ThermalSample
+import io.github.kernelpilot.monitor.UfsSample
 import io.github.kernelpilot.monitor.cpuTemperature
 import io.github.kernelpilot.ui.components.ChartMath
 import io.github.kernelpilot.ui.components.ChartUnit
 import io.github.kernelpilot.ui.screens.HardwareCategory
+import io.github.kernelpilot.ui.screens.busDomainLabel
 import io.github.kernelpilot.ui.screens.hardwarePlots
 import io.github.kernelpilot.monitor.recording.*
 import org.junit.Assert.*
@@ -104,22 +108,40 @@ class RecordingTest {
     @Test fun recordingClockTablesKeepFrequencyUnitsSeparateFromBandwidthVotes() {
         val ddr = Bus.Nodes("DDR", "/mock/cur_freq", null, null, null, false, listOf(200_000_000L, 600_000_000L),
             clocks = listOf(Bus.Clock(Bus.ClockDomain.LLCC, "/mock/llcc", supportedKhz = listOf(200_000L, 600_000L))))
-        assertEquals(mapOf("freq.memory" to listOf(200_000L, 600_000L), "freq.bus.LLCC" to listOf(200_000L, 600_000L)),
-            recordingClockSteps(null, bus = ddr))
+        val ufs = Ufs.Host("112b0000.ufshci", "/sys/class/devfreq/112b0000.ufshci", "/sys/devices/platform/112b0000.ufshci",
+            "/sys/class/devfreq/112b0000.ufshci/cur_freq", "/sys/class/devfreq/112b0000.ufshci/max_freq",
+            supportedKhz = listOf(273_000L, 499_200L))
+        assertEquals(mapOf(
+            "freq.memory" to listOf(200_000L, 600_000L),
+            "freq.bus.LLCC" to listOf(200_000L, 600_000L),
+            "freq.ufs" to listOf(273_000L, 499_200L),
+        ), recordingClockSteps(null, bus = ddr, ufsHosts = listOf(ufs)))
         assertFalse("freq.memory" in recordingClockSteps(null, bus = ddr.copy(isBandwidth = true)))
+        assertEquals(mapOf("freq.ufs" to 499_200.0),
+            listOf(UfsSample("112b0000.ufshci", 499_200L, 499_200L, Series.EMPTY)).recordingMetrics())
+        assertEquals(mapOf("freq.ufs.ufs0" to 300_000.0, "freq.ufs.ufs1" to 400_000.0),
+            listOf(
+                UfsSample("ufs0", 300_000L, null, Series.EMPTY),
+                UfsSample("ufs1", 400_000L, null, Series.EMPTY),
+            ).recordingMetrics())
     }
 
     @Test fun memoryRecordingPlotsShowOnlyAvailableMetricsInTheirNativeUnits() {
-        val keys = setOf("rate.memory", "freq.bus.CCI", "freq.bus.INT", "bandwidth.memory", "bandwidth.bus.LLCC")
+        val keys = setOf("rate.memory", "freq.bus.CCI", "freq.bus.INT", "freq.bus.L3_1", "freq.ufs", "bandwidth.memory", "bandwidth.bus.LLCC")
         val plots = hardwarePlots(keys, emptyMap()).getValue(HardwareCategory.MEMORY)
         val units = plots.flatMap { plot -> plot.metrics.map { (key, _) -> key to plot.unit } }.toMap()
         assertEquals(mapOf(
             "rate.memory" to ChartUnit.MTS,
             "freq.bus.CCI" to ChartUnit.KHZ,
             "freq.bus.INT" to ChartUnit.KHZ,
+            "freq.bus.L3_1" to ChartUnit.KHZ,
+            "freq.ufs" to ChartUnit.KHZ,
             "bandwidth.memory" to ChartUnit.MBPS,
             "bandwidth.bus.LLCC" to ChartUnit.MBPS,
         ), units)
+        assertEquals("Internal bus", busDomainLabel("INT"))
+        assertEquals("Secondary L3", busDomainLabel("L3_1"))
+        assertEquals("CCI", busDomainLabel("CCI"))
         assertTrue(keys.all(::hasRecordingAverage))
         assertFalse(hasRecordingAverage("memory.ram"))
     }

@@ -321,16 +321,21 @@ private fun MetricPairs(values: List<Pair<String, String>>) {
 
 @Composable
 private fun AverageClocks(session: RecordingSummary, clusterNames: Map<String, String>) {
-    fun clockLabel(key: String) = when (key) {
-        "freq.cpu" -> "CPU average"
-        "freq.gpu" -> "GPU"
-        "freq.gpuStack" -> "GPU stack"
-        "freq.memory" -> "DDR / MIF"
+    fun clockLabel(key: String) = when {
+        key == "freq.cpu" -> "CPU average"
+        key == "freq.gpu" -> "GPU"
+        key == "freq.gpuStack" -> "GPU stack"
+        key == "freq.memory" -> "DDR / MIF"
+        key == "freq.ufs" -> "UFS"
+        key.startsWith("freq.ufs.") -> "UFS (${key.removePrefix("freq.ufs.")})"
+        key.startsWith("freq.bus.") -> busDomainLabel(key.removePrefix("freq.bus."))
         else -> clusterNames[key.substringAfter("freq.cluster.")] ?: sensorLabel(key.substringAfterLast('.'))
     }
     val clocks = remember(session, clusterNames) {
         val keys = listOf("freq.cpu") + clusterNames.keys.map { "freq.cluster.$it" } +
-            listOf("freq.gpu", "freq.gpuStack", "freq.memory") + session.averages.keys.filter { it.startsWith("freq.bus.") }.sorted()
+            listOf("freq.gpu", "freq.gpuStack", "freq.memory") +
+            session.averages.keys.filter { it.startsWith("freq.bus.") }.sorted() +
+            listOf("freq.ufs") + session.averages.keys.filter { it.startsWith("freq.ufs.") }.sorted()
         keys.mapNotNull { key -> session.averages[key]?.let { Triple(key, clockLabel(key), it) } }
     }
     if (clocks.isEmpty()) return

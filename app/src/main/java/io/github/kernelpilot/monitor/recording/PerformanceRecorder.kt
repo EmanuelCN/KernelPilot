@@ -247,6 +247,7 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
         } finally {
             store.finish(id, duration, end, lastSource, recordingClockSteps(
                 topology, graph.monitor.cachedGpuNodes(), graph.monitor.cachedBusNodes(),
+                graph.monitor.cachedUfsHosts().orEmpty(),
             ))
         }
         return end
@@ -301,6 +302,11 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
         launch {
             graph.monitor.busCurrentReadings.collect { bus ->
                 if (bus != null) emit(bus.recordingMetrics())
+            }
+        }
+        launch {
+            graph.monitor.overlayUfs.collect { ufs ->
+                if (ufs.isNotEmpty()) emit(ufs.recordingMetrics())
             }
         }
         launch {

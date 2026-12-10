@@ -51,9 +51,26 @@ internal fun clusterLabels(keys: Set<String>, labels: Map<String, String>): Map<
         .sortedBy { it.substringBefore(',').toIntOrNull() }
         .mapIndexed { index, id -> id to (labels[id] ?: "Cluster ${index + 1}") }.toMap()
 
+internal fun busDomainLabel(domain: String): String = when (domain) {
+    "LLCC" -> "LLCC"
+    "L3" -> "L3"
+    "L3_1" -> "Secondary L3"
+    "INT" -> "Internal bus"
+    "CCI" -> "CCI"
+    else -> sensorLabel(domain)
+}
+
 internal fun hardwarePlots(keys: Set<String>, clusters: Map<String, String>): Map<HardwareCategory, List<RecordingPlotSpec>> {
     fun labels(prefix: String) = keys.filter { it.startsWith(prefix) }.sorted()
         .map { it to sensorLabel(it.removePrefix(prefix)) }
+    fun busLabels(prefix: String) = keys.filter { it.startsWith(prefix) }.sorted()
+        .map { it to busDomainLabel(it.removePrefix(prefix)) }
+    val ufsMetrics = buildList {
+        if ("freq.ufs" in keys) add("freq.ufs" to "UFS")
+        keys.filter { it.startsWith("freq.ufs.") }.sorted().forEach {
+            add(it to "UFS (${it.removePrefix("freq.ufs.")})")
+        }
+    }
     val temperatures = temperatureSensors.map { (name, key) -> "temp.$key" to name }
     return listOf(
         HardwareCategory.CPU to listOf(
@@ -72,10 +89,11 @@ internal fun hardwarePlots(keys: Set<String>, clusters: Map<String, String>): Ma
         HardwareCategory.MEMORY to listOf(
             RecordingPlotSpec("Memory usage", ChartUnit.BYTES, "memory.ram" to "RAM", "memory.swap" to "Swap", "memory.zram" to "ZRAM"),
             RecordingPlotSpec("DDR / MIF frequency", ChartUnit.KHZ, "freq.memory" to "DDR / MIF"),
-            RecordingPlotSpec("Interconnect frequencies", ChartUnit.KHZ, labels("freq.bus.")),
+            RecordingPlotSpec("Interconnect frequencies", ChartUnit.KHZ, busLabels("freq.bus.")),
             RecordingPlotSpec("Memory transfer rate", ChartUnit.MTS, "rate.memory" to "DRAM transfer rate"),
             RecordingPlotSpec("Memory bandwidth", ChartUnit.MBPS, "bandwidth.memory" to "DDR bandwidth vote"),
-            RecordingPlotSpec("Cache bandwidth votes", ChartUnit.MBPS, labels("bandwidth.bus.")),
+            RecordingPlotSpec("Cache bandwidth votes", ChartUnit.MBPS, busLabels("bandwidth.bus.")),
+            RecordingPlotSpec("UFS frequency", ChartUnit.KHZ, ufsMetrics),
         ),
         HardwareCategory.THERMALS to listOf(
             RecordingPlotSpec("Temperatures", ChartUnit.CELSIUS,
@@ -110,8 +128,8 @@ internal fun recordingSeriesColor(key: String, clusters: Map<String, String>): C
     }
     return when (key) {
         "load.cpu", "freq.gpuThermalCeiling" -> colors.error
-        "freq.gpuFloor", "memory.swap", "temp.gpu", "freq.bus.LLCC", "bandwidth.bus.LLCC" -> success
-        "freq.gpuCeiling", "memory.zram", "temp.battery" -> warning
+        "freq.gpuFloor", "memory.swap", "temp.gpu", "freq.bus.LLCC", "bandwidth.bus.LLCC", "freq.bus.INT" -> success
+        "freq.gpuCeiling", "memory.zram", "temp.battery", "freq.bus.CCI" -> warning
         "freq.bus.L3_1", "bandwidth.bus.L3_1" -> accent
         else -> if (key.startsWith("temp.") && key != "temp.cpu") accent else colors.primary
     }
