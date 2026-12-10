@@ -277,6 +277,7 @@ class Settings(context: Context) {
         val monitorWakelocksCompact = pref(booleanPreferencesKey("monitor_wakelocks_compact"), false)
         val procSampleMs = pref(longPreferencesKey("proc_sample"), 2000L)
         val procMax = pref(intPreferencesKey("proc_max"), 25)
+        val procColumnsLayout = pref(booleanPreferencesKey("proc_columns_layout"), false)
         val statsShowDeepSleep = pref(booleanPreferencesKey("stats_deep_sleep"), false)
         val statsShowRare = pref(booleanPreferencesKey("stats_rare"), false)
 

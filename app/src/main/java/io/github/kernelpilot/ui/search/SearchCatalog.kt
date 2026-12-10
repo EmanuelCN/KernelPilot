@@ -148,6 +148,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
         keywords = "used total available memory utilization")
     monitor(MonitorPage.PROCESSES, R.string.sample_rate, "process_options", keywords = "process sampling interval", detail = R.string.sample_rate)
     monitor(MonitorPage.PROCESSES, R.string.max_processes, "process_options", keywords = "process limit", detail = R.string.max_processes)
+    monitor(MonitorPage.PROCESSES, R.string.process_layout, "process_options", keywords = "process layout rows columns table", detail = R.string.process_layout)
     val perf = MonitorPage.PERFMON
     monitor(perf, R.string.perfmon_overlay_title, "overlay", keywords = "floating monitor enable show")
     monitor(perf, R.string.refresh_interval, "overlay", keywords = "perfmon sample rate", detail = R.string.refresh_interval)

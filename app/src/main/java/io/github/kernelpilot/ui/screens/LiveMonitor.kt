@@ -2,7 +2,10 @@ package io.github.kernelpilot.ui.screens
 
 import android.content.Intent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,9 +22,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,10 +45,15 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ViewColumn
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.FilterList
@@ -78,6 +88,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -425,6 +436,7 @@ private fun ProcessResults(
     val appliedFilter by rememberUpdatedState(filter)
     val appliedSort by rememberUpdatedState(sort)
     val limit by rememberUpdatedState(pref(Settings.procMax).coerceIn(5, 200))
+    val columnsLayout = pref(Settings.procColumnsLayout)
     val rows by produceState<List<Processes.Row>?>(null, data, list) {
         var previous: ProcessRanking? = null
         snapshotFlow {
@@ -456,6 +468,74 @@ private fun ProcessResults(
             root != RootState.GRANTED -> EmptyState(Icons.Rounded.Lock, stringResource(R.string.processes_need_root))
             data.value?.available != true -> EmptyState(Icons.Rounded.Warning, stringResource(R.string.unavailable))
             ranked.isEmpty() -> EmptyState(Icons.Rounded.FilterList, stringResource(R.string.processes_empty_filter), Modifier.fillMaxSize())
+            columnsLayout -> {
+                val colors = MaterialTheme.colorScheme
+                val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+                val pidWidth = 56.dp * fontScale
+                val ramWidth = 72.dp * fontScale
+                val cpuWidth = 52.dp * fontScale
+                val sortByRam = sort == Processes.Sort.RAM_HIGH || sort == Processes.Sort.RAM_LOW
+                val headerStyle = MaterialTheme.typography.labelSmall
+                val valueStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = Space.gutter)
+                            .padding(top = Space.xs, bottom = Space.xs)
+                            .padding(horizontal = Space.m),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    ) {
+                        Text(stringResource(R.string.col_name), Modifier.weight(1f),
+                            style = headerStyle, color = colors.onSurfaceVariant, maxLines = 1)
+                        Text(stringResource(R.string.col_pid), Modifier.width(pidWidth),
+                            style = headerStyle, color = colors.onSurfaceVariant, textAlign = TextAlign.End, maxLines = 1)
+                        Text(stringResource(R.string.col_ram), Modifier.width(ramWidth),
+                            style = headerStyle, color = if (sortByRam) colors.primary else colors.onSurfaceVariant,
+                            textAlign = TextAlign.End, maxLines = 1)
+                        Text(stringResource(R.string.col_cpu), Modifier.width(cpuWidth),
+                            style = headerStyle, color = if (!sortByRam) colors.primary else colors.onSurfaceVariant,
+                            textAlign = TextAlign.End, maxLines = 1)
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(), state = list,
+                        contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter,
+                            bottom = LocalToolbarClearance.current + Space.s),
+                        verticalArrangement = Arrangement.spacedBy(Space.segment),
+                    ) {
+                        item(key = "process-list-start", contentType = "anchor") { Spacer(Modifier.height(1.dp)) }
+                        items(ranked, key = { it.listKey }, contentType = { "process_column" }) { row ->
+                            Surface(
+                                onClick = { onSelect(row) },
+                                shape = MaterialTheme.shapes.small,
+                                color = colors.surfaceContainerLow,
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                        .padding(horizontal = Space.m, vertical = Space.s),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                                ) {
+                                    Text(row.name, Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(row.pid.toString(), Modifier.width(pidWidth),
+                                        style = valueStyle, color = colors.onSurfaceVariant,
+                                        textAlign = TextAlign.End, maxLines = 1, softWrap = false)
+                                    Text(Format.bytes(row.rssBytes), Modifier.width(ramWidth),
+                                        style = valueStyle,
+                                        color = if (sortByRam) colors.primary else colors.onSurfaceVariant,
+                                        textAlign = TextAlign.End, maxLines = 1, softWrap = false)
+                                    Text(Format.percent(row.cpu, 1), Modifier.width(cpuWidth),
+                                        style = valueStyle,
+                                        color = if (!sortByRam && row.cpu > 0f) colors.primary else colors.onSurfaceVariant,
+                                        textAlign = TextAlign.End, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             else -> LazyColumn(
                 Modifier.fillMaxSize(), state = list,
                 contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.xs,
@@ -497,29 +577,71 @@ private fun ProcessSettingsSheet(onDismiss: () -> Unit) {
     val app = graph
     val interval = pref(Settings.procSampleMs)
     val limit = pref(Settings.procMax)
+    val columnsLayout = pref(Settings.procColumnsLayout)
+    val colors = MaterialTheme.colorScheme
+    val toggleColors = ToggleButtonDefaults.colors(
+        containerColor = colors.surfaceContainerHigh,
+        contentColor = colors.onSurfaceVariant,
+        checkedContainerColor = colors.secondaryContainer,
+        checkedContentColor = colors.onSecondaryContainer,
+    )
+    fun setColumns(columns: Boolean) {
+        app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            app.settings.set(Settings.procColumnsLayout, columns)
+        }
+    }
     AppSheet(onDismiss = onDismiss, allowPartialExpansion = true) { _ ->
-        Column(Modifier.navigationBarsPadding().padding(horizontal = Space.gutter, vertical = Space.s)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = Space.l)) {
             Text(stringResource(R.string.process_settings), style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = Space.s, vertical = Space.s).semantics { heading() })
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.fillMaxWidth().padding(vertical = Space.xs)) {
-                    SliderRow(stringResource(R.string.sample_rate), interval.toFloat(), 500f..10_000f,
-                        { "${(it / 500).toLong() * 500} ms" }, horizontalPadding = Space.l,
-                        modifier = Modifier.searchDetail(R.string.sample_rate)) { value ->
-                        app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            app.settings.set(Settings.procSampleMs, (value / 500).toLong() * 500L)
-                        }
+                modifier = Modifier.padding(horizontal = Space.xl, vertical = Space.s).semantics { heading() })
+            SliderRow(stringResource(R.string.sample_rate), interval.toFloat(), 500f..10_000f,
+                { "${(it / 500).toLong() * 500} ms" }, horizontalPadding = Space.xl,
+                modifier = Modifier.searchDetail(R.string.sample_rate)) { value ->
+                app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    app.settings.set(Settings.procSampleMs, (value / 500).toLong() * 500L)
+                }
+            }
+            SliderRow(stringResource(R.string.max_processes), limit.toFloat(), 5f..200f,
+                { it.toInt().toString() }, horizontalPadding = Space.xl,
+                modifier = Modifier.searchDetail(R.string.max_processes)) { value ->
+                app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    app.settings.set(Settings.procMax, value.toInt())
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().searchDetail(R.string.process_layout)
+                    .padding(horizontal = Space.xl, vertical = Space.s),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                Text(stringResource(R.string.process_layout), style = MaterialTheme.typography.titleSmall)
+                Row(
+                    Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    ToggleButton(
+                        checked = !columnsLayout,
+                        onCheckedChange = { if (it) setColumns(false) },
+                        modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                        colors = toggleColors,
+                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                    ) {
+                        Icon(Icons.Rounded.ViewAgenda, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Space.xs))
+                        Text(stringResource(R.string.process_layout_rows))
                     }
-                    SliderRow(stringResource(R.string.max_processes), limit.toFloat(), 5f..200f,
-                        { it.toInt().toString() }, horizontalPadding = Space.l,
-                        modifier = Modifier.searchDetail(R.string.max_processes)) { value ->
-                        app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            app.settings.set(Settings.procMax, value.toInt())
-                        }
+                    ToggleButton(
+                        checked = columnsLayout,
+                        onCheckedChange = { if (it) setColumns(true) },
+                        modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                        colors = toggleColors,
+                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                    ) {
+                        Icon(Icons.Rounded.ViewColumn, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Space.xs))
+                        Text(stringResource(R.string.process_layout_columns))
                     }
                 }
             }
-            Spacer(Modifier.height(Space.s))
         }
     }
 }

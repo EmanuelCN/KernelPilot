@@ -1128,6 +1128,9 @@
     <string name="process_kill_protected">This process is protected or its app could not be verified.</string>
     <string name="process_kill_changed">The process has already ended or changed.</string>
     <string name="process_kill_failed">Could not kill process. %1$s</string>
+    <string name="process_layout">Layout</string>
+    <string name="process_layout_rows">Rows</string>
+    <string name="process_layout_columns">Columns</string>
     <string name="ddr_bandwidth_vote">Bandwidth vote</string>
     <string name="ddr_bandwidth_vote_title">DDR bandwidth vote</string>
     <string name="ddr_mbps">%1$d MiB/s</string>
