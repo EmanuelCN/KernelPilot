@@ -23,8 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -350,10 +351,15 @@ private fun RefreshRatePreview(active: Boolean, rateLabel: String?, modifier: Mo
                         )
                     }
                 }
-                IconButton(onClick = { playback = !playing }) {
+                FilledIconButton(
+                    onClick = { playback = !playing },
+                    modifier = Modifier.size(width = 52.dp, height = 32.dp),
+                    shapes = IconButtonDefaults.shapes(),
+                ) {
                     Icon(
                         if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                         stringResource(if (playing) R.string.display_rate_preview_stop else R.string.display_rate_preview_play),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
