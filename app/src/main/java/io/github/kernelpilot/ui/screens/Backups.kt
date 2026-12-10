@@ -1,5 +1,6 @@
 package io.github.kernelpilot.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -37,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -48,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +64,7 @@ import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.flash.BackupMeta
 import io.github.kernelpilot.flash.BackupSet
 import io.github.kernelpilot.flash.ComponentKind
+import io.github.kernelpilot.flash.CompressionFormat
 import io.github.kernelpilot.flash.ExportableComponent
 import io.github.kernelpilot.flash.FlashException
 import io.github.kernelpilot.flash.FlashJournal
@@ -143,6 +148,13 @@ internal class BackupsViewModel : ViewModel() {
             log.add("${image.partition}${image.slot}")
             flasher.verifyImage(backup.dir, image)
         }
+        for (component in backup.set.components) {
+            log.add(component.filename)
+            val file = flasher.backupComponentFile(backup.dir, component)
+            if (!file.isFile || file.length() != component.size || flasher.fileSha256(file) != component.sha256) {
+                throw FlashException("Backup file is corrupted (size or SHA-256 mismatch)")
+            }
+        }
     }
 
     fun importLegacy(backup: SavedBackup) =
@@ -156,6 +168,11 @@ internal class BackupsViewModel : ViewModel() {
 
     fun delete(backup: SavedBackup, onError: (String) -> Unit) = edit(onError) {
         check(backup.dir.deleteRecursively()) { graph.app.getString(R.string.backup_delete_failed) }
+    }
+
+    fun deleteMany(backups: List<SavedBackup>, onError: (String) -> Unit) = edit(onError) {
+        val failed = backups.count { !it.dir.deleteRecursively() }
+        check(failed == 0) { graph.app.getString(R.string.backup_delete_failed) }
     }
 
     fun verifyInterrupted(journal: FlashJournal) =
@@ -215,10 +232,30 @@ fun BackupsScreen() {
     var confirming by remember { mutableStateOf<Pair<SavedBackup, List<Pair<BackupMeta, Partition>>>?>(null) }
     var renaming by remember { mutableStateOf<SavedBackup?>(null) }
     var deleting by remember { mutableStateOf<SavedBackup?>(null) }
+    var deletingMany by remember { mutableStateOf<List<SavedBackup>?>(null) }
     var importing by remember { mutableStateOf<SavedBackup?>(null) }
     var exporting by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingComponent by remember { mutableStateOf<ExportableComponent?>(null) }
     var exportingComponent by remember { mutableStateOf(false) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val selectedSet = remember(selectedIds) { selectedIds.toSet() }
+    val selectedBackups = remember(saved, selectedSet) { saved.filter { it.dir.name in selectedSet } }
+    val allSavedSelected = saved.isNotEmpty() && selectedBackups.size == saved.size
+
+    LaunchedEffect(saved) {
+        val existing = saved.mapTo(mutableSetOf()) { it.dir.name }
+        val filtered = selectedIds.filter { it in existing }
+        if (filtered.size != selectedIds.size) selectedIds = ArrayList(filtered)
+        if (saved.isEmpty() && selecting) {
+            selecting = false
+            selectedIds = arrayListOf()
+        }
+    }
+    BackHandler(enabled = selecting) {
+        selecting = false
+        selectedIds = arrayListOf()
+    }
 
     fun say(message: String) { scope.launch { snackbar.showSnackbar(message) } }
     fun busyMessage() = say(resources.getString(R.string.flash_busy))
@@ -277,7 +314,7 @@ fun BackupsScreen() {
     fun export(backup: SavedBackup) {
         exporting = backup.dir.path
         val name = backup.set.name.replace('/', '_').replace('\\', '_')
-        if (backup.set.images.size == 1) exportImage.launch("$name.img") else exportArchive.launch("$name.zip")
+        if (backup.set.images.size == 1 && backup.set.components.isEmpty()) exportImage.launch("$name.img") else exportArchive.launch("$name.zip")
     }
 
     SubmenuScaffold { pad ->
@@ -287,12 +324,43 @@ fun BackupsScreen() {
         ) {
             item("heading") {
                 SubmenuHeading(stringResource(R.string.partition_backups), context = activeSlotLabel(layout))
-                FilledTonalButton(
-                    onClick = { navigate(CreateBackup) }, enabled = layout?.partitions?.isNotEmpty() == true && !busy,
-                    modifier = Modifier.padding(horizontal = Space.gutter), shapes = ButtonDefaults.shapes(),
-                ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Text(stringResource(R.string.backup_create_action), Modifier.padding(start = Space.xs))
+                if (selecting) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = Space.gutter),
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = { if (busy) busyMessage() else deletingMany = selectedBackups },
+                            enabled = selectedBackups.isNotEmpty() && !busy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            shapes = ButtonDefaults.shapes(),
+                        ) {
+                            Icon(Icons.Rounded.Delete, null, Modifier.size(18.dp))
+                            Text(
+                                stringResource(R.string.backup_delete_selected, selectedBackups.size),
+                                Modifier.padding(start = Space.xs),
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                selecting = false
+                                selectedIds = arrayListOf()
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text(stringResource(R.string.cancel)) }
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = { navigate(CreateBackup) }, enabled = layout?.partitions?.isNotEmpty() == true && !busy,
+                        modifier = Modifier.padding(horizontal = Space.gutter), shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                        Text(stringResource(R.string.backup_create_action), Modifier.padding(start = Space.xs))
+                    }
                 }
             }
             if (partitions !is BackupLayout.Ready) item("partitions") {
@@ -326,15 +394,57 @@ fun BackupsScreen() {
                 item("summary") { BackupSummary(saved.size, storage) }
                 item("saved-heading") {
                     ToolSectionHeading(
-                        stringResource(R.string.saved_backups),
+                        if (selecting) pluralStringResource(R.plurals.backup_selected_backups, selectedBackups.size, selectedBackups.size)
+                        else stringResource(R.string.saved_backups),
                         Modifier.padding(horizontal = Space.gutter).padding(top = Space.s),
-                    ) { BackupSortControl(sort) { sort = it } }
+                    ) {
+                        if (selecting) {
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (allSavedSelected) arrayListOf()
+                                    else ArrayList(saved.map { it.dir.name })
+                                },
+                                enabled = !busy,
+                                shapes = ButtonDefaults.shapes(),
+                            ) {
+                                Text(stringResource(if (allSavedSelected) R.string.backup_deselect_all else R.string.backup_select_all))
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        selecting = true
+                                        selectedIds = arrayListOf()
+                                    },
+                                    enabled = !busy,
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = PaddingValues(horizontal = Space.xs),
+                                ) {
+                                    Text(stringResource(R.string.backup_select), style = MaterialTheme.typography.labelMedium)
+                                }
+                                BackupSortControl(sort) { sort = it }
+                            }
+                        }
+                    }
                 }
                 itemsIndexed(saved, key = { _, backup -> backup.dir.name }) { index, backup ->
+                    val checked = backup.dir.name in selectedSet
+                    fun toggleBackup() {
+                        selectedIds = ArrayList(if (checked) selectedSet - backup.dir.name else selectedSet + backup.dir.name)
+                    }
                     BackupRow(
                         index, saved.size, backup, date.format(Date(backup.set.date)), busy || layout == null,
                         Modifier.animateItem(motion.fastEffectsSpec(), motion.fastSpatialSpec(), motion.fastEffectsSpec()),
-                        onDetails = { details = backup }, onRestore = { restoring = backup },
+                        selecting = selecting,
+                        checked = checked,
+                        onDetails = { if (selecting) toggleBackup() else details = backup },
+                        onLongPress = {
+                            if (!selecting && !busy) {
+                                selecting = true
+                                selectedIds = arrayListOf(backup.dir.name)
+                            }
+                        },
+                        onRestore = { restoring = backup },
                         overflow = {
                             ToolOverflow(
                                 R.string.tool_rename to { if (busy) busyMessage() else renaming = backup },
@@ -425,6 +535,31 @@ fun BackupsScreen() {
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+    deletingMany?.let { targets ->
+        val totalBytes = remember(targets) { targets.sumOf { it.size } }
+        AppDialog(
+            onDismissRequest = { deletingMany = null },
+            icon = { Icon(Icons.Rounded.Warning, null) },
+            title = { Text(pluralStringResource(R.plurals.backup_delete_many_title, targets.size, targets.size)) },
+            text = { Text(stringResource(R.string.backup_delete_many_text, Format.bytes(totalBytes))) },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        vm.deleteMany(targets, ::say)
+                        deletingMany = null
+                        selecting = false
+                        selectedIds = arrayListOf()
+                    },
+                ) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = { TextButton(onClick = { deletingMany = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     importing?.let { backup ->
         AppDialog(
             onDismissRequest = { importing = null }, icon = { Icon(Icons.Rounded.Warning, null) },
@@ -484,42 +619,55 @@ private fun BackupSortControl(sort: BackupSort, onSort: (BackupSort) -> Unit) {
 @Composable
 private fun BackupRow(
     index: Int, count: Int, backup: SavedBackup, date: String, restoreDisabled: Boolean, modifier: Modifier,
-    onDetails: () -> Unit, onRestore: () -> Unit, overflow: @Composable () -> Unit,
+    selecting: Boolean, checked: Boolean,
+    onDetails: () -> Unit, onLongPress: () -> Unit, onRestore: () -> Unit, overflow: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val slot = backup.slots.takeIf { it.isNotEmpty() }?.let { slots ->
         stringResource(if (slots.size == 1) R.string.backup_slot else R.string.backup_slots, slots.joinToString("/") { it.removePrefix("_").uppercase() })
     }
-    Segment(index, count, backup.set.name, modifier, onClick = onDetails, headlineContent = {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                Surface(shape = MaterialTheme.shapes.medium, color = colors.secondaryContainer) {
-                    Icon(Icons.Rounded.Inventory2, null, Modifier.padding(Space.s).size(18.dp))
+    Segment(
+        index, count, backup.set.name, modifier,
+        onClick = onDetails,
+        onLongClick = if (selecting) null else onLongPress,
+        containerColor = if (selecting && checked) colors.secondaryContainer else colors.surfaceContainer,
+        headlineContent = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Surface(shape = MaterialTheme.shapes.medium, color = colors.secondaryContainer) {
+                        Icon(Icons.Rounded.Inventory2, null, Modifier.padding(Space.s).size(18.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(backup.set.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(date, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (selecting) {
+                        BackupCardCheckbox(checked = checked, enabled = true)
+                    } else {
+                        overflow()
+                    }
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(backup.set.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(date, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-                overflow()
-            }
-            Text(backup.partitions, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Row(
-                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(listOfNotNull(slot, Format.bytes(backup.size)).joinToString(" · "), Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                FilledTonalButton(
-                    onClick = onRestore, enabled = !restoreDisabled, shapes = ButtonDefaults.shapes(),
-                    contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xs),
+                Text(backup.partitions, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Row(
+                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Restore, null, Modifier.size(18.dp))
-                    Text(stringResource(R.string.restore), Modifier.padding(start = Space.xs))
+                    Text(listOfNotNull(slot, Format.bytes(backup.size)).joinToString(" · "), Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (!selecting && backup.set.images.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = onRestore, enabled = !restoreDisabled, shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xs),
+                        ) {
+                            Icon(Icons.Rounded.Restore, null, Modifier.size(18.dp))
+                            Text(stringResource(R.string.restore), Modifier.padding(start = Space.xs))
+                        }
+                    }
                 }
             }
-        }
-    })
+        },
+    )
 }
 
 @Composable
@@ -589,11 +737,68 @@ private fun BackupDetails(
                     },
                 )
             }
-            item {
-                FilledTonalButton(
-                    onClick = { close(onRestore) }, enabled = canRestore,
-                    modifier = Modifier.padding(horizontal = Space.gutter).padding(top = Space.s), shapes = ButtonDefaults.shapes(),
-                ) { Text(stringResource(R.string.restore)) }
+            if (backup.set.components.isNotEmpty()) {
+                item("saved-components-heading") {
+                    ToolSectionHeading(
+                        stringResource(R.string.backup_export_components),
+                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.s),
+                    )
+                }
+                itemsIndexed(backup.set.components, key = { _, c -> "comp-${c.filename}" }) { index, component ->
+                    val file = remember(backup.dir.path, component.filename) {
+                        runCatching { flasher.backupComponentFile(backup.dir, component) }.getOrNull()
+                    }
+                    val kind = if (component.kind == "kernel") ComponentKind.KERNEL else ComponentKind.RAMDISK
+                    val compression = CompressionFormat.entries.firstOrNull { it.label == component.compression }
+                        ?: CompressionFormat.NONE
+                    val exportable = file?.takeIf { it.isFile }?.let {
+                        ExportableComponent(
+                            partitionName = component.partition,
+                            fullName = component.partition + component.slot,
+                            kind = kind,
+                            offset = 0L,
+                            size = component.size,
+                            compression = compression,
+                            file = it,
+                        )
+                    }
+                    Segment(
+                        index, backup.set.components.size, component.filename,
+                        supportingContent = {
+                            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                ToolCount("${component.compression} · ${Format.bytes(component.size)}")
+                                Text("SHA-256", style = MaterialTheme.typography.labelMedium)
+                                SelectionContainer { Text(component.sha256, style = AppTheme.ext.monoSmall) }
+                                exportable?.let { item ->
+                                    FilledTonalButton(
+                                        onClick = { onExportComponent(item) },
+                                        enabled = !exportingComponent,
+                                        shapes = ButtonDefaults.shapes(),
+                                        contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xs),
+                                        modifier = Modifier.padding(top = Space.xs),
+                                    ) {
+                                        Icon(Icons.Rounded.FileDownload, null, Modifier.size(16.dp))
+                                        Text(
+                                            stringResource(
+                                                if (kind == ComponentKind.KERNEL) R.string.backup_save_kernel_as
+                                                else R.string.backup_save_ramdisk_as,
+                                            ),
+                                            Modifier.padding(start = Space.xs),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            if (backup.set.images.isNotEmpty()) {
+                item {
+                    FilledTonalButton(
+                        onClick = { close(onRestore) }, enabled = canRestore,
+                        modifier = Modifier.padding(horizontal = Space.gutter).padding(top = Space.s), shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(R.string.restore)) }
+                }
             }
         }
     }

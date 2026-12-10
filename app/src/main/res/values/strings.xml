@@ -1509,4 +1509,15 @@
         <item quantity="one">%d item selected</item>
         <item quantity="other">%d items selected</item>
     </plurals>
+    <string name="backup_select">Select</string>
+    <plurals name="backup_selected_backups">
+        <item quantity="one">%d backup selected</item>
+        <item quantity="other">%d backups selected</item>
+    </plurals>
+    <string name="backup_delete_selected">Delete (%1$d)</string>
+    <plurals name="backup_delete_many_title">
+        <item quantity="one">Delete %d backup?</item>
+        <item quantity="other">Delete %d backups?</item>
+    </plurals>
+    <string name="backup_delete_many_text">This permanently deletes %1$s of saved backups.</string>
 </resources>
