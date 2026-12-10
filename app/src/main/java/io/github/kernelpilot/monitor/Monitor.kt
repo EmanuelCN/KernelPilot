@@ -560,19 +560,26 @@ class Monitor(
         val hosts = ufsHosts()
         val details = demand and DETAILS != 0
         val paths = hosts.flatMap { host ->
-            val clock = host.clock ?: return@flatMap emptyList()
-            listOfNotNull(clock, host.maxClock.takeIf { details })
+            if (host.liveClockPaths.isEmpty()) emptyList()
+            else (host.liveClockPaths + listOfNotNull(host.maxClock.takeIf { details })).distinct()
         }
         val values = reads.read(paths)
         val now = SystemClock.elapsedRealtime()
         val graph = demand and HISTORY != 0
         ufsRings.keys.retainAll(hosts.map { it.dir }.toSet())
         hosts.mapNotNull { host ->
-            val clock = host.clock ?: return@mapNotNull null
-            val khz = Ufs.clockKhz(values[clock])
+            if (host.liveClockPaths.isEmpty()) return@mapNotNull null
+            val khz = Ufs.currentClockKhz(host, values)
             val ring = ufsRings.getOrPut(host.dir) { Ring(60) }
             ring.add(now, khz?.toFloat() ?: Float.NaN, intervalMs.value)
-            khz?.let { UfsSample(host.device, it, Ufs.clockKhz(values[host.maxClock]), ring.published(graph)) }
+            khz?.let {
+                UfsSample(
+                    host.device,
+                    it,
+                    Ufs.maxClockKhz(host, values).takeIf { details },
+                    ring.published(graph),
+                )
+            }
         }
     }
     internal val ufs = ufsStream.graphs

@@ -102,6 +102,100 @@ class UfsDevfreqTest {
         }
     }
 
+    @Test fun resolvesMediatekRothkoZeroCurFreqAndClkscaleModes() = runTest {
+        val kernel = FakeKernel()
+        try {
+            val host = "/sys/devices/platform/soc/112b0000.ufshci"
+            val devfreq = "$host/devfreq/112b0000.ufshci"
+            kernel.dir("/sys/bus/platform/drivers/ufshcd-mtk")
+                .file("$devfreq/cur_freq", "0")
+                .file("$devfreq/min_freq", "273000000")
+                .file("$devfreq/max_freq", "499200000")
+                .file("$devfreq/available_frequencies", "273000000 499200000")
+                .file("$devfreq/trans_stat", "     From  :   To\n           : 273000000 499200000   time(ms)\n  273000000:         0         0         0\n  499200000:         0         0         0\nTotal transition : 0\n")
+                .file("$host/clkscale_enable", "1")
+                .file("$host/clkscale/clkscale_control", "current: 0\n=== clkscale control ===\n1: scale down\n2: scale up\n")
+            kernel.link("$host/driver", "/sys/bus/platform/drivers/ufshcd-mtk")
+            kernel.link("$devfreq/device", host)
+            kernel.link("/sys/class/devfreq/112b0000.ufshci", devfreq)
+            val io = kernel.io(direct = false)
+            val ufs = Ufs.discover(io).single()
+            assertEquals("112b0000.ufshci", ufs.device)
+            assertEquals(FreqUnit.HZ, ufs.freqUnit)
+            assertEquals(273_000L, ufs.hardwareMinKhz)
+            assertEquals(499_200L, ufs.hardwareMaxKhz)
+
+            // Initial boot state: cur_freq == 0 and 0 devfreq transitions -> running at max_freq.
+            var values = io.readMany(ufs.liveClockPaths)
+            assertEquals(499_200L, Ufs.currentClockKhz(ufs, values))
+            assertEquals(499_200L, Ufs.maxClockKhz(ufs, values))
+
+            // MediaTek mtkpower forces scale-down via clkscale_control while cur_freq remains 0.
+            kernel.file("$host/clkscale/clkscale_control", "current: 3\n1: scale down\n")
+            values = io.readMany(ufs.liveClockPaths)
+            assertEquals(273_000L, Ufs.currentClockKhz(ufs, values))
+
+            // Active trans_stat row wins over clkscale_control when devfreq has tracked a level.
+            kernel.file("$devfreq/trans_stat", "     From  :   To\n* 499200000:         1         0       500\nTotal transition : 1\n")
+            values = io.readMany(ufs.liveClockPaths)
+            assertEquals(499_200L, Ufs.currentClockKhz(ufs, values))
+
+            // Real non-zero cur_freq always takes top priority.
+            kernel.file("$devfreq/cur_freq", "273000000")
+            values = io.readMany(ufs.liveClockPaths)
+            assertEquals(273_000L, Ufs.currentClockKhz(ufs, values))
+
+            // Disabling clkscale locks host to max_freq even if cur_freq drops back to 0.
+            kernel.file("$devfreq/cur_freq", "0")
+                .file("$devfreq/trans_stat", "Total transition : 2\n")
+                .file("$host/clkscale/clkscale_control", "current: 0\n")
+                .file("$host/clkscale_enable", "0")
+            values = io.readMany(ufs.liveClockPaths)
+            assertEquals(499_200L, Ufs.currentClockKhz(ufs, values))
+        } finally {
+            kernel.cleanup()
+        }
+    }
+
+    @Test fun discoversCrossOemUfsBindingsPlatformFallbackAndKhzUnits() = runTest {
+        val kernel = FakeKernel()
+        try {
+            // Google Tensor UFS driver name + JEDEC compatible + platform devfreq without /sys/class/devfreq entry.
+            val googleHost = "/sys/devices/platform/3c400000.ufs"
+            val googleDf = "$googleHost/devfreq/3c400000.ufs"
+            kernel.file("$googleHost/uevent", "DRIVER=ufs-google\nOF_COMPATIBLE_0=google,ufshc")
+                .file("$googleDf/cur_freq", "400000")
+                .file("$googleDf/max_freq", "400000")
+                .file("$googleDf/available_frequencies", "200000 400000")
+            val io = kernel.io(direct = false)
+            val google = Ufs.discover(io).single()
+            assertEquals("3c400000.ufs", google.device)
+            assertEquals(FreqUnit.KHZ, google.freqUnit)
+            assertEquals(400_000L, Ufs.currentClockKhz(google, io.readMany(google.liveClockPaths)))
+            assertEquals(400_000L, Ufs.maxClockKhz(google, io.readMany(google.liveClockPaths)))
+
+            // JEDEC compatible + host controller marker fallback under /sys/class/devfreq.
+            val jedecHost = "/sys/devices/platform/14700000.ufs"
+            val jedecDf = "$jedecHost/devfreq/14700000.ufs"
+            kernel.file("$jedecHost/of_node/compatible", "jedec,ufs-4.0\u0000")
+                .file("$jedecDf/cur_freq", "300000000")
+            kernel.link("/sys/class/devfreq/14700000.ufs", jedecDf)
+
+            val markerHost = "/sys/devices/platform/soc/11270000.ufshci"
+            val markerDf = "$markerHost/devfreq/11270000.ufshci"
+            kernel.file("$markerHost/clkscale_enable", "1")
+                .file("$markerDf/cur_freq", "192000000")
+            kernel.link("/sys/class/devfreq/11270000.ufshci", markerDf)
+
+            val hosts = Ufs.discover(io)
+            assertEquals(listOf("11270000.ufshci", "14700000.ufs"), hosts.map { it.device })
+            assertEquals(192_000L, Ufs.currentClockKhz(hosts[0], io.readMany(hosts[0].liveClockPaths)))
+            assertEquals(300_000L, Ufs.currentClockKhz(hosts[1], io.readMany(hosts[1].liveClockPaths)))
+        } finally {
+            kernel.cleanup()
+        }
+    }
+
     private fun FakeKernel.link(path: String, target: String) {
         val link = File(root, path.removePrefix("/"))
         checkNotNull(link.parentFile).mkdirs()
