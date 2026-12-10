@@ -179,7 +179,7 @@ class AppGraph(context: Context) {
     val monitor = Monitor(io, scope, discoverGpu = { refresh ->
         onLane(Lane.DISCOVERY) { sections.provider("gpu-v2", priv.isRoot, GpuNodes.serializer(), refresh) { Gpu.discover(io) } }
     }, discoverBus = { refresh ->
-        onLane(Lane.DISCOVERY) { sections.provider("bus-v2", priv.isRoot, Bus.Nodes.serializer(), refresh) { Bus.discover(io) } }
+        onLane(Lane.DISCOVERY) { sections.provider("bus-v3", priv.isRoot, Bus.Nodes.serializer(), refresh) { Bus.discover(io) } }
     }) { topology() }
     internal val activityVisible = MutableStateFlow(false)
     internal val recorder by lazy { PerformanceRecorder(this) }

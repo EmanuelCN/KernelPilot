@@ -565,13 +565,14 @@ object Bus {
         val mifFloor: String? = null, val mifCeiling: String? = null, val liveMif: String? = null,
         val clocks: List<Clock> = emptyList(),
         val qualcomm: List<QualcommBus.Domain> = emptyList(),
+        val fallbackCur: String? = null,
     ) {
         val isMif: Boolean get() = name == "MIF"
         val isDramController: Boolean get() = name == "DRAM controller"
         val isDvfsrc: Boolean get() = name.contains("dvfsrc", ignoreCase = true)
         private val ddr get() = qualcomm.firstOrNull { it.name == "DDR" && it.paths.isNotEmpty() }
         val isVote: Boolean get() = ddr != null
-        val currentPaths get() = ddr?.paths ?: listOfNotNull(cur.takeUnless { isDvfsrc || it == dataRatePath }, liveMif)
+        val currentPaths get() = ddr?.paths ?: listOfNotNull(cur.takeUnless { isDvfsrc || it == dataRatePath }, liveMif, fallbackCur)
         val hasPrimaryReading: Boolean get() = dataRatePath != null || currentPaths.isNotEmpty()
         val hasReadings: Boolean get() = hasPrimaryReading || clocks.isNotEmpty()
 
@@ -592,7 +593,9 @@ object Bus {
             if (ddr?.modern == false) return peakVote(ddr?.sources.orEmpty(), isBandwidth, values)
             val live = annotatedClockKhz(values[liveMif])
             if (live != null) return live
-            return values[cur]?.toLongOrNull()?.takeIf { it > 0 && !isDvfsrc && cur != dataRatePath }?.let(::normalise)
+            val primary = values[cur]?.toLongOrNull()?.takeIf { it > 0 && !isDvfsrc && cur != dataRatePath }?.let(::normalise)
+            if (primary != null) return primary
+            return values[fallbackCur]?.toLongOrNull()?.takeIf { it > 0 }?.let(::normalise)
         }
     }
 
@@ -606,14 +609,22 @@ object Bus {
         val minKhz: Long? = null,
         val bandwidth: Boolean = false,
         val voters: List<QualcommBus.Voter> = emptyList(),
+        val fallbackPath: String? = null,
+        val freqUnit: FreqUnit = FreqUnit.KHZ,
     ) {
-        val paths get() = if (voters.isEmpty()) listOf(path) else voters.map { it.currentPath }
+        val paths get() = if (voters.isEmpty()) listOfNotNull(path, fallbackPath) else voters.map { it.currentPath }
         fun current(values: Map<String, String?>) =
-            if (voters.isEmpty()) khz(values[path]) else peakVote(voters, bandwidth, values)
+            if (voters.isEmpty()) khz(values[path]) ?: fallbackPath?.let { khz(values[it]) }
+            else peakVote(voters, bandwidth, values)
 
-        fun khz(raw: String?): Long? = when (domain) {
-            ClockDomain.INT, ClockDomain.CCI -> annotatedClockKhz(raw)
-            else -> raw?.toLongOrNull()?.takeIf { it > 0 }
+        fun khz(raw: String?): Long? {
+            if (domain == ClockDomain.CCI) return annotatedClockKhz(raw)
+            annotatedClockKhz(raw)?.let { return it }
+            val numeric = raw?.trim()?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+            return when (freqUnit) {
+                FreqUnit.HZ -> numeric.takeIf { it >= 1_000 }?.div(1_000)
+                FreqUnit.KHZ, FreqUnit.AUTO -> if (numeric >= 10_000_000L) numeric / 1_000 else numeric
+            }
         }
     }
 
@@ -623,10 +634,31 @@ object Bus {
     suspend fun specs(io: KernelIo): List<TunableSpec> = specs(io, discover(io))
 
     private val intDevice = Regex("""(?:[0-9a-f]+\.)?devfreq_int""", RegexOption.IGNORE_CASE)
+    private val tensorIntFabric = Regex("""^fabhbw_(?:freq|clamp)$""", RegexOption.IGNORE_CASE)
+    private val dsuDevice = Regex("""(?:[0-9a-f]+\.)?(?:devfreq_dsu|dsufreq)|^dsu_target$""", RegexOption.IGNORE_CASE)
+    private val tensorGmcPrimary = Regex("""^gmc_(?:freq|clamp)$""", RegexOption.IGNORE_CASE)
+    private val tensorGmcIrm = Regex("""^irm_gmc_freq$""", RegexOption.IGNORE_CASE)
     private val clockInKhz = Regex("""(\d+)\s+kHz""", RegexOption.IGNORE_CASE)
 
     private fun annotatedClockKhz(raw: String?): Long? =
         raw?.trim()?.let(clockInKhz::matchEntire)?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }
+
+    private fun busRateKhz(raw: String?, unit: FreqUnit): Long? {
+        annotatedClockKhz(raw)?.let { return it }
+        val v = raw?.trim()?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return when (unit) {
+            FreqUnit.HZ -> v.takeIf { it >= 1_000 }?.div(1_000)
+            FreqUnit.KHZ, FreqUnit.AUTO -> if (v >= 10_000_000L) v / 1_000 else v
+        }
+    }
+
+    private fun busTableKhz(raw: String?, unit: FreqUnit): List<Long> =
+        frequencyTable(raw).mapNotNull { v ->
+            when (unit) {
+                FreqUnit.HZ -> v.takeIf { it >= 1_000 }?.div(1_000)
+                FreqUnit.KHZ, FreqUnit.AUTO -> if (v >= 10_000_000L) v / 1_000 else v
+            }
+        }.distinct().sorted()
     private val memoryDevfreq = Regex("""(^|[.,:_-])ddr($|[.,:_-])""", RegexOption.IGNORE_CASE)
     private val mifDevice = Regex("""(?:[0-9a-f]+\.)?devfreq_mif""", RegexOption.IGNORE_CASE)
     private val bandwidthDevfreq = Regex("""(?:qcom[,.:])?(?:cpubw|cpu(?:-llcc)?-ddr-bw)$""", RegexOption.IGNORE_CASE)
@@ -804,23 +836,82 @@ object Bus {
             val readings = io.readMany(dramRatePaths)
             dramRatePaths.firstOrNull { parseDataRate(readings[it]) != null }
         } else null
-        val clockCandidates = buildList {
-            add(Clock(ClockDomain.CCI, "/proc/cpufreq/MT_CPU_DVFS_CCI/cpufreq_freq"))
-            devices.filter(intDevice::matches).forEach {
-                add(Clock(ClockDomain.INT, "/sys/class/devfreq/$it/exynos_data/exynos_devfreq_get_freq"))
+        val intDevs = devices.filter { intDevice.matches(it) || tensorIntFabric.matches(it) }
+        val dsuDevs = devices.filter(dsuDevice::matches)
+        val devfreqClockPaths = (intDevs + dsuDevs).distinct().flatMap { dev ->
+            val dir = "/sys/class/devfreq/$dev"
+            listOf(
+                "$dir/exynos_data/exynos_devfreq_get_freq",
+                "$dir/cur_freq",
+                "$dir/fw_freq",
+                "$dir/exynos_data/fw_freq",
+                "$dir/available_frequencies",
+                "$dir/max_freq",
+                "$dir/min_freq",
+                "$dir/exynos_data/debug_scaling_devfreq_max",
+                "$dir/exynos_data/debug_scaling_devfreq_min",
+            )
+        }
+        val cciPath = "/proc/cpufreq/MT_CPU_DVFS_CCI/cpufreq_freq"
+        val nodes = standard ?: Nodes("DDR", ratePath, null, null, null, false)
+        val values = io.readMany(
+            listOfNotNull(nodes.available, nodes.min, nodes.max, nodes.mifFloor, nodes.mifCeiling, nodes.fallbackCur) +
+                devfreqClockPaths + cciPath,
+        )
+        fun devfreqClock(domain: ClockDomain, dev: String, defaultUnit: FreqUnit): Clock? {
+            val dir = "/sys/class/devfreq/$dev"
+            val getFreq = "$dir/exynos_data/exynos_devfreq_get_freq"
+            val cur = "$dir/cur_freq"
+            val fw = "$dir/fw_freq"
+            val exynosFw = "$dir/exynos_data/fw_freq"
+            val tableRaw = values["$dir/available_frequencies"]
+            val maxRaw = values["$dir/max_freq"]
+            val minRaw = values["$dir/min_freq"]
+            val debugMaxRaw = values["$dir/exynos_data/debug_scaling_devfreq_max"]
+            val debugMinRaw = values["$dir/exynos_data/debug_scaling_devfreq_min"]
+            val rawSamples = frequencyTable(tableRaw) + listOfNotNull(
+                maxRaw?.toLongOrNull(), minRaw?.toLongOrNull(), values[cur]?.toLongOrNull(),
+            ).filter { it > 0 }
+            val unit = when {
+                rawSamples.any { it >= 10_000_000L } -> FreqUnit.HZ
+                defaultUnit == FreqUnit.HZ && rawSamples.none { it in 10_000L until 10_000_000L } -> FreqUnit.HZ
+                else -> FreqUnit.KHZ
+            }
+            val liveCandidates = listOf(getFreq, cur, fw, exynosFw).filter { busRateKhz(values[it], unit) != null }
+            val primary = liveCandidates.firstOrNull() ?: return null
+            val fallback = liveCandidates.firstOrNull { it != primary }
+            val supported = busTableKhz(tableRaw, unit)
+            val maxKhz = supported.lastOrNull()
+                ?: busRateKhz(maxRaw, unit)
+                ?: busRateKhz(debugMaxRaw, unit)
+            val minKhz = supported.firstOrNull()
+                ?: busRateKhz(minRaw, unit)
+                ?: busRateKhz(debugMinRaw, unit)
+            return Clock(domain, primary, maxKhz = maxKhz, supportedKhz = supported, minKhz = minKhz,
+                fallbackPath = fallback, freqUnit = unit)
+        }
+        val extraClocks = buildList {
+            if (annotatedClockKhz(values[cciPath]) != null) {
+                add(Clock(ClockDomain.CCI, cciPath))
+            }
+            intDevs.forEach { dev ->
+                val defaultUnit = if (tensorIntFabric.matches(dev)) FreqUnit.HZ else FreqUnit.KHZ
+                devfreqClock(ClockDomain.INT, dev, defaultUnit)?.let(::add)
+            }
+            dsuDevs.forEach { dev ->
+                val defaultUnit = if (dev.contains("devfreq_dsu", ignoreCase = true)) FreqUnit.KHZ else FreqUnit.HZ
+                devfreqClock(ClockDomain.L3, dev, defaultUnit)?.let(::add)
             }
         }
-        val nodes = standard ?: Nodes("DDR", ratePath, null, null, null, false)
-        val values = io.readMany(listOfNotNull(nodes.available, nodes.min, nodes.max, nodes.mifFloor, nodes.mifCeiling) +
-            clockCandidates.map { it.path })
-        val allClocks = clocks + clockCandidates.filter { it.khz(values[it.path]) != null }.distinctBy { it.domain }
+        val allClocks = (clocks + extraClocks).distinctBy { it.domain }
         if (nodes.cur == null && allClocks.isEmpty() && qualcomm.isEmpty()) return@batch null
         nodes.copy(availableFrequencies = frequencyTable(values[nodes.available]), dataRatePath = ratePath, clocks = allClocks,
             qualcomm = qualcomm,
             min = nodes.min?.takeIf { values[it]?.toLongOrNull() != null },
             max = nodes.max?.takeIf { values[it]?.toLongOrNull() != null },
             mifFloor = nodes.mifFloor?.takeIf { values[it]?.toLongOrNull() != null },
-            mifCeiling = nodes.mifCeiling?.takeIf { values[it]?.toLongOrNull() != null })
+            mifCeiling = nodes.mifCeiling?.takeIf { values[it]?.toLongOrNull() != null },
+            fallbackCur = nodes.fallbackCur?.takeIf { values[it]?.toLongOrNull() != null })
     }
 
     private fun frequencyTable(raw: String?): List<Long> = Parse.longs(raw).filter { it > 0 }.distinct().sorted()
@@ -854,6 +945,13 @@ object Bus {
             if (name == "17000010.devfreq_mif" && io.read("$dir/cur_freq")?.toLongOrNull() != null) {
                 return device(name, "MIF")
             }
+        }
+        // Tensor G5/G6 (Laguna/Malibu) Google Memory Controller (GMC) devfreq devices report Hz.
+        val gmc = devs.firstOrNull(tensorGmcPrimary::matches) ?: devs.firstOrNull(tensorGmcIrm::matches)
+        if (gmc != null) {
+            val dir = "/sys/class/devfreq/$gmc"
+            val fw = "$dir/fw_freq".takeIf { io.exists(it) }
+            return device(gmc, "DDR").copy(fallbackCur = fw)
         }
         for (name in devs.filter { it.contains("dmc", ignoreCase = true) || it.endsWith(".memory-controller") }) {
             val dir = "/sys/class/devfreq/$name"
