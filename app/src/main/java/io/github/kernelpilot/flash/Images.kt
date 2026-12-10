@@ -24,6 +24,30 @@ enum class ImageKind(val partitions: List<String>) {
     UNKNOWN(emptyList()),
 }
 
+enum class CompressionFormat(val label: String, val extension: String) {
+    GZIP("gzip", "gz"),
+    BZIP2("bzip2", "bz2"),
+    LZMA("lzma", "lzma"),
+    XZ("xz", "xz"),
+    LZO("lzo", "lzo"),
+    LZ4("lz4", "lz4"),
+    LZ4_LEGACY("lz4_legacy", "lz4"),
+    LZ4_LG("lz4_lg", "lz4"),
+    ZSTD("zstd", "zst"),
+    NONE("none", ""),
+}
+
+data class BootImageLayout(
+    val kind: ImageKind,
+    val headerVersion: Int,
+    val pageSize: Int,
+    val kernelOffset: Long,
+    val kernelSize: Long,
+    val ramdiskOffset: Long,
+    val ramdiskSize: Long,
+    val cmdline: String,
+)
+
 data class ImageInfo(
     val kind: ImageKind,
     val headerVersion: Int?,
@@ -46,6 +70,78 @@ object Images {
         info.kind.partitions.any { it.equals(name.substringBeforeLast('.'), ignoreCase = true) } -> info.kind.partitions
         info.supportsRecovery -> info.kind.partitions + "recovery"
         else -> info.kind.partitions
+    }
+
+    private fun align(size: Long, pageSize: Int): Long =
+        if (size <= 0L) 0L else ((size + pageSize - 1L) / pageSize) * pageSize
+
+    private fun cString(bytes: ByteArray, offset: Int, maxLen: Int): String {
+        if (offset >= bytes.size || maxLen <= 0) return ""
+        val limit = minOf(bytes.size, offset + maxLen)
+        var end = offset
+        while (end < limit && bytes[end] != 0.toByte()) end++
+        return bytes.copyOfRange(offset, end).decodeToString()
+    }
+
+    /**
+     * Parses full binary section layout (kernel/ramdisk offsets, sizes, and cmdline) for
+     * Android boot images (boot, init_boot: v0..v4) and vendor boot images (vendor_boot,
+     * vendor_kernel_boot: v3..v4).
+     */
+    fun parseLayout(header: ByteArray, totalSize: Long): BootImageLayout? {
+        if (header.size < 44) return null
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        fun u32(off: Int) = if (header.size >= off + 4) bb.getInt(off).toLong() and 0xffffffffL else 0L
+        val magic8 = header.copyOfRange(0, 8).decodeToString()
+        return when (magic8) {
+            "ANDROID!" -> {
+                val ver = u32(40).toInt()
+                if (ver !in 0..4) return null
+                val kernel = u32(8)
+                val ramdisk = if (ver >= 3) u32(12) else u32(16)
+                val declaredPageSize = if (ver >= 3) 4096L else u32(36)
+                val pageSize = declaredPageSize.takeIf { it in 2048..65536 && it.toInt().countOneBits() == 1 }?.toInt()
+                    ?: return null
+                val kernelOffset = pageSize.toLong()
+                val ramdiskOffset = pageSize.toLong() + align(kernel, pageSize)
+                if (kernel > 0 && kernelOffset + kernel > totalSize) return null
+                if (ramdisk > 0 && ramdiskOffset + ramdisk > totalSize) return null
+                val cmdline = if (ver >= 3) {
+                    cString(header, 44, 1536).trim()
+                } else {
+                    val primary = cString(header, 64, 512)
+                    val extra = cString(header, 608, 1024)
+                    when {
+                        extra.isEmpty() -> primary.trim()
+                        primary.isEmpty() -> extra.trim()
+                        primary.length >= 511 || primary.last().isWhitespace() || extra.first().isWhitespace() ->
+                            (primary + extra).trim()
+                        else -> "$primary $extra".trim()
+                    }
+                }
+                val kind = when {
+                    ver >= 4 && kernel == 0L && ramdisk > 0 -> ImageKind.INIT_BOOT
+                    kernel > 0 -> ImageKind.BOOT
+                    ramdisk > 0 -> ImageKind.RECOVERY_RAMDISK
+                    else -> ImageKind.UNKNOWN
+                }
+                BootImageLayout(kind, ver, pageSize, kernelOffset, kernel, ramdiskOffset, ramdisk, cmdline)
+            }
+            "VNDRBOOT" -> {
+                val ver = u32(8).toInt()
+                if (ver !in 3..4) return null
+                val pageSize = u32(12).takeIf { it in 2048..65536 && it.toInt().countOneBits() == 1 }?.toInt()
+                    ?: return null
+                val ramdisk = u32(24)
+                val cmdline = cString(header, 28, 2048).trim()
+                val defaultHeaderSize = if (ver >= 4) 2128L else 2112L
+                val headerSize = u32(2096).takeIf { it >= 2112L } ?: defaultHeaderSize
+                val ramdiskOffset = align(headerSize, pageSize)
+                if (ramdisk > 0 && ramdiskOffset + ramdisk > totalSize) return null
+                BootImageLayout(ImageKind.VENDOR_BOOT, ver, pageSize, 0L, 0L, ramdiskOffset, ramdisk, cmdline)
+            }
+            else -> null
+        }
     }
 
     fun parse(header: ByteArray, totalSize: Long, tail: ByteArray? = null): ImageInfo {
@@ -74,7 +170,7 @@ object Images {
                 }
                 ImageInfo(kind, ver, kernel, ramdisk, kFmt, avb, totalSize, supportsRecovery)
             }
-            magic8 == "VNDRBOOT" -> ImageInfo(ImageKind.VENDOR_BOOT, u32(8).toInt(), 0, 0, null, avb, totalSize)
+            magic8 == "VNDRBOOT" -> ImageInfo(ImageKind.VENDOR_BOOT, u32(8).toInt(), 0, u32(24), null, avb, totalSize)
             header.size >= 4 && ByteBuffer.wrap(header, 0, 4).order(ByteOrder.BIG_ENDIAN).int == 0xd7b7ab1e.toInt() ->
                 ImageInfo(ImageKind.DTBO, null, 0, 0, null, avb, totalSize)
             magic8.startsWith("AVB0") -> ImageInfo(ImageKind.VBMETA, null, 0, 0, null, false, totalSize)
@@ -82,12 +178,39 @@ object Images {
         }
     }
 
-    fun kernelFormat(b: ByteArray): String = when {
-        b.size >= 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte() -> "gzip"
-        b.size >= 4 && b[0] == 0x02.toByte() && b[1] == 0x21.toByte() && b[2] == 0x4c.toByte() && b[3] == 0x18.toByte() -> "lz4 (legacy)"
-        b.size >= 4 && b[0] == 0x04.toByte() && b[1] == 0x22.toByte() && b[2] == 0x4d.toByte() && b[3] == 0x18.toByte() -> "lz4"
-        b.size >= 0x3c && b.copyOfRange(0x38, 0x3c).decodeToString() == "ARMd" -> "raw (arm64 Image)"
-        else -> "unknown"
+    /** Detects full Linux kernel-supported compression formats from leading payload bytes. */
+    fun detectCompression(b: ByteArray): CompressionFormat = when {
+        b.size >= 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte() -> CompressionFormat.GZIP
+        b.size >= 3 && b[0] == 'B'.code.toByte() && b[1] == 'Z'.code.toByte() && b[2] == 'h'.code.toByte() -> CompressionFormat.BZIP2
+        b.size >= 6 && b[0] == 0xfd.toByte() && b[1] == 0x37.toByte() && b[2] == 0x7a.toByte() &&
+            b[3] == 0x58.toByte() && b[4] == 0x5a.toByte() && b[5] == 0x00.toByte() -> CompressionFormat.XZ
+        b.size >= 9 && b[0] == 0x89.toByte() && b[1] == 0x4c.toByte() && b[2] == 0x5a.toByte() &&
+            b[3] == 0x4f.toByte() && b[4] == 0x00.toByte() && b[5] == 0x0d.toByte() &&
+            b[6] == 0x0a.toByte() && b[7] == 0x1a.toByte() && b[8] == 0x0a.toByte() -> CompressionFormat.LZO
+        b.size >= 4 && b[0] == 0x04.toByte() && b[1] == 0x22.toByte() &&
+            b[2] == 0x4d.toByte() && b[3] == 0x18.toByte() -> CompressionFormat.LZ4
+        b.size >= 4 && b[0] == 0x02.toByte() && b[1] == 0x21.toByte() &&
+            b[2] == 0x4c.toByte() && b[3] == 0x18.toByte() -> CompressionFormat.LZ4_LEGACY
+        b.size >= 4 && b[0] == 0x28.toByte() && b[1] == 0xb5.toByte() &&
+            b[2] == 0x2f.toByte() && b[3] == 0xfd.toByte() -> CompressionFormat.ZSTD
+        b.size >= 3 && b[0] == 0x5d.toByte() && b[1] == 0x00.toByte() && b[2] == 0x00.toByte() -> CompressionFormat.LZMA
+        else -> CompressionFormat.NONE
+    }
+
+    fun kernelFormat(b: ByteArray): String = when (val fmt = detectCompression(b)) {
+        CompressionFormat.GZIP -> "gzip"
+        CompressionFormat.BZIP2 -> "bzip2"
+        CompressionFormat.LZMA -> "lzma"
+        CompressionFormat.XZ -> "xz"
+        CompressionFormat.LZO -> "lzo"
+        CompressionFormat.LZ4 -> "lz4"
+        CompressionFormat.LZ4_LEGACY, CompressionFormat.LZ4_LG -> "lz4 (legacy)"
+        CompressionFormat.ZSTD -> "zstd"
+        CompressionFormat.NONE -> if (b.size >= 0x3c && b.copyOfRange(0x38, 0x3c).decodeToString() == "ARMd") {
+            "raw (arm64 Image)"
+        } else {
+            "unknown"
+        }
     }
 
     fun parseFile(f: File): ImageInfo = RandomAccessFile(f, "r").use { r ->

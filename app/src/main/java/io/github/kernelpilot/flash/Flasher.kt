@@ -165,9 +165,15 @@ class Flasher(private val context: Context, private val priv: Privileged) {
             Partitions.prop("ro.product.device"), Images.parseFile(img).headerVersion)
     }
 
-    internal suspend fun backupSet(name: String, parts: List<Partition>, kernel: String?, log: FlashLog) = withContext(Dispatchers.IO) {
+    internal suspend fun backupSet(
+        name: String,
+        parts: List<Partition>,
+        kernel: String?,
+        log: FlashLog,
+        components: List<ExportableComponent> = emptyList(),
+    ) = withContext(Dispatchers.IO) {
         val root = backupRoot.apply { mkdirs() }
-        val total = parts.sumOf { it.size }
+        val total = parts.sumOf { it.size } + components.sumOf { it.size }
         if (root.usableSpace < total + 64L * 1024 * 1024) throw FlashException("Not enough free storage for this backup")
         val id = UUID.randomUUID().toString()
         val pending = File(root, ".pending-$id")
@@ -176,12 +182,34 @@ class Flasher(private val context: Context, private val priv: Privileged) {
             var finished = 0L
             val images = parts.map { part ->
                 val image = backupInto(pending, id, part, kernel, log) { progress ->
-                    log.progress((finished + part.size * progress.toDouble()).toFloat() / total)
+                    if (total > 0L) log.progress((finished + part.size * progress.toDouble()).toFloat() / total)
                 }
                 finished += part.size
                 image
             }
-            BackupSet(id, name, System.currentTimeMillis(), images).writeTo(pending)
+            val savedComponents = components.map { component ->
+                val dest = File(pending, component.suggestedFilename)
+                require(dest.canonicalFile.parentFile == pending.canonicalFile)
+                val kindName = if (component.kind == ComponentKind.KERNEL) "kernel" else "ramdisk"
+                log.add("Extracting ${component.fullName} $kindName (${component.size / 1_048_576} MiB)…")
+                val sha = dest.outputStream().use { out ->
+                    SlotImageInspector.exportComponent(component, out) { progress ->
+                        if (total > 0L) log.progress((finished + component.size * progress.toDouble()).toFloat() / total)
+                    }.also { out.fd.sync() }
+                }
+                finished += component.size
+                log.add("${component.suggestedFilename} SHA-256 $sha")
+                BackupComponentMeta(
+                    partition = component.partitionName,
+                    slot = component.partition?.slot ?: "",
+                    kind = kindName,
+                    filename = component.suggestedFilename,
+                    compression = component.compression.label,
+                    size = component.size,
+                    sha256 = sha,
+                )
+            }
+            BackupSet(id, name, System.currentTimeMillis(), images, savedComponents).writeTo(pending)
             check(pending.renameTo(File(root, id))) { "Could not save the backup" }
             log.add("Backup saved: ${File(root, id).path}")
         } finally {
@@ -225,6 +253,11 @@ class Flasher(private val context: Context, private val priv: Privileged) {
         val filename = "${meta.partition}${meta.slot}.img"
         require('/' !in filename)
         return File(dir, filename).also { require(it.canonicalFile.parentFile == dir.canonicalFile) }
+    }
+
+    internal fun backupComponentFile(dir: File, component: BackupComponentMeta): File {
+        require('/' !in component.filename && '\\' !in component.filename && !component.filename.startsWith('.'))
+        return File(dir, component.filename).also { require(it.canonicalFile.parentFile == dir.canonicalFile) }
     }
 
     /**

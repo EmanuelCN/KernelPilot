@@ -9,9 +9,26 @@ import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+@Serializable
+data class BackupComponentMeta(
+    val partition: String,
+    val slot: String,
+    val kind: String,
+    val filename: String,
+    val compression: String,
+    val size: Long,
+    val sha256: String,
+)
+
 /** One library entry. Older backups expose their existing metadata as a single-image entry. */
 @Serializable
-internal data class BackupSet(val id: String, val name: String, val date: Long, val images: List<BackupMeta>) {
+internal data class BackupSet(
+    val id: String,
+    val name: String,
+    val date: Long,
+    val images: List<BackupMeta>,
+    val components: List<BackupComponentMeta> = emptyList(),
+) {
     fun writeTo(folder: File) {
         val manifest = AtomicFile(File(folder, manifestName))
         val output = manifest.startWrite()
@@ -27,7 +44,7 @@ internal data class BackupSet(val id: String, val name: String, val date: Long, 
     private fun manifestBytes() = AppJson.encodeToString(serializer(), this).encodeToByteArray()
 
     fun export(folder: File, flasher: Flasher, output: OutputStream) {
-        if (images.size == 1) {
+        if (images.size == 1 && components.isEmpty()) {
             flasher.backupImage(folder, images.single()).inputStream().use { it.copyTo(output) }
             return
         }
@@ -38,6 +55,13 @@ internal data class BackupSet(val id: String, val name: String, val date: Long, 
             zip.closeEntry()
             for (image in images) {
                 val file = flasher.backupImage(folder, image)
+                zip.putNextEntry(ZipEntry(file.name))
+                file.inputStream().use { it.copyTo(zip, 64 * 1024) }
+                zip.closeEntry()
+            }
+            for (component in components) {
+                val file = flasher.backupComponentFile(folder, component)
+                if (!file.isFile) continue
                 zip.putNextEntry(ZipEntry(file.name))
                 file.inputStream().use { it.copyTo(zip, 64 * 1024) }
                 zip.closeEntry()
@@ -58,7 +82,9 @@ internal data class BackupSet(val id: String, val name: String, val date: Long, 
 }
 
 internal data class SavedBackup(val dir: File, val set: BackupSet) {
-    val size = set.images.sumOf { it.size }
-    val partitions = set.images.joinToString(" · ") { it.partition + it.slot }
-    val slots = set.images.map { it.slot }.filter(String::isNotEmpty).distinct().sorted()
+    val size = set.images.sumOf { it.size } + set.components.sumOf { it.size }
+    val partitions = (set.images.map { it.partition + it.slot } +
+        set.components.map { "${it.partition}${it.slot} (${it.kind})" }).joinToString(" · ")
+    val slots = (set.images.map { it.slot } + set.components.map { it.slot })
+        .filter(String::isNotEmpty).distinct().sorted()
 }

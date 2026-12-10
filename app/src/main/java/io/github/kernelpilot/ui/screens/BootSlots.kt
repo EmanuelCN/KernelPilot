@@ -28,11 +28,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -68,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.R
+import io.github.kernelpilot.core.parse.Format
+import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.flash.BootSlot
 import io.github.kernelpilot.flash.BootSlotInfo
 import io.github.kernelpilot.flash.BootSlotRestriction
@@ -75,11 +80,15 @@ import io.github.kernelpilot.flash.BootSlotVisibility
 import io.github.kernelpilot.flash.BootSlotsState
 import io.github.kernelpilot.flash.NextBootAvailability
 import io.github.kernelpilot.flash.SlotFlag
+import io.github.kernelpilot.flash.SlotImageDetails
+import io.github.kernelpilot.flash.SlotImageInspector
 import io.github.kernelpilot.flash.SwitchOutcome
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.AppSheet
+import io.github.kernelpilot.ui.components.IconAction
 import io.github.kernelpilot.ui.components.LocalSnackbar
+import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +106,8 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
     var sheetInitialSlot by remember { mutableStateOf<BootSlot?>(null) }
     var sheetError by remember { mutableStateOf<String?>(null) }
     var rebootConfirmSlot by remember { mutableStateOf<BootSlot?>(null) }
+    var slotImagesCache by remember { mutableStateOf<Map<BootSlot, List<SlotImageDetails>>>(emptyMap()) }
+    var inspectingSlot by remember { mutableStateOf<BootSlot?>(null) }
 
     LifecycleResumeEffect(Unit) {
         scope.launch { graph.bootSlots.refresh() }
@@ -107,6 +118,7 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
     LaunchedEffect(rootState) {
         if (rootState != lastRoot) {
             lastRoot = rootState
+            slotImagesCache = emptyMap()
             graph.bootSlots.refresh()
         }
     }
@@ -115,6 +127,7 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
     LaunchedEffect(flashRunning) {
         if (flashRunning != lastFlashRunning) {
             lastFlashRunning = flashRunning
+            if (!flashRunning) slotImagesCache = emptyMap()
             graph.bootSlots.refresh()
         }
     }
@@ -258,6 +271,22 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
         BootSlotSwitchSheet(
             state = state,
             initialSlot = initialSlot,
+            rootGranted = rootState == RootState.GRANTED,
+            slotImagesCache = slotImagesCache,
+            inspectingSlot = inspectingSlot,
+            onInspectSlot = { slot, force ->
+                if (rootState == RootState.GRANTED && inspectingSlot != slot && (force || slot !in slotImagesCache)) {
+                    inspectingSlot = slot
+                    scope.launch {
+                        try {
+                            val inspected = SlotImageInspector.inspectSlot(graph.priv, slot)
+                            slotImagesCache = slotImagesCache + (slot to inspected)
+                        } finally {
+                            if (inspectingSlot == slot) inspectingSlot = null
+                        }
+                    }
+                }
+            },
             error = sheetError,
             onClearError = { sheetError = null },
             onDismiss = {
@@ -441,6 +470,10 @@ private fun BootSlotCard(
 private fun BootSlotSwitchSheet(
     state: BootSlotsState,
     initialSlot: BootSlot,
+    rootGranted: Boolean,
+    slotImagesCache: Map<BootSlot, List<SlotImageDetails>>,
+    inspectingSlot: BootSlot?,
+    onInspectSlot: (BootSlot, Boolean) -> Unit,
     error: String?,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
@@ -449,6 +482,10 @@ private fun BootSlotSwitchSheet(
     val switching = state.switchingTo != null
     var selectedSlot by remember(initialSlot) { mutableStateOf(initialSlot) }
     var confirmUnbootable by remember(selectedSlot) { mutableStateOf(false) }
+
+    LaunchedEffect(selectedSlot, rootGranted) {
+        if (rootGranted) onInspectSlot(selectedSlot, false)
+    }
 
     val colors = MaterialTheme.colorScheme
     val motionScheme = MaterialTheme.motionScheme
@@ -546,6 +583,14 @@ private fun BootSlotSwitchSheet(
                     }
                 }
             }
+
+            SlotImagesDetailsSection(
+                slot = selectedSlot,
+                rootGranted = rootGranted,
+                images = slotImagesCache[selectedSlot],
+                loading = inspectingSlot == selectedSlot,
+                onRefresh = { onInspectSlot(selectedSlot, true) },
+            )
 
             state.restriction?.let { restriction ->
                 SheetBanner(
@@ -866,5 +911,207 @@ private fun InlineHint(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun SlotImagesDetailsSection(
+    slot: BootSlot,
+    rootGranted: Boolean,
+    images: List<SlotImageDetails>?,
+    loading: Boolean,
+    onRefresh: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val copy = rememberFlashCopy()
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.slot_images_heading, slot.letter),
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = colors.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (rootGranted) {
+                IconAction(Icons.Rounded.Refresh, stringResource(R.string.slot_images_refresh), onRefresh, enabled = !loading)
+            }
+        }
+        when {
+            !rootGranted -> InlineHint(Icons.Rounded.Lock, stringResource(R.string.slot_images_needs_root))
+            loading -> {
+                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    text = stringResource(R.string.slot_images_loading, slot.letter),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            images == null -> Unit
+            images.isEmpty() -> InlineHint(Icons.Rounded.Info, stringResource(R.string.slot_images_unavailable, slot.letter))
+            else -> images.forEach { image ->
+                SlotImageCard(image, copy)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlotImageCard(image: SlotImageDetails, onCopy: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = colors.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(Space.m),
+            verticalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = image.fullName,
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    modifier = Modifier.weight(1f),
+                )
+                image.headerVersion?.let { ver ->
+                    Text(
+                        text = stringResource(R.string.slot_image_header_short, ver),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (image.error != null) {
+                Text(image.error, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            } else {
+                image.kernel?.let { kernel ->
+                    Text(
+                        text = stringResource(R.string.slot_section_kernel),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                    )
+                    SlotDetailField(
+                        label = stringResource(R.string.slot_kernel_build_date),
+                        value = kernel.buildTimestamp ?: stringResource(R.string.slot_value_unavailable),
+                        emphasized = kernel.buildTimestamp != null,
+                    )
+                    SlotDetailField(
+                        label = stringResource(R.string.slot_kernel_version),
+                        value = kernel.versionString ?: stringResource(R.string.slot_value_unavailable),
+                        mono = kernel.versionString != null,
+                        copyValue = kernel.versionString,
+                        onCopy = onCopy,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                            SlotDetailField(
+                                label = stringResource(R.string.slot_kernel_compression),
+                                value = kernel.compression.label,
+                                mono = true,
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                            SlotDetailField(
+                                label = stringResource(R.string.size),
+                                value = Format.bytes(kernel.size),
+                            )
+                        }
+                    }
+                    SlotDetailField(
+                        label = stringResource(R.string.slot_kernel_sha256),
+                        value = kernel.sha256,
+                        mono = true,
+                        copyValue = kernel.sha256,
+                        onCopy = onCopy,
+                    )
+                }
+                image.ramdisk?.let { ramdisk ->
+                    Text(
+                        text = stringResource(R.string.slot_section_ramdisk),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                            SlotDetailField(
+                                label = stringResource(R.string.slot_ramdisk_format),
+                                value = ramdisk.compression.label,
+                                mono = true,
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                            SlotDetailField(
+                                label = stringResource(R.string.slot_ramdisk_size),
+                                value = "${Format.bytes(ramdisk.size)} (${ramdisk.size} B)",
+                            )
+                        }
+                    }
+                    SlotDetailField(
+                        label = stringResource(R.string.slot_ramdisk_sha256),
+                        value = ramdisk.sha256,
+                        mono = true,
+                        copyValue = ramdisk.sha256,
+                        onCopy = onCopy,
+                    )
+                }
+                val cmdline = image.cmdline?.takeIf { it.isNotBlank() }
+                SlotDetailField(
+                    label = stringResource(R.string.slot_cmdline),
+                    value = cmdline ?: stringResource(R.string.slot_cmdline_empty),
+                    mono = cmdline != null,
+                    copyValue = cmdline,
+                    onCopy = onCopy,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlotDetailField(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    emphasized: Boolean = false,
+    copyValue: String? = null,
+    onCopy: ((String) -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (copyValue != null && onCopy != null) {
+                IconAction(Icons.Rounded.ContentCopy, stringResource(R.string.copy), { onCopy(copyValue) })
+            }
+        }
+        SelectionContainer {
+            Text(
+                text = value,
+                style = when {
+                    mono -> AppTheme.ext.monoSmall
+                    emphasized -> MaterialTheme.typography.bodyMedium
+                    else -> MaterialTheme.typography.bodySmall
+                },
+                fontWeight = if (emphasized) FontWeight.Medium else FontWeight.Normal,
+                color = colors.onSurface,
+            )
+        }
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Restore
@@ -38,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +59,8 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.flash.BackupMeta
 import io.github.kernelpilot.flash.BackupSet
+import io.github.kernelpilot.flash.ComponentKind
+import io.github.kernelpilot.flash.ExportableComponent
 import io.github.kernelpilot.flash.FlashException
 import io.github.kernelpilot.flash.FlashJournal
 import io.github.kernelpilot.flash.FlashLog
@@ -64,6 +68,7 @@ import io.github.kernelpilot.flash.Partition
 import io.github.kernelpilot.flash.PartitionLayout
 import io.github.kernelpilot.flash.Partitions
 import io.github.kernelpilot.flash.SavedBackup
+import io.github.kernelpilot.flash.SlotImageInspector
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.AppSheet
@@ -212,9 +217,42 @@ fun BackupsScreen() {
     var deleting by remember { mutableStateOf<SavedBackup?>(null) }
     var importing by remember { mutableStateOf<SavedBackup?>(null) }
     var exporting by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingComponent by remember { mutableStateOf<ExportableComponent?>(null) }
+    var exportingComponent by remember { mutableStateOf(false) }
 
     fun say(message: String) { scope.launch { snackbar.showSnackbar(message) } }
     fun busyMessage() = say(resources.getString(R.string.flash_busy))
+    val exportComponentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val component = pendingComponent
+        pendingComponent = null
+        if (uri != null && component != null) {
+            exportingComponent = true
+            scope.launch {
+                val ok = try {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val out = context.contentResolver.openOutputStream(uri)
+                                ?: error(resources.getString(R.string.save_failed))
+                            out.use { SlotImageInspector.exportComponent(component, it) }
+                        }.isSuccess
+                    }
+                } finally {
+                    exportingComponent = false
+                }
+                say(resources.getString(if (ok) R.string.saved else R.string.save_failed))
+            }
+        }
+    }
+    fun startExportComponent(component: ExportableComponent) {
+        if (exportingComponent) {
+            busyMessage()
+            return
+        }
+        pendingComponent = component
+        exportComponentLauncher.launch(component.suggestedFilename)
+    }
     val exportResult: (android.net.Uri?) -> Unit = { uri ->
         val path = exporting
         exporting = null
@@ -321,7 +359,15 @@ fun BackupsScreen() {
     }
 
     details?.let { backup ->
-        BackupDetails(backup, date, !busy && layout != null, onDismiss = { details = null }) {
+        BackupDetails(
+            backup = backup,
+            flasher = vm.flasher,
+            date = date,
+            canRestore = !busy && layout != null,
+            exportingComponent = exportingComponent,
+            onExportComponent = ::startExportComponent,
+            onDismiss = { details = null },
+        ) {
             details = null
             restoring = backup
         }
@@ -477,7 +523,16 @@ private fun BackupRow(
 }
 
 @Composable
-private fun BackupDetails(backup: SavedBackup, date: DateFormat, canRestore: Boolean, onDismiss: () -> Unit, onRestore: () -> Unit) {
+private fun BackupDetails(
+    backup: SavedBackup,
+    flasher: io.github.kernelpilot.flash.Flasher,
+    date: DateFormat,
+    canRestore: Boolean,
+    exportingComponent: Boolean,
+    onExportComponent: (ExportableComponent) -> Unit,
+    onDismiss: () -> Unit,
+    onRestore: () -> Unit,
+) {
     AppSheet(onDismiss) { close ->
         LazyColumn(contentPadding = PaddingValues(bottom = Space.l), modifier = Modifier.navigationBarsPadding()) {
             item {
@@ -487,8 +542,15 @@ private fun BackupDetails(backup: SavedBackup, date: DateFormat, canRestore: Boo
                 }
             }
             itemsIndexed(backup.set.images, key = { _, image -> image.partition + image.slot }) { index, image ->
+                val fullName = image.partition + image.slot
+                val exportables by produceState<List<ExportableComponent>>(emptyList(), backup.dir.path, fullName) {
+                    val file = runCatching { flasher.backupImage(backup.dir, image) }.getOrNull()
+                    value = if (file != null) {
+                        SlotImageInspector.discoverFileExportables(file, image.partition, fullName)
+                    } else emptyList()
+                }
                 Segment(
-                    index, backup.set.images.size, image.partition + image.slot,
+                    index, backup.set.images.size, fullName,
                     supportingContent = {
                         Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                             ToolCount(Format.bytes(image.size))
@@ -498,6 +560,31 @@ private fun BackupDetails(backup: SavedBackup, date: DateFormat, canRestore: Boo
                             image.device?.takeIf { it.isNotBlank() }?.let { ToolCount(it) }
                             image.kernel?.let { ToolCount(it) }
                             image.headerVersion?.let { ToolCount(stringResource(R.string.backup_header_version, it)) }
+                            if (exportables.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                                    modifier = Modifier.padding(top = Space.xs),
+                                ) {
+                                    exportables.forEach { component ->
+                                        FilledTonalButton(
+                                            onClick = { onExportComponent(component) },
+                                            enabled = !exportingComponent,
+                                            shapes = ButtonDefaults.shapes(),
+                                            contentPadding = PaddingValues(horizontal = Space.m, vertical = Space.xs),
+                                        ) {
+                                            Icon(Icons.Rounded.FileDownload, null, Modifier.size(16.dp))
+                                            Text(
+                                                stringResource(
+                                                    if (component.kind == ComponentKind.KERNEL) R.string.backup_save_kernel_as
+                                                    else R.string.backup_save_ramdisk_as,
+                                                ),
+                                                Modifier.padding(start = Space.xs),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     },
                 )

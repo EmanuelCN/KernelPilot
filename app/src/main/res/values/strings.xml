@@ -1482,4 +1482,31 @@
     <string name="flash_no_backup_note">Automatic backup is off. Flashing writes without creating a backup first.</string>
     <string name="flash_confirm_raw_no_backup">The image will be written directly to the partition without a backup, then verified by readback.</string>
     <string name="flash_confirm_reboot_note">The device will reboot automatically after flashing succeeds.</string>
+    <string name="slot_images_heading">Slot %1$s images</string>
+    <string name="slot_images_refresh">Refresh slot images</string>
+    <string name="slot_images_loading">Inspecting Slot %1$s images…</string>
+    <string name="slot_images_needs_root">Root access is required to inspect slot partition images.</string>
+    <string name="slot_images_unavailable">No supported boot images found on Slot %1$s.</string>
+    <string name="slot_image_header_short">v%1$d</string>
+    <string name="slot_section_kernel">Kernel</string>
+    <string name="slot_section_ramdisk">Ramdisk</string>
+    <string name="slot_kernel_build_date">Build timestamp</string>
+    <string name="slot_kernel_version">Kernel version</string>
+    <string name="slot_kernel_compression">Compression</string>
+    <string name="slot_kernel_sha256">Kernel SHA-256</string>
+    <string name="slot_ramdisk_format">Ramdisk format</string>
+    <string name="slot_ramdisk_size">Ramdisk size</string>
+    <string name="slot_ramdisk_sha256">Ramdisk SHA-256</string>
+    <string name="slot_cmdline">Cmdline</string>
+    <string name="slot_cmdline_empty">Empty</string>
+    <string name="slot_value_unavailable">Unavailable</string>
+    <string name="backup_export_components">Kernel &amp; ramdisk</string>
+    <string name="backup_export_loading">Reading partition headers…</string>
+    <string name="backup_save_as">Save as…</string>
+    <string name="backup_save_kernel_as">Save kernel as…</string>
+    <string name="backup_save_ramdisk_as">Save ramdisk as…</string>
+    <plurals name="backup_items_selected_count">
+        <item quantity="one">%d item selected</item>
+        <item quantity="other">%d items selected</item>
+    </plurals>
 </resources>
