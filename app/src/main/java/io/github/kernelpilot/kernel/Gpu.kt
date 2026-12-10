@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 enum class GpuAdapter(val label: String) {
     KGSL("Qualcomm KGSL"),
     PIXEL_MALI("Mali (Pixel/Tensor)"),
+    PIXEL_POWERVR("PowerVR (Pixel/Tensor)"),
     EXYNOS("Samsung /sys/kernel/gpu"),
     SAMSUNG_GED("Samsung MediaTek GED"),
     DEVFREQ("devfreq"),
@@ -46,7 +47,11 @@ data class GpuNodes(
     val thermalLimit: String? = null,
     val gmuConstraints: String? = null,
 ) {
-    val frequencyPaths = listOfNotNull(altFreq) + frequencyFallbacks + listOfNotNull(curFreq)
+    val frequencyPaths: List<String> get() = when (adapter) {
+        GpuAdapter.PIXEL_POWERVR, GpuAdapter.PIXEL_MALI ->
+            (listOfNotNull(curFreq, altFreq) + frequencyFallbacks).distinct()
+        else -> (listOfNotNull(altFreq) + frequencyFallbacks + listOfNotNull(curFreq)).distinct()
+    }
     val utilizationPaths = listOfNotNull(busy) + busyFallbacks
     val hasRequestedFloor get() = adapter == GpuAdapter.KGSL &&
         (minLimit?.endsWith("/min_clock_mhz") == true || minLimit?.endsWith("/min_pwrlevel") == true)
@@ -163,13 +168,23 @@ object Gpu {
         name.substringAfterLast(',').substringAfterLast('.').substringAfterLast(':') == "kgsl-3d0"
 
     private suspend fun pixel(io: KernelIo): GpuNodes? {
-        val d = "/sys/class/misc/mali0/device"
-        if (!io.exists("$d/scaling_max_freq") || !io.exists("$d/available_frequencies")) return null
+        val candidates = buildList {
+            add("/sys/class/misc/mali0/device")
+            addAll(io.scan(listOf("/sys/devices/platform/*.mali/scaling_max_freq")).map { it.path.substringBeforeLast('/') })
+        }.distinct()
+        val d = candidates.firstOrNull { io.exists("$it/scaling_max_freq") && io.exists("$it/available_frequencies") }
+            ?: return null
+        val clocks = listOf("$d/cur_freq", "$d/clock")
+        val found = io.readMany(clocks + "$d/utilization")
+        val usableClocks = clocks.filter { found[it] != null }
+        val primary = usableClocks.firstOrNull() ?: "$d/cur_freq"
         return GpuNodes(
-            GpuAdapter.PIXEL_MALI, "mali0",
-            curFreq = "$d/cur_freq", maxLimit = "$d/scaling_max_freq", minLimit = "$d/scaling_min_freq",
+            GpuAdapter.PIXEL_MALI, d.substringAfterLast('/').takeIf { it != "device" } ?: "mali0",
+            curFreq = primary,
+            frequencyFallbacks = usableClocks.filter { it != primary },
+            maxLimit = "$d/scaling_max_freq", minLimit = "$d/scaling_min_freq",
             available = "$d/available_frequencies", busy = "$d/utilization", busyFormat = BusyFormat.PERCENT,
-            governor = "$d/governor", governors = "$d/available_governors", extraDir = null,
+            governor = "$d/governor", governors = "$d/available_governors", extraDir = d,
         )
     }
 
@@ -190,37 +205,93 @@ object Gpu {
     private val gedFrequencies = gedBases.map { "$it/current_freqency" }
     private val gedUtilization = gedBases.map { "$it/gpu_utilization" }
 
+    private val powerVrPlatformGlobs = listOf(
+        "/sys/devices/platform/*.gpu*/devfreq/*/available_frequencies",
+        "/sys/devices/platform/sswrp_gpu*/*.gpu*/devfreq/*/available_frequencies",
+    )
+
     private suspend fun devfreq(io: KernelIo): GpuNodes? {
         val base = "/sys/class/devfreq"
-        val candidates = io.list(base).filter(gpuDevfreqName::containsMatchIn)
-        val dirs = candidates.map { "$base/$it" }
+        val classDirs = io.list(base).filter(gpuDevfreqName::containsMatchIn).map { "$base/$it" }
+        val dirs = if (classDirs.isNotEmpty()) classDirs else io.scan(powerVrPlatformGlobs)
+            .map { it.path.substringBeforeLast('/') }
+            .distinct()
         val vendorClocks = listOf(STATUS, LEGACY) + gedFrequencies
-        val settings = dirs.flatMap { d -> listOf("$d/cur_freq", "$d/available_frequencies", "$d/load", "$d/utilization") }
+        val settings = dirs.flatMap { d ->
+            listOf(
+                "$d/cur_freq", "$d/target_freq", "$d/trans_stat", "$d/available_frequencies",
+                "$d/load", "$d/utilization",
+                "$d/device/cur_freq", "$d/device/available_frequencies",
+                "$d/vote_manager/thermal_max_freq", "$d/vote_manager/soft_max_freq",
+                "$d/capacity_headroom", "$d/device/power_state/current",
+            )
+        }
         val found = io.readMany(vendorClocks + gedUtilization + settings + "/sys/kernel/gpu/gpu_busy")
         val d = dirs.firstOrNull { freqToSample("$it/cur_freq", found["$it/cur_freq"]) != null }
-            ?: dirs.firstOrNull { found["$it/available_frequencies"] != null }
+            ?: dirs.firstOrNull { freqToSample("$it/device/cur_freq", found["$it/device/cur_freq"]) != null }
+            ?: dirs.firstOrNull { freqToSample("$it/target_freq", found["$it/target_freq"]) != null }
+            ?: dirs.firstOrNull { found["$it/available_frequencies"] != null || found["$it/device/available_frequencies"] != null }
             ?: dirs.firstOrNull()
         val mtk = (vendorClocks + gedUtilization).any { found[it] != null } ||
             io.exists("/sys/kernel/ged/hal") || io.exists("/proc/gpufreqv2")
         if (!mtk && d == null) return null
 
+        val isPixelPowerVr = !mtk && d != null && (
+            found["$d/vote_manager/thermal_max_freq"] != null ||
+                found["$d/vote_manager/soft_max_freq"] != null ||
+                found["$d/capacity_headroom"] != null ||
+                found["$d/device/power_state/current"] != null ||
+                io.exists("$d/vote_manager") ||
+                io.deviceTreeCompatible("$d/device/of_node/compatible").any {
+                    it == "img,gpu" || it.startsWith("google,") && it.endsWith("-gpu")
+                }
+            )
+
         val current = d?.let { "$it/cur_freq" }
+        val devfreqFallbacks = d?.let { listOf("$it/device/cur_freq", "$it/target_freq", "$it/trans_stat") }.orEmpty()
         // Verified vendor clock readouts take priority when readable. Some devfreq shims always return 0.
-        val clockCandidates = (vendorClocks + listOfNotNull(current)).distinct()
+        val clockCandidates = if (isPixelPowerVr) {
+            (listOfNotNull(current) + devfreqFallbacks).distinct()
+        } else {
+            (vendorClocks + listOfNotNull(current) + devfreqFallbacks).distinct()
+        }
         val usableClocks = clockCandidates.filter { found[it] != null }
         val loadCandidates = gedUtilization + listOfNotNull(d?.let { "$it/utilization" }, d?.let { "$it/load" }, "/sys/kernel/gpu/gpu_busy", LEGACY)
         val usableLoad = loadCandidates.filter { found[it] != null && (it != LEGACY || legacyLoad.containsMatchIn(found[it].orEmpty())) }
         fun failure(paths: List<String>) = paths.mapNotNull(io::readIssue).firstOrNull { it == ReadIssue.PERMISSION }
+        val adapter = when {
+            mtk -> GpuAdapter.MEDIATEK_GED
+            isPixelPowerVr -> GpuAdapter.PIXEL_POWERVR
+            else -> GpuAdapter.DEVFREQ
+        }
+        val primary = when {
+            isPixelPowerVr -> usableClocks.firstOrNull() ?: current
+            else -> current?.takeIf { it in usableClocks }
+        }
+        val alt = if (isPixelPowerVr) null else usableClocks.firstOrNull { it != primary }
+        val fallbacks = if (isPixelPowerVr) {
+            usableClocks.filter { it != primary }
+        } else {
+            usableClocks.filter { it != primary && it != alt }
+        }
+        val available = d?.let {
+            if (found["$it/available_frequencies"] != null) "$it/available_frequencies"
+            else if (found["$it/device/available_frequencies"] != null) "$it/device/available_frequencies"
+            else "$it/available_frequencies"
+        }
+        val thermalLimit = d?.let { "$it/vote_manager/thermal_max_freq" }?.takeIf { found[it] != null }
         return GpuNodes(
-            if (mtk) GpuAdapter.MEDIATEK_GED else GpuAdapter.DEVFREQ, d?.substringAfterLast('/') ?: "GPU",
-            curFreq = current?.takeIf { it in usableClocks }, maxLimit = d?.let { "$it/max_freq" }, minLimit = d?.let { "$it/min_freq" },
-            available = d?.let { "$it/available_frequencies" },
+            adapter, d?.substringAfterLast('/') ?: "GPU",
+            curFreq = primary, maxLimit = d?.let { "$it/max_freq" }, minLimit = d?.let { "$it/min_freq" },
+            available = available,
             busy = usableLoad.firstOrNull(), busyFormat = BusyFormat.FIRST_NUMBER,
-            governor = d?.let { "$it/governor" }, governors = d?.let { "$it/available_governors" }, extraDir = null,
-            altFreq = usableClocks.firstOrNull { it != current },
-            frequencyFallbacks = usableClocks.filter { it != current }.drop(1),
+            governor = d?.let { "$it/governor" }, governors = d?.let { "$it/available_governors" },
+            extraDir = d.takeIf { isPixelPowerVr },
+            altFreq = alt,
+            frequencyFallbacks = fallbacks,
             busyFallbacks = usableLoad.drop(1),
             frequencyIssue = failure(clockCandidates), utilizationIssue = failure(loadCandidates),
+            thermalLimit = thermalLimit,
         )
     }
 
@@ -294,24 +365,43 @@ object Gpu {
         }?.takeIf { it in 0f..100f }
     }
 
+    private val activeTransStat = Regex("""(?m)^\s*\*\s*(\d+)\s*:""")
+
     fun freqToSample(path: String, raw: String?): Long? {
         val text = raw?.trim() ?: return null
-        val amount = when (path) {
-            STATUS -> gpuOpp.find(text)?.groupValues?.get(1)
-            LEGACY -> legacyOpp.find(text)?.groupValues?.get(1)
-            in gedFrequencies -> gedClock.matchEntire(text)?.groupValues?.get(1)
+        val amount = when {
+            path == STATUS -> gpuOpp.find(text)?.groupValues?.get(1)
+            path == LEGACY -> legacyOpp.find(text)?.groupValues?.get(1)
+            path in gedFrequencies -> gedClock.matchEntire(text)?.groupValues?.get(1)
+            path.endsWith("/trans_stat") -> activeTransStat.find(text)?.groupValues?.get(1)
             else -> text
         }?.toLongOrNull()?.takeIf { it > 0 } ?: return null
         return when (path) {
             STATUS, LEGACY -> amount
             in gedFrequencies -> freqToKhz(amount)
             else -> when {
+                path.endsWith("/device/cur_freq") || path.endsWith("/device/available_frequencies") -> freqToKhz(amount)
                 path.startsWith("/sys/class/devfreq/") || path.contains("/devfreq/") -> amount / 1000
                 path.endsWith("_mhz") -> amount * 1000
                 path.endsWith("/gpuclk") || path.endsWith("/gpu_available_frequencies") -> amount / 1000
                 else -> freqToKhz(amount)
             }
         }.takeIf { it > 0 }
+    }
+
+    /**
+     * Resolves a live GPU clock in kHz for non-KGSL adapters. Tries all readable sources for a
+     * positive clock first; on Pixel Tensor GPUs (PowerVR and Mali), a literal 0 from `cur_freq`
+     * represents a power-gated/idle GPU rather than an unreadable node.
+     */
+    internal fun readClockKhz(nodes: GpuNodes, paths: List<String>, values: Map<String, String?>): Long? {
+        paths.firstNotNullOfOrNull { freqToSample(it, values[it]) }?.let { return it }
+        if (nodes.adapter == GpuAdapter.PIXEL_POWERVR || nodes.adapter == GpuAdapter.PIXEL_MALI) {
+            if (paths.any { it.endsWith("/cur_freq") && values[it]?.trim()?.toLongOrNull() == 0L }) {
+                return 0L
+            }
+        }
+        return null
     }
 
     /** Compatibility with callers that have raw clock samples without their paths. */
@@ -365,7 +455,25 @@ object Gpu {
     suspend fun specs(io: KernelIo, n: GpuNodes, extraPaths: List<String> = emptyList()): List<TunableSpec> = io.batch {
         if (n.adapter == GpuAdapter.SAMSUNG_GED) return@batch SamsungGed.specs(io, n)
         val kgslDir = n.extraDir?.takeIf { n.adapter == GpuAdapter.KGSL }
-        val extras = kgslDir?.let { d -> kgslControls.map { "$d/${it.first}" } + "$d/thermal_pwrlevel" }.orEmpty()
+        val pvrDir = n.extraDir?.takeIf { n.adapter == GpuAdapter.PIXEL_POWERVR }
+        val maliDir = n.extraDir?.takeIf { n.adapter == GpuAdapter.PIXEL_MALI }
+        val extras = buildList {
+            kgslDir?.let { d -> addAll(kgslControls.map { "$d/${it.first}" }); add("$d/thermal_pwrlevel") }
+            pvrDir?.let { d ->
+                add("$d/vote_manager/thermal_max_freq")
+                add("$d/vote_manager/soft_max_freq")
+                add("$d/vote_manager/soft_min_freq")
+                add("$d/capacity_headroom")
+                add("$d/polling_interval")
+                add("$d/device/apm_latency_ms")
+                add("$d/device/power_state/current")
+            }
+            maliDir?.let { d ->
+                add("$d/dvfs_period")
+                add("$d/capacity_headroom")
+                add("$d/power_policy")
+            }
+        }
         val present = io.readMany(listOfNotNull(n.maxLimit, n.minLimit, n.governor, n.governors,
             n.available.takeIf { n.availableRaw.isEmpty() }) + extras + extraPaths, classified = true)
         val choices = n.availableRaw.ifEmpty { Parse.longs(present[n.available]) }
@@ -392,6 +500,50 @@ object Gpu {
             if (present["$kgslDir/thermal_pwrlevel"] != null) {
                 list += TunableSpec("gpu.kgsl.thermal_pwrlevel", "$kgslDir/thermal_pwrlevel", tunableLabel("thermal_pwrlevel"), ValueKind.INT, "KGSL",
                     readOnly = true, note = "Set by the thermal framework")
+            }
+        }
+        if (pvrDir != null) {
+            val voteDir = "$pvrDir/vote_manager"
+            if (present["$voteDir/thermal_max_freq"]?.toLongOrNull()?.let { it > 0 } == true) {
+                list += TunableSpec("gpu.pvr.thermal_max", "$voteDir/thermal_max_freq", "Thermal max freq",
+                    ValueKind.FREQ, "PowerVR", freqUnit = FreqUnit.HZ, readOnly = true, allowBoot = false, order = 224,
+                    note = "Set by the thermal framework")
+            }
+            if (present["$voteDir/soft_max_freq"]?.toLongOrNull() != null && choices.isNotEmpty()) {
+                list += TunableSpec("gpu.pvr.soft_max", "$voteDir/soft_max_freq", "Soft max freq",
+                    ValueKind.FREQ, "PowerVR", staticChoices = choices, freqUnit = FreqUnit.HZ, order = 225,
+                    isMax = true, pairId = "gpu.pvr.soft_min".takeIf { present["$voteDir/soft_min_freq"]?.toLongOrNull() != null })
+            }
+            if (present["$voteDir/soft_min_freq"]?.toLongOrNull() != null && choices.isNotEmpty()) {
+                list += TunableSpec("gpu.pvr.soft_min", "$voteDir/soft_min_freq", "Soft min freq",
+                    ValueKind.FREQ, "PowerVR", staticChoices = choices, freqUnit = FreqUnit.HZ, order = 225,
+                    pairId = "gpu.pvr.soft_max".takeIf { present["$voteDir/soft_max_freq"]?.toLongOrNull() != null })
+            }
+            if (present["$pvrDir/capacity_headroom"]?.toLongOrNull() != null) {
+                list += TunableSpec("gpu.pvr.capacity_headroom", "$pvrDir/capacity_headroom", "Capacity headroom",
+                    ValueKind.INT, "PowerVR", order = 230)
+            }
+            if (present["$pvrDir/polling_interval"]?.toLongOrNull() != null) {
+                list += TunableSpec("gpu.pvr.polling_interval", "$pvrDir/polling_interval", "Polling interval",
+                    ValueKind.MS, "PowerVR", order = 231)
+            }
+            if (present["$pvrDir/device/apm_latency_ms"]?.toLongOrNull() != null) {
+                list += TunableSpec("gpu.pvr.apm_latency", "$pvrDir/device/apm_latency_ms", "APM latency",
+                    ValueKind.MS, "PowerVR", order = 232)
+            }
+            if (!present["$pvrDir/device/power_state/current"].isNullOrBlank()) {
+                list += TunableSpec("gpu.pvr.power_state", "$pvrDir/device/power_state/current", "Power state",
+                    ValueKind.TEXT, "PowerVR", readOnly = true, allowBoot = false, order = 233)
+            }
+        }
+        if (maliDir != null) {
+            if (present["$maliDir/dvfs_period"]?.toLongOrNull() != null) {
+                list += TunableSpec("gpu.mali.dvfs_period", "$maliDir/dvfs_period", "DVFS period",
+                    ValueKind.MS, "Mali", order = 230)
+            }
+            if (present["$maliDir/capacity_headroom"]?.toLongOrNull() != null) {
+                list += TunableSpec("gpu.mali.capacity_headroom", "$maliDir/capacity_headroom", "Capacity headroom",
+                    ValueKind.INT, "Mali", order = 231)
             }
         }
         list

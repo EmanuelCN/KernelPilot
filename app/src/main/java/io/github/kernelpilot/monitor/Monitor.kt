@@ -377,7 +377,7 @@ class Monitor(
         val split = Gpu.hasStackDomain(n, v[Gpu.STATUS])
         val clocks = if (split) listOf(Gpu.STATUS) else plan.frequencyPaths
         val frequency = if (n.adapter == GpuAdapter.KGSL) Gpu.readKgslClock(io, n, v[n.curFreq], reads::read)
-            else clocks.firstNotNullOfOrNull { Gpu.freqToSample(it, v[it]) }
+            else Gpu.readClockKhz(n, clocks, v)
         val stack = if (split) stackClock
             ?: plan.frequencyPaths.firstNotNullOfOrNull { if (Gpu.isGedClock(it)) Gpu.freqToSample(it, v[it]) else null } else null
         fun issue(paths: List<String>, fallback: ReadIssue?): ReadIssue =
