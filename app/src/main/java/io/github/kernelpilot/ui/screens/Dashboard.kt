@@ -253,6 +253,12 @@ fun DashboardScreen() {
     val interconnect = busNodes?.takeIf { it.hasReadings }
     val ufs = samples.ufs.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
     val hasUfs by remember(ufs) { derivedStateOf { !ufs.value.isNullOrEmpty() } }
+    val batteryFahrenheit by remember { graph.settings.flow(Settings.batteryFahrenheit) }
+        .collectAsStateWithLifecycle(
+            initialValue = graph.settingsSnapshot.value?.get(Settings.batteryFahrenheit.key)
+                ?: Settings.batteryFahrenheit.default,
+            minActiveState = Lifecycle.State.RESUMED,
+        )
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val cpuSettings = KernelSection(KernelPage.CPU)
@@ -355,7 +361,6 @@ fun DashboardScreen() {
                     }
                 }
                 item("battery", contentType = "dashboard_card") {
-                    val fahrenheit by graph.settings.flow(Settings.batteryFahrenheit).collectAsStateWithLifecycle(Settings.batteryFahrenheit.default)
                     val battery = batteryFacts
                     DashboardCard(
                         title = R.string.battery,
@@ -365,7 +370,7 @@ fun DashboardScreen() {
                         endDetail = battery?.designMah?.let { "$it mAh" },
                         onClick = { navigate(BatteryMonitor) },
                     ) {
-                        BatteryReadings(battery, fahrenheit)
+                        BatteryReadings(battery, batteryFahrenheit)
                     }
                 }
                 item("system", contentType = "dashboard_card") {
