@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
-import androidx.core.util.AtomicFile
 import io.github.kernelpilot.core.shell.Privileged
 import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.data.AppJson
@@ -130,8 +129,9 @@ object BatteryStatsParser {
 
     private fun num(s: String) = s.replace(',', '.').toDoubleOrNull()
 
-    fun parse(text: String): Result {
-        val lines = text.lines()
+    fun parse(text: String): Result = parse(text.lines())
+
+    internal fun parse(lines: List<String>): Result {
         val start = lines.indexOfFirst { it.contains("Estimated power use (mAh)") }
         val perUid = LinkedHashMap<Int, Double>()
         val details = LinkedHashMap<Int, UidStat>()
@@ -151,7 +151,7 @@ object BatteryStatsParser {
             var state: String? = null
             var stateIndent = 0
             var lastUid: Int? = null
-            for (l in lines.drop(start + 1)) {
+            for (l in lines.subList(start + 1, lines.size)) {
                 val lineIndent = l.takeWhile { it == ' ' }.length
                 if (l.isBlank() || lineIndent < indent) break
                 val trimmed = l.trim()
@@ -256,7 +256,7 @@ object BatteryStatsParser {
                 cpuMs = cpu[uid] ?: base.cpuMs)
         }
         val brightness = after("Screen brightnesses:")?.let { first ->
-            val block = listOf(first) + lines.dropWhile { !it.trim().startsWith("Screen brightnesses:") }.drop(1)
+            val block = sequenceOf(first) + lines.asSequence().dropWhile { !it.trim().startsWith("Screen brightnesses:") }.drop(1)
                 .takeWhile { it.startsWith("        ") || it.trim().matches(Regex("^(dark|dim|medium|light|bright) .*")) }
             block.flatMap { brightnessRe.findAll(it).toList() }.mapNotNull { b -> parseDuration(b.groupValues[2])?.let { b.groupValues[1] to it } }.toMap()
         }.orEmpty()
@@ -288,7 +288,9 @@ object BatteryStatsParser {
     private fun section(lines: List<String>, heading: String): List<String> {
         val i = lines.indexOfFirst { it.trim() == heading }
         if (i < 0) return emptyList()
-        return lines.drop(i + 1).takeWhile { it.isNotBlank() }
+        var end = i + 1
+        while (end < lines.size && lines[end].isNotBlank()) end++
+        return lines.subList(i + 1, end)
     }
 
     /** "    Total cpu time: u=1m 2s 3ms s=4s 5ms" inside each "  u0a12:" block of the statistics. */
@@ -428,6 +430,14 @@ class BatteryUsage(
 
     suspend fun get(maxAgeMs: Long = 60_000): Load = mutex.withLock {
         cached?.let { (at, r) -> if (SystemClock.elapsedRealtime() - at < maxAgeMs) return@withLock r }
+        readReport().also { load ->
+            if (load is Load.Ok) cached = SystemClock.elapsedRealtime() to load
+            _last.value = load
+        }
+    }
+
+    /** The monitor consumes a report once for its snapshot and never needs the UI cache. */
+    internal suspend fun readReport(): Load {
         val access = access()
         suspend fun dump(arg: String): ShellResult = when (access) {
             // Stream the report to the dedicated shell's stdout. Reprinting it as one argument to
@@ -436,24 +446,21 @@ class BatteryUsage(
             StatsAccess.ADB -> BatteryStatsAccess.dumpAsApp(listOf("batterystats", arg), 45_000)
             StatsAccess.NONE -> ShellResult.noRoot
         }
-        if (access == StatsAccess.NONE) return@withLock Load.NoAccess
+        if (access == StatsAccess.NONE) return Load.NoAccess
         val r = dump("--charged")
-        var text = r.text
+        var lines = r.out
         // Some vendor builds leave the usage estimate out of the full report.
         if (r.ok && supportsUsageReport && r.out.none { it.contains("Estimated power use (mAh)") }) {
             val usage = dump("--usage")
-            if (usage.ok) text += "\n" + usage.text
+            if (usage.ok) lines = r.out + usage.out
         }
-        when {
+        return when {
             r.code == ShellResult.NO_ROOT -> Load.NoAccess
             !r.ok || r.out.isEmpty() -> Load.Failed(r.error.ifBlank { "exit ${r.code}" }, access)
             else -> {
-                val now = SystemClock.elapsedRealtime()
-                val loaded = Load.Ok(withContext(Dispatchers.Default) { BatteryStatsParser.parse(text) }, access, System.currentTimeMillis())
-                cached = now to loaded
-                loaded
+                Load.Ok(withContext(Dispatchers.Default) { BatteryStatsParser.parse(lines) }, access, System.currentTimeMillis())
             }
-        }.also { _last.value = it }
+        }
     }
 
     /**
@@ -592,13 +599,7 @@ class StatsSnapshotStore(private val file: File, private val retentionMs: Long =
         FileOutputStream(file, true).use { it.write((json.encodeToString(StatsSnapshot.serializer(), s) + "\n").encodeToByteArray()) }
         if (now - lastPrune < 24 * 3_600_000L) return
         lastPrune = now
-        val lines = file.readLines()
-        val kept = lines.filter { line -> decode(line)?.let { now - it.wall <= retentionMs } == true }
-        if (kept.size == lines.size) return
-        val atomic = AtomicFile(file)
-        val out = atomic.startWrite()
-        try { out.write(kept.joinToString("") { "$it\n" }.encodeToByteArray()); atomic.finishWrite(out) }
-        catch (e: Exception) { atomic.failWrite(out); throw e }
+        pruneBatteryLog(file) { line -> decode(line)?.let { now - it.wall <= retentionMs } == true }
     }
 
     companion object {

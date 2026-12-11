@@ -113,18 +113,7 @@ class BatteryHistoryStore(private val file: File, private val retentionMs: Long 
 
     private fun prune(now: Long) {
         if (!file.exists()) return
-        val lines = file.readLines()
-        val kept = lines.filter { line -> BatterySample.decode(line)?.let { now - it.wall <= retentionMs } == true }
-        if (kept.size == lines.size) return
-        val atomic = AtomicFile(file)
-        val out = atomic.startWrite()
-        try {
-            out.write(kept.joinToString("") { "$it\n" }.encodeToByteArray())
-            atomic.finishWrite(out)
-        } catch (e: Exception) {
-            atomic.failWrite(out)
-            throw e
-        }
+        pruneBatteryLog(file) { line -> BatterySample.decode(line)?.let { now - it.wall <= retentionMs } == true }
     }
 
     companion object {
@@ -134,6 +123,29 @@ class BatteryHistoryStore(private val file: File, private val retentionMs: Long 
         fun read(file: File): List<BatterySample> = runCatching {
             file.useLines { lines -> lines.mapNotNull(BatterySample::decode).toList().sortedBy { it.wall } }
         }.getOrDefault(emptyList())
+    }
+}
+
+/** Keep the old log until the retained lines are durable. A clean log needs no rewrite. */
+internal fun pruneBatteryLog(file: File, keep: (String) -> Boolean) {
+    if (file.useLines { lines -> lines.all(keep) }) return
+    val atomic = AtomicFile(file)
+    file.bufferedReader().use { reader ->
+        val out = atomic.startWrite()
+        try {
+            val writer = out.bufferedWriter()
+            reader.forEachLine { line ->
+                if (keep(line)) {
+                    writer.write(line)
+                    writer.newLine()
+                }
+            }
+            writer.flush()
+            atomic.finishWrite(out)
+        } catch (e: Exception) {
+            atomic.failWrite(out)
+            throw e
+        }
     }
 }
 

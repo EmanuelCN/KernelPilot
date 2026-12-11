@@ -592,7 +592,7 @@ class MonitorService : Service() {
             // Cumulative attribution counters for interval deltas: hourly and at charge boundaries,
             // never per tick. Root is preferred; an ADB DUMP grant is the unrooted path.
             for (request in snapshotRequests) attempt("snapshot battery statistics") {
-                val load = statsReader.get(maxAgeMs = 0)
+                val load = statsReader.readReport()
                 if (load is BatteryUsage.Load.Ok) {
                     snapshots.append(StatsSnapshot.of(load.result, System.currentTimeMillis(), SystemClock.elapsedRealtime(), bootCount()))
                 }

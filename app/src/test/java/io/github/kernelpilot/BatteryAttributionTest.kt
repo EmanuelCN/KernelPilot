@@ -10,6 +10,9 @@ import io.github.kernelpilot.monitor.StatsSnapshot
 import io.github.kernelpilot.monitor.StatsSnapshotStore
 import io.github.kernelpilot.monitor.UidStat
 import io.github.kernelpilot.monitor.WakeStat
+import io.github.kernelpilot.monitor.pruneBatteryLog
+import java.io.File
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,6 +20,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BatteryAttributionTest {
+    @Test fun pruningRetainsCompleteRecordsAndRecoversFromAnInterruptedRewrite() {
+        val dir = java.nio.file.Files.createTempDirectory("battery-prune").toFile()
+        try {
+            val file = File(dir, "battery_history.csv")
+            val original = "first\nexpired\nlast\n"
+            file.writeText(original)
+            try {
+                pruneBatteryLog(file) { line ->
+                    if (line == "last") throw IOException("read interrupted")
+                    line != "expired"
+                }
+                org.junit.Assert.fail("expected the rewrite to fail")
+            } catch (_: IOException) {
+                assertEquals(original, file.readText())
+            }
+            pruneBatteryLog(file) { it != "expired" }
+            assertEquals("first\nlast\n", file.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     // Lines from an API 36 emulator `dumpsys batterystats --charged`, plus the wake lock tables in
     // the format BatteryStats.dumpLocked prints on a phone (same indent as the heading).
     private val report = """
