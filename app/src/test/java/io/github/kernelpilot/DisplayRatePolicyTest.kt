@@ -187,4 +187,158 @@ class DisplayRatePolicyTest {
         // Empty OEM map in readback matches expected "null" when an OEM key was deleted on Restore.
         assertTrue(DisplayRatePolicy("null", "null").matches(DisplayRatePolicy("null", "null", mapOf(OemSettingKey.USER_SYSTEM to "null"))))
     }
+
+    @Test fun hyperOsAndMiuiAlwaysDisableSmartFpsFirstAndTargetVersionAppropriateKeys() {
+        // Fresh HyperOS install where is_smart_fps is absent (treated as 1 by Mirim/PowerKeeper).
+        val hyperFresh60 = OemDisplayRates.targetOverrides(
+            60f, force = false, highest = 120f,
+            current = emptyMap(),
+            hints = OemDisplayHints(isXiaomi = true, isHyperOs = true, sdkInt = 36),
+        )
+        assertEquals(
+            listOf(
+                OemSettingKey.SMART_FPS_SYSTEM to "0",
+                OemSettingKey.USER_SECURE to "60",
+                OemSettingKey.MIUI_SECURE to "60",
+            ),
+            hyperFresh60.entries.map { it.key to it.value },
+        )
+
+        // Forced highest rate disables smart FPS; unforced highest re-enables smart FPS.
+        val hyperForced120 = OemDisplayRates.targetOverrides(
+            120f, force = true, highest = 120f,
+            current = emptyMap(),
+            hints = OemDisplayHints(isXiaomi = true, isHyperOs = true, sdkInt = 36),
+        )
+        assertEquals("0", hyperForced120[OemSettingKey.SMART_FPS_SYSTEM])
+        val hyperAdaptive120 = OemDisplayRates.targetOverrides(
+            120f, force = false, highest = 120f,
+            current = emptyMap(),
+            hints = OemDisplayHints(isXiaomi = true, isHyperOs = true, sdkInt = 36),
+        )
+        assertEquals("1", hyperAdaptive120[OemSettingKey.SMART_FPS_SYSTEM])
+
+        // MIUI 14 (Android 13+) targets secure user_refresh_rate + miui_refresh_rate + is_smart_fps.
+        val miui14 = OemDisplayRates.targetOverrides(
+            60f, force = false, highest = 120f,
+            current = emptyMap(),
+            hints = OemDisplayHints(isXiaomi = true, isHyperOs = false, sdkInt = 33),
+        )
+        assertEquals(
+            listOf(
+                OemSettingKey.SMART_FPS_SYSTEM to "0",
+                OemSettingKey.USER_SECURE to "60",
+                OemSettingKey.MIUI_SECURE to "60",
+            ),
+            miui14.entries.map { it.key to it.value },
+        )
+
+        // Legacy MIUI 12/13 (Android 11-12) targets system user_refresh_rate instead of secure.
+        val miui12 = OemDisplayRates.targetOverrides(
+            60f, force = false, highest = 120f,
+            current = emptyMap(),
+            hints = OemDisplayHints(isXiaomi = true, isHyperOs = false, sdkInt = 31),
+        )
+        assertEquals(
+            listOf(
+                OemSettingKey.SMART_FPS_SYSTEM to "0",
+                OemSettingKey.USER_SYSTEM to "60",
+                OemSettingKey.MIUI_SECURE to "60",
+            ),
+            miui12.entries.map { it.key to it.value },
+        )
+
+        // Legacy MIUI with a pre-existing secure user_refresh_rate keeps both tables aligned.
+        val miuiHybrid = OemDisplayRates.targetOverrides(
+            60f, force = true, highest = 120f,
+            current = mapOf(OemSettingKey.USER_SECURE to "120"),
+            hints = OemDisplayHints(isXiaomi = true, isHyperOs = false, sdkInt = 31),
+        )
+        assertEquals(
+            listOf(
+                OemSettingKey.SMART_FPS_SYSTEM to "0",
+                OemSettingKey.USER_SECURE to "60",
+                OemSettingKey.USER_SYSTEM to "60",
+                OemSettingKey.MIUI_SECURE to "60",
+            ),
+            miuiHybrid.entries.map { it.key to it.value },
+        )
+
+        // ROM property detection covers HyperOS 1-4 (OS*, V816, version code) and MIUI.
+        assertEquals(
+            OemDisplayHints(isXiaomi = true, isHyperOs = true, sdkInt = 36),
+            OemDisplayHints.fromProperties(mapOf("hyper" to "OS4.0", "miui" to "V816"), sdkInt = 36),
+        )
+        assertEquals(
+            OemDisplayHints(isXiaomi = true, isHyperOs = true, sdkInt = 35),
+            OemDisplayHints.fromProperties(mapOf("miui" to "V816"), sdkInt = 35),
+        )
+        assertEquals(
+            OemDisplayHints(isXiaomi = true, isHyperOs = false, sdkInt = 33),
+            OemDisplayHints.fromProperties(mapOf("miui" to "V140", "miuicode" to "14"), sdkInt = 33),
+        )
+    }
+
+    @Test fun xiaomiWriteOrderDisablesSmartFpsBeforeUserRateAndCommitsMiuiRefreshRateLast() {
+        val cmd = "settings --user current"
+        val before = DisplayRatePolicy("null", "null", mapOf(OemSettingKey.MIUI_SECURE to "120"))
+        val target = DisplayRatePolicy.forRate(
+            60f, force = false,
+            oem = OemDisplayRates.targetOverrides(
+                60f, force = false, highest = 120f,
+                current = before.oem,
+                hints = OemDisplayHints(isXiaomi = true, isHyperOs = true, sdkInt = 36),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "$cmd put system is_smart_fps '0'",
+                "(sleep 0.05 2>/dev/null || true)",
+                "$cmd put secure user_refresh_rate '60'",
+                "$cmd put system peak_refresh_rate '60.0'",
+                "$cmd put system min_refresh_rate '0.0'",
+                "$cmd put secure miui_refresh_rate '60'",
+            ),
+            OemDisplayRates.buildWriteCommands(cmd, before, target),
+        )
+
+        // Even if miui_refresh_rate was already 60 while is_smart_fps was unset, re-commit it last.
+        val staleBefore = DisplayRatePolicy("0.0", "60.0", mapOf(OemSettingKey.USER_SECURE to "60", OemSettingKey.MIUI_SECURE to "60"))
+        val staleCommands = OemDisplayRates.buildWriteCommands(cmd, staleBefore, target)
+        assertEquals("$cmd put system is_smart_fps '0'", staleCommands.first())
+        assertEquals("$cmd put secure miui_refresh_rate '60'", staleCommands.last())
+
+        // Restore deletes previously absent Xiaomi keys in the same safe order.
+        val restore = DisplayRatePolicy(
+            "null", "null",
+            mapOf(
+                OemSettingKey.SMART_FPS_SYSTEM to "null",
+                OemSettingKey.USER_SECURE to "null",
+                OemSettingKey.MIUI_SECURE to "120",
+            ),
+        )
+        assertEquals(
+            listOf(
+                "$cmd delete system is_smart_fps",
+                "(sleep 0.05 2>/dev/null || true)",
+                "$cmd delete secure user_refresh_rate",
+                "$cmd delete system peak_refresh_rate",
+                "$cmd delete system min_refresh_rate",
+                "$cmd put secure miui_refresh_rate '120'",
+            ),
+            OemDisplayRates.buildWriteCommands(cmd, target, restore),
+        )
+
+        // Non-Xiaomi ColorOS writes remain unchanged without Xiaomi sleep/reordering.
+        val colorBefore = DisplayRatePolicy("0.0", "120.0", mapOf(OemSettingKey.OPLUS_SECURE to "3"))
+        val colorTarget = DisplayRatePolicy.forRate(60f, force = false, oem = mapOf(OemSettingKey.OPLUS_SECURE to "2"))
+        assertEquals(
+            listOf(
+                "$cmd put system peak_refresh_rate '60.0'",
+                "$cmd put system min_refresh_rate '0.0'",
+                "$cmd put secure oplus_customize_screen_refresh_rate '2'",
+            ),
+            OemDisplayRates.buildWriteCommands(cmd, colorBefore, colorTarget),
+        )
+    }
 }

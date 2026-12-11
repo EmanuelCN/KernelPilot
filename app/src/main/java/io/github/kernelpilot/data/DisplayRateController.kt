@@ -50,7 +50,23 @@ internal data class OemDisplayHints(
     val isHyperOs: Boolean = false,
     val isSamsung: Boolean = false,
     val isVivo: Boolean = false,
-)
+    val sdkInt: Int = Build.VERSION_CODES.TIRAMISU,
+) {
+    companion object {
+        fun fromProperties(props: Map<String, String>, sdkInt: Int = Build.VERSION_CODES.TIRAMISU): OemDisplayHints {
+            val isHyperOs = !props["hyper"].isNullOrEmpty() || !props["hypercode"].isNullOrEmpty() ||
+                props["miui"].equals("V816", ignoreCase = true)
+            return OemDisplayHints(
+                isOplus = listOf("oplus", "oppo", "realme", "oplusv").any { !props[it].isNullOrEmpty() },
+                isXiaomi = isHyperOs || !props["miui"].isNullOrEmpty() || !props["miuicode"].isNullOrEmpty(),
+                isHyperOs = isHyperOs,
+                isSamsung = !props["oneui"].isNullOrEmpty(),
+                isVivo = !props["vivo"].isNullOrEmpty(),
+                sdkInt = sdkInt,
+            )
+        }
+    }
+}
 
 internal object OemDisplayRates {
     fun oplusModeForRate(rate: Float): String = when {
@@ -98,14 +114,17 @@ internal object OemDisplayRates {
         val xiaomiActive = present(OemSettingKey.MIUI_SECURE) || present(OemSettingKey.USER_SECURE) ||
             present(OemSettingKey.SMART_FPS_SYSTEM) || hints.isXiaomi || hints.isHyperOs
         if (xiaomiActive) {
-            if (present(OemSettingKey.USER_SECURE) || hints.isXiaomi || hints.isHyperOs) {
+            // HyperOS (DisplayFrameSettingHandler / Mirim) and MIUI PowerKeeper treat an absent
+            // is_smart_fps as 1 (adaptive max Hz) and must see it updated before user_refresh_rate.
+            out[OemSettingKey.SMART_FPS_SYSTEM] = if (!force && atHighest) "1" else "0"
+            val legacyMiuiUserRate = !hints.isHyperOs && hints.sdkInt < Build.VERSION_CODES.TIRAMISU
+            if (!legacyMiuiUserRate || present(OemSettingKey.USER_SECURE)) {
                 out[OemSettingKey.USER_SECURE] = hz
             }
-            if (present(OemSettingKey.USER_SYSTEM)) out[OemSettingKey.USER_SYSTEM] = hz
-            if (present(OemSettingKey.MIUI_SECURE) || hints.isHyperOs) out[OemSettingKey.MIUI_SECURE] = hz
-            if (present(OemSettingKey.SMART_FPS_SYSTEM)) {
-                out[OemSettingKey.SMART_FPS_SYSTEM] = if (!force && atHighest) "1" else "0"
+            if (legacyMiuiUserRate || present(OemSettingKey.USER_SYSTEM)) {
+                out[OemSettingKey.USER_SYSTEM] = hz
             }
+            out[OemSettingKey.MIUI_SECURE] = hz
         }
 
         val samsungActive = present(OemSettingKey.SAMSUNG_MODE) || present(OemSettingKey.SAMSUNG_COVER_MODE) || hints.isSamsung
@@ -152,6 +171,56 @@ internal object OemDisplayRates {
         }
         return null
     }
+
+    fun buildWriteCommands(command: String, before: DisplayRatePolicy, target: DisplayRatePolicy): List<String> {
+        val commands = ArrayList<String>()
+        val written = HashSet<OemSettingKey>()
+
+        fun emitOem(key: OemSettingKey, forceWrite: Boolean = false): Boolean {
+            val value = target.oem[key] ?: return false
+            if (!written.add(key)) return false
+            if (!forceWrite && (before.oem[key] ?: "null") == value) return false
+            commands += settingWrite(command, key.table, key.key, value)
+            return true
+        }
+
+        // Xiaomi HyperOS/MIUI (MISettings order): toggle is_smart_fps first and allow its
+        // observers (Mirim, DisplayFrameSettingHandler, PowerKeeper) to settle before updating
+        // user_refresh_rate, AOSP min/peak, and finally miui_refresh_rate.
+        val xiaomiWrite = OemSettingKey.SMART_FPS_SYSTEM in target.oem || OemSettingKey.MIUI_SECURE in target.oem
+        val smartFpsChanged = emitOem(OemSettingKey.SMART_FPS_SYSTEM)
+        if (smartFpsChanged && xiaomiWrite) {
+            commands += "(sleep 0.05 2>/dev/null || true)"
+        }
+        var userRateChanged = false
+        if (xiaomiWrite) {
+            if (emitOem(OemSettingKey.USER_SECURE)) userRateChanged = true
+            if (emitOem(OemSettingKey.USER_SYSTEM)) userRateChanged = true
+        }
+
+        val min = settingWrite(command, "system", minKey, target.min)
+        val peak = settingWrite(command, "system", peakKey, target.peak)
+        if ((target.minHz ?: 0f) < (before.minHz ?: 0f)) {
+            commands += min
+            commands += peak
+        } else {
+            commands += peak
+            commands += min
+        }
+
+        for (key in target.oem.keys) {
+            if (key == OemSettingKey.MIUI_SECURE) continue
+            emitOem(key)
+        }
+        // Commit miui_refresh_rate last so DisplayModeDirectorImpl receives the final ceiling after
+        // is_smart_fps and user_refresh_rate have been updated.
+        val reassertMiui = (smartFpsChanged || userRateChanged) && target.oem[OemSettingKey.MIUI_SECURE]?.let { it != "null" } == true
+        emitOem(OemSettingKey.MIUI_SECURE, forceWrite = reassertMiui)
+        return commands
+    }
+
+    private fun settingWrite(command: String, table: String, key: String, value: String): String =
+        if (value == "null") "$command delete $table $key" else "$command put $table $key ${q(value)}"
 
     fun encode(values: Map<OemSettingKey, String>): String =
         values.entries.joinToString(",") { (k, v) -> "${k.serializedKey}=$v" }
@@ -224,7 +293,7 @@ internal class DisplayRateController(
 ) {
     private val lock = Mutex()
     private val discoveryLock = Mutex()
-    private var profilePanelModes: List<DisplayPanelMode> = emptyList()
+    @Volatile private var profilePanelModes: List<DisplayPanelMode> = emptyList()
     private val lastPolicy = MutableStateFlow<DisplayRatePolicy?>(null)
     val policy = lastPolicy.asStateFlow()
 
@@ -257,7 +326,11 @@ internal class DisplayRateController(
                 "mSfDisplayModes=|mActiveSfDisplayMode=|^[[:space:]]*(DisplayMode[{]|mDefaultRefreshRate:)'",
             timeoutMs = 4_000,
         )
-        if (result.ok) DisplayPanelModes.panelInfo(result.out) else DisplayPanelInfo()
+        if (result.ok) {
+            DisplayPanelModes.panelInfo(result.out).also { info ->
+                if (info.modes.isNotEmpty()) profilePanelModes = info.modes
+            }
+        } else DisplayPanelInfo()
     }
 
     private data class SystemPolicy(val command: String, val policy: DisplayRatePolicy)
@@ -276,13 +349,15 @@ internal class DisplayRateController(
         cachedHints?.let { return it }
         return onLane(Lane.DISCOVERY) {
             val result = root.run(
-                "printf 'oplus=%s\\noppo=%s\\nrealme=%s\\noplusv=%s\\nmiui=%s\\nhyper=%s\\noneui=%s\\nvivo=%s\\n' " +
+                "printf 'oplus=%s\\noppo=%s\\nrealme=%s\\noplusv=%s\\nmiui=%s\\nmiuicode=%s\\nhyper=%s\\nhypercode=%s\\noneui=%s\\nvivo=%s\\n' " +
                     "\"\$(getprop ro.build.version.oplusrom)\" " +
                     "\"\$(getprop ro.build.version.opporom)\" " +
                     "\"\$(getprop ro.build.version.realmeui)\" " +
                     "\"\$(getprop ro.oplus.version)\" " +
                     "\"\$(getprop ro.miui.ui.version.name)\" " +
+                    "\"\$(getprop ro.miui.ui.version.code)\" " +
                     "\"\$(getprop ro.mi.os.version.name)\" " +
+                    "\"\$(getprop ro.mi.os.version.code)\" " +
                     "\"\$(getprop ro.build.version.oneui)\" " +
                     "\"\$(getprop ro.vivo.os.version)\"",
                 timeoutMs = 3_000,
@@ -293,13 +368,7 @@ internal class DisplayRateController(
                     if (eq > 0) line.substring(0, eq) to line.substring(eq + 1).trim() else null
                 }.toMap()
             } else emptyMap()
-            val hints = OemDisplayHints(
-                isOplus = listOf("oplus", "oppo", "realme", "oplusv").any { !props[it].isNullOrEmpty() },
-                isXiaomi = !props["miui"].isNullOrEmpty() || !props["hyper"].isNullOrEmpty(),
-                isHyperOs = !props["hyper"].isNullOrEmpty(),
-                isSamsung = !props["oneui"].isNullOrEmpty(),
-                isVivo = !props["vivo"].isNullOrEmpty(),
-            )
+            val hints = OemDisplayHints.fromProperties(props, Build.VERSION.SDK_INT)
             if (result.ok) cachedHints = hints
             hints
         }
@@ -405,7 +474,7 @@ internal class DisplayRateController(
         val before = system.policy
         val baseline = readBaseline()
         val display = currentDisplayRates()
-        val highest = display?.modes?.maxOfOrNull { it.rate }
+        val highest = (profilePanelModes + display?.modes.orEmpty()).maxOfOrNull { it.rate }
         val target = if (rate == null) {
             baseline?.policy ?: return@withLock null
         } else {
@@ -559,24 +628,7 @@ internal class DisplayRateController(
     }
 
     private suspend fun write(command: String, before: DisplayRatePolicy, target: DisplayRatePolicy): Boolean = onLane(Lane.INTERACTIVE) {
-        val commands = ArrayList<String>()
-        val min = settingWrite(command, "system", minKey, target.min)
-        val peak = settingWrite(command, "system", peakKey, target.peak)
-        if ((target.minHz ?: 0f) < (before.minHz ?: 0f)) {
-            commands += min
-            commands += peak
-        } else {
-            commands += peak
-            commands += min
-        }
-        for ((key, value) in target.oem) {
-            if ((before.oem[key] ?: "null") != value) {
-                commands += settingWrite(command, key.table, key.key, value)
-            }
-        }
+        val commands = OemDisplayRates.buildWriteCommands(command, before, target)
         root.run(commands.joinToString(" && ")).ok
     }
-
-    private fun settingWrite(command: String, table: String, key: String, value: String): String =
-        if (value == "null") "$command delete $table $key" else "$command put $table $key ${q(value)}"
 }
