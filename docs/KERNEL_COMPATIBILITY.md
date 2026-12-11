@@ -136,6 +136,26 @@ readings. The app can calibrate current against the charge counter
 when it has enough consistent readings. Android's battery history
 can extend the local view.
 
+In the live session and notification, active and idle drain are drops in
+Android's reported battery percentage during screen-on and screen-off
+discharge. Idle includes screen-off time when the CPU is awake. The
+monitor records level and screen changes in delivery order. If the gauge
+first reports a drop after unlock, its exact split across unlock is
+unknown. Restarting the process starts a fresh measurement interval and
+preserves the saved totals. The gap while the monitor was stopped is
+excluded.
+
+If the notification disappears, capture the monitor state before
+reopening the app. The service dump includes poll and publish times,
+notification permission, channel importance, and whether Android lists
+an active monitor notification. On Android 11 or later, exit history can
+show when and why Android last stopped the battery monitor process.
+
+~~~sh
+adb shell dumpsys activity service io.github.kernelpilot/.monitor.MonitorService
+adb shell dumpsys activity exit-info io.github.kernelpilot
+~~~
+
 Android history and estimated per-app drain require root or the
 `DUMP` and `PACKAGE_USAGE_STATS` ADB grants shown in Battery Usage.
 Usage Access alone can supply foreground activity events. Wakelock

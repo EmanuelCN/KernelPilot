@@ -52,6 +52,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -60,9 +62,9 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileDescriptor
+import java.io.IOException
 import java.io.PrintWriter
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /** Live battery reading from the sticky broadcast and BatteryManager (no root needed). */
@@ -188,25 +190,75 @@ internal data class BatteryCurrentSample(val battery: BatteryNow, val readStarte
 
 internal const val ACTION_RESET_BATTERY_STATS = "io.github.kernelpilot.action.RESET_BATTERY_STATS"
 
-/** Service-owned wakeups. Screen and power boundaries stay ordered, refresh hints coalesce. */
-internal class BatteryMonitorEvents {
-    private val boundaries = Channel<String>(Channel.UNLIMITED)
-    private val refresh = Channel<Unit>(Channel.CONFLATED)
+/** Capture each transition with the readings and monotonic clocks available at delivery. */
+internal data class MonitorObservation(
+    val action: String?, val screenOn: Boolean?, val battery: BatteryNow?,
+    val elapsed: Long, val uptime: Long, val wall: Long,
+)
 
+internal class BatteryMonitorEvents(
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime,
+    private val uptime: () -> Long = SystemClock::uptimeMillis,
+    private val wall: () -> Long = System::currentTimeMillis,
+) {
+    private val boundaries = Channel<MonitorObservation>(Channel.UNLIMITED)
+    private val refresh = Channel<Unit>(Channel.CONFLATED)
+    @Volatile
+    var battery: BatteryNow? = null
+        private set
+    @Volatile
+    var screenOn: Boolean? = null
+        private set
+    private var screenRevision = 0L
+
+    private fun observation(action: String?) = MonitorObservation(action, screenOn, battery, elapsed(), uptime(), wall())
+
+    @Synchronized
     fun offer(action: String?) {
         when (action) {
-            Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF,
-            Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED,
-            ACTION_RESET_BATTERY_STATS -> boundaries.trySend(action)
-            else -> refresh.trySend(Unit)
+            Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> {
+                screenOn = action == Intent.ACTION_SCREEN_ON
+                screenRevision++
+            }
+            Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED, ACTION_RESET_BATTERY_STATS -> Unit
+            else -> { refresh.trySend(Unit); return }
+        }
+        boundaries.trySend(observation(action))
+    }
+
+    @Synchronized
+    fun updateBattery(next: BatteryNow) {
+        val old = battery
+        battery = next
+        // Temperature and voltage can wait for the next tick. A level change can straddle a screen edge.
+        if (old?.level != next.level || old.status != next.status || old.plugged != next.plugged)
+            boundaries.trySend(observation(Intent.ACTION_BATTERY_CHANGED))
+    }
+
+    fun refreshBattery(query: () -> BatteryNow?) {
+        val before = battery
+        val next = query() ?: return
+        synchronized(this) { if (before === battery) updateBattery(next) }
+    }
+
+    fun refreshScreen(query: () -> Boolean) {
+        val revision = synchronized(this) { screenRevision }
+        val on = query()
+        synchronized(this) {
+            if (revision == screenRevision && on != screenOn)
+                offer(if (on) Intent.ACTION_SCREEN_ON else Intent.ACTION_SCREEN_OFF)
         }
     }
 
+    // A boundary can arrive between selecting a timer/refresh and taking its snapshot.
+    @Synchronized
+    private fun pendingOrCurrent() = boundaries.tryReceive().getOrNull() ?: observation(null)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    suspend fun next(intervalMs: Long): String? = select {
+    suspend fun next(intervalMs: Long): MonitorObservation = select {
         boundaries.onReceive { it }
-        refresh.onReceive { null }
-        onTimeout(intervalMs) { null }
+        refresh.onReceive { pendingOrCurrent() }
+        onTimeout(intervalMs) { pendingOrCurrent() }
     }
 
     companion object {
@@ -230,22 +282,13 @@ internal fun monitorScreenOn(displayState: Int?, isInteractive: () -> Boolean): 
     else -> isInteractive()
 }
 
-internal class MonitorScreenState {
-    private class Reading(val interactive: Boolean)
-    private val reading = AtomicReference(Reading(interactive = true))
-
-    val interactive: Boolean get() = reading.get().interactive
-
-    fun onScreenEvent(interactive: Boolean) {
-        reading.set(Reading(interactive))
-    }
-
-    fun refresh(query: () -> Boolean): Boolean {
-        val before = reading.get()
-        val interactive = query()
-        // A broadcast received while the system call was in progress takes precedence.
-        return before.interactive != interactive && reading.compareAndSet(before, Reading(interactive))
-    }
+// These long-lived collectors run in the foreground-service process. Retain the last
+// preferences through a transient disk error and wait before reopening the store.
+internal val Settings.monitorPreferences get() = observe { it }.retryWhen { cause, attempt ->
+    if (cause !is IOException) return@retryWhen false
+    Log.w("BatteryMonitor", "Retrying monitor settings read", cause)
+    delay(1_000L shl attempt.coerceAtMost(6).toInt())
+    true
 }
 
 internal suspend fun <T> monitorAttempt(onError: (Exception) -> Unit, run: suspend () -> T): T? = try {
@@ -283,8 +326,8 @@ object BatteryAccounting {
     fun perHour(drain: Float, ms: Long): Float? = if (ms < 60_000) null else drain / (ms / 3_600_000f)
 
     fun reset(nowElapsed: Long, nowUptime: Long, level: Float?, screenOn: Boolean, boot: Int,
-        powered: Boolean?, discharging: Boolean?) =
-        BatterySession(startElapsed = nowElapsed, startWall = System.currentTimeMillis(), lastElapsed = nowElapsed, lastUptime = nowUptime,
+        powered: Boolean?, discharging: Boolean?, wall: Long = System.currentTimeMillis()) =
+        BatterySession(startElapsed = nowElapsed, startWall = wall, lastElapsed = nowElapsed, lastUptime = nowUptime,
             lastLevel = level ?: -1f, lastScreenOn = screenOn, lastPowered = powered, bootCount = boot, lastDischarging = discharging)
 }
 
@@ -303,12 +346,12 @@ class BatteryTracker(
 
     /** Does nothing unless the battery monitor is on: the temperature notification alone keeps no session. */
     suspend fun onTick(batteryEnabled: Boolean, level: Float, screenOn: Boolean, charging: Boolean,
-        boundary: Boolean = false, discharging: Boolean? = !charging) {
+        boundary: Boolean = false, discharging: Boolean? = !charging, time: Pair<Long, Long> = clock()) {
         if (!batteryEnabled) {
             tracking = false
             return
         }
-        val (elapsed, uptime) = clock()
+        val (elapsed, uptime) = time
         val persist = boundary || elapsed - lastPersist >= PERSIST_MS
         store.update(persist = false) {
             val baseline = if (tracking) it else it.copy(lastElapsed = 0)
@@ -321,9 +364,10 @@ class BatteryTracker(
         }
     }
 
-    suspend fun reset(level: Float?, screenOn: Boolean, boot: Int, powered: Boolean?, discharging: Boolean? = powered?.not()) {
-        val (elapsed, uptime) = clock()
-        store.update(persist = false) { BatteryAccounting.reset(elapsed, uptime, level, screenOn, boot, powered, discharging) }
+    suspend fun reset(level: Float?, screenOn: Boolean, boot: Int, powered: Boolean?, discharging: Boolean? = powered?.not(),
+        time: Pair<Long, Long> = clock(), wall: Long = System.currentTimeMillis()) {
+        val (elapsed, uptime) = time
+        store.update(persist = false) { BatteryAccounting.reset(elapsed, uptime, level, screenOn, boot, powered, discharging, wall) }
         requestSave()
         tracking = level != null
         lastPersist = elapsed
@@ -347,10 +391,8 @@ class MonitorService : Service() {
     private val temperatureReader by lazy { CpuTemperatureReader(KernelIo(temperatureRoot)) }
     private val events = BatteryMonitorEvents()
     private val sampleCpu = MutableStateFlow(false)
-    private val stickyBattery = AtomicReference<Intent?>()
     private val batteryReads = Channel<Unit>(Channel.CONFLATED)
     private val screenReads = Channel<Unit>(Channel.CONFLATED)
-    private val screenState = MonitorScreenState()
     private val notifications = Channel<Boolean>(Channel.CONFLATED)
     private val saves = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var lastCurrent: BatteryCurrentSample? = null
@@ -375,7 +417,7 @@ class MonitorService : Service() {
     private val history by lazy { BatteryHistoryStore(File(filesDir, BatteryHistoryStore.FILE)) }
     /** The next history point starts a new segment: nothing is known about the time before it. */
     @Volatile private var historyStart = true
-    @Volatile private var chargeUah: Long? = null
+    @Volatile private var chargeReading: Pair<Long, Long>? = null
     private val calibrator = CurrentCalibrator()
     private val statsReader by lazy { BatteryUsage(temperatureRoot, adb = { BatteryStatsAccess.adbGranted(this) }) }
     private val snapshots by lazy { StatsSnapshotStore(File(filesDir, StatsSnapshotStore.FILE)) }
@@ -390,16 +432,9 @@ class MonitorService : Service() {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            when (i.action) {
-                Intent.ACTION_SCREEN_ON -> screenState.onScreenEvent(true)
-                Intent.ACTION_SCREEN_OFF -> screenState.onScreenEvent(false)
-            }
             if (i.action == Intent.ACTION_BATTERY_CHANGED) {
-                val previous = stickyBattery.getAndSet(i)
-                // Ordinary level and voltage changes are picked up on the next tick.
-                if (previous != null && previous.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ==
-                    i.getIntExtra(BatteryManager.EXTRA_STATUS, -1) && previous.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ==
-                    i.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)) return
+                BatteryReader.state(i)?.let(events::updateBattery)
+                return
             }
             events.offer(i.action)
         }
@@ -418,20 +453,24 @@ class MonitorService : Service() {
             addAction(Intent.ACTION_BATTERY_CHANGED); addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         // Polling also reconciles state if a ROM delays delivery of a registered broadcast.
-        monitorRegistration(f)
+        scope.launch(Dispatchers.Main.immediate) {
+            while (!monitorRegistration(f)) delay(BatteryTracker.PERSIST_MS)
+        }
         scope.launch {
-            var action: String? = null
+            activeFlags.filterNotNull().first()
+            var interval = 0L
             while (isActive) {
+                val event = events.next(interval)
                 val started = SystemClock.elapsedRealtime()
                 pollStartedAt = started
-                attempt("sample") { tick(action, started) }
+                attempt("sample") { tick(event, started) }
                 pollCompletedAt = SystemClock.elapsedRealtime()
-                val interval = BatteryMonitorEvents.intervalMs(wasInteractive != false)
-                action = events.next((interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(250L))
+                val cadence = BatteryMonitorEvents.intervalMs(wasInteractive != false)
+                interval = (cadence - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(250L)
             }
         }
         scope.launch {
-            settings.observe { prefs ->
+            settings.monitorPreferences.map { prefs ->
                 fun <T> value(pref: Pref<T>) = prefs[pref.key] ?: pref.default
                 Flags(value(Settings.batteryService), value(Settings.tempNotification), value(Settings.batteryIcon),
                     value(Settings.chargingWatts), value(Settings.fahrenheit), value(Settings.batteryFahrenheit),
@@ -448,7 +487,7 @@ class MonitorService : Service() {
                 screenReadStartedAt = SystemClock.elapsedRealtime()
                 try {
                     attempt("reconcile screen state") {
-                        if (screenState.refresh(::readScreenState)) events.offer(null)
+                        events.refreshScreen(::readScreenState)
                     }
                 } finally {
                     screenReadStartedAt = null
@@ -475,9 +514,8 @@ class MonitorService : Service() {
                         if (persisted != null) queueNotification(heartbeat = false)
                     }
                     attempt("refresh battery readings") {
-                        val previous = stickyBattery.get()
-                        BatteryReader.batteryIntent(this@MonitorService)?.let { stickyBattery.compareAndSet(previous, it) }
-                        val state = stickyBattery.get()?.let(BatteryReader::state) ?: return@attempt
+                        events.refreshBattery { BatteryReader.batteryIntent(this@MonitorService)?.let(BatteryReader::state) }
+                        val state = events.battery ?: return@attempt
                         val raw = BatteryReader.rawCurrent(this@MonitorService)
                         val counter = BatteryReader.chargeCounterUah(this@MonitorService)
                         // The same samples teach the current's unit from the gauge's own charge counter.
@@ -492,7 +530,7 @@ class MonitorService : Service() {
                             BatteryReader.currentUa(CurrentScale.apply(it, factor), state.status, state.plugged)
                         }
                         lastCurrent = BatteryCurrentSample.afterRead(lastCurrent, state, started, current)
-                        chargeUah = counter
+                        chargeReading = counter?.let { SystemClock.elapsedRealtime() to it }
                         val power = current?.let {
                             BatteryNotificationPower(state.status, state.plugged, it, state.voltageMv, started)
                         }
@@ -515,34 +553,34 @@ class MonitorService : Service() {
             var lastAccent: Accent? = null
             notifications.receiveAsFlow().combine(launcherIconAccent) { heartbeat, accent -> heartbeat to accent }
                 .collect { (heartbeat, accent) ->
-                val active = activeFlags.value ?: return@collect
-                if (!active.battery && !active.temp) return@collect
-                val screenOn = screenState.interactive
-                val now = SystemClock.elapsedRealtime()
-                val battery = if (active.battery) stickyBattery.get()?.let(BatteryReader::state)?.let {
-                    notificationPower?.applyTo(it, now) ?: it
-                } else null
-                val cpu = if (active.temp && screenOn) cpuTemperature?.takeIf { now - it.first <= 15_000L }?.second else null
-                val content = notificationContent(battery, cpu, active)
-                if (accent == lastAccent && !content.shouldPublish(lastPublished, heartbeat && screenOn)) return@collect
-                val started = SystemClock.elapsedRealtime()
-                publishStartedAt = started
-                try {
                     attempt("publish notification") {
-                        manager.notify(NOTIF_ID, buildNotification(content, accent))
-                        lastPublished = content
-                        lastAccent = accent
-                        val submitted = SystemClock.elapsedRealtime()
-                        notificationSubmittedAt = submitted
-                        if (lastReport == 0L || submitted - lastReport >= DIAGNOSTIC_INTERVAL_MS) {
-                            Log.i(TAG, "Notification submitted at uptime=${SystemClock.uptimeMillis()}ms")
-                            lastReport = submitted
+                        val active = activeFlags.value ?: return@attempt
+                        if (!active.battery && !active.temp) return@attempt
+                        val screenOn = events.screenOn == true
+                        val now = SystemClock.elapsedRealtime()
+                        val battery = if (active.battery) events.battery?.let {
+                            notificationPower?.applyTo(it, now) ?: it
+                        } else null
+                        val cpu = if (active.temp && screenOn) cpuTemperature?.takeIf { now - it.first <= 15_000L }?.second else null
+                        val content = notificationContent(battery, cpu, active)
+                        if (accent == lastAccent && !content.shouldPublish(lastPublished, heartbeat && screenOn)) return@attempt
+                        val started = SystemClock.elapsedRealtime()
+                        publishStartedAt = started
+                        try {
+                            manager.notify(NOTIF_ID, buildNotification(content, accent))
+                            lastPublished = content
+                            lastAccent = accent
+                            val submitted = SystemClock.elapsedRealtime()
+                            notificationSubmittedAt = submitted
+                            if (lastReport == 0L || submitted - lastReport >= DIAGNOSTIC_INTERVAL_MS) {
+                                Log.i(TAG, "Notification submitted at uptime=${SystemClock.uptimeMillis()}ms")
+                                lastReport = submitted
+                            }
+                        } finally {
+                            publishStartedAt = null
                         }
                     }
-                } finally {
-                    publishStartedAt = null
                 }
-            }
         }
         scope.launch {
             for (request in saves) attempt("save battery stats") {
@@ -593,25 +631,27 @@ class MonitorService : Service() {
         return monitorScreenOn(displayState) { getSystemService(PowerManager::class.java).isInteractive }
     }
 
-    private fun monitorRegistration(filter: IntentFilter) {
-        try {
-            val sticky = ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            stickyBattery.compareAndSet(null, sticky)
-        } catch (e: RuntimeException) {
-            Log.w(TAG, "Could not register battery monitor broadcasts", e)
-        }
+    private fun monitorRegistration(filter: IntentFilter): Boolean = try {
+        val sticky = ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        sticky?.let(BatteryReader::state)?.let(events::updateBattery)
+        true
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "Could not register battery monitor broadcasts", e)
+        false
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         scope.launch {
             attempt("check service start") {
-                if (!anyEnabled(settings)) {
+                val prefs = settings.monitorPreferences.first()
+                val temp = prefs[Settings.tempNotification.key] ?: Settings.tempNotification.default
+                val battery = prefs[Settings.batteryService.key] ?: Settings.batteryService.default
+                if (!battery && !temp) {
                     stopSelfResult(startId)
                 } else {
-                    if (settings.get(Settings.tempNotification)) {
+                    if (temp) {
                         scope.launch { attempt("refresh CPU monitor access") { temperatureRoot.onForeground() } }
                     }
-                    // A foreground start from Settings can arrive before the first preferences read.
                     if (intent?.action == ACTION_RESET_BATTERY_STATS) activeFlags.filterNotNull().first()
                     events.offer(intent?.action)
                 }
@@ -629,14 +669,16 @@ class MonitorService : Service() {
 
     private fun bootCount() = runCatching { Global.getInt(contentResolver, Global.BOOT_COUNT) }.getOrDefault(-1)
 
-    private suspend fun account(b: BatteryNow, interactive: Boolean, action: String?, boundary: Boolean, flags: Flags) {
+    private suspend fun account(b: BatteryNow, interactive: Boolean, event: MonitorObservation, boundary: Boolean, flags: Flags) {
+        val action = event.action
         val s = batterySession.value
         val connected = when (action) {
             Intent.ACTION_POWER_CONNECTED -> true
             Intent.ACTION_POWER_DISCONNECTED -> false
             else -> null
         }
-        val elapsed = SystemClock.elapsedRealtime()
+        val elapsed = event.elapsed
+        val time = elapsed to event.uptime
         if (connected != null) powerEvent = connected to elapsed
         // The sticky status and the separate power broadcast can arrive in either order.
         val pending = powerEvent?.takeIf { it.first != b.powered && elapsed - it.second < 5_000L }
@@ -649,18 +691,20 @@ class MonitorService : Service() {
         val bootReset = !batteryEnabled && s.bootCount != boot && flags.resetOnReboot
         val plugReset = powered && (s.lastPowered == false || connected == true && s.lastPowered == null) &&
             flags.resetOnPlug
+        // A queued observation can predate the most recent asynchronous gauge read.
+        val chargeUah = chargeReading?.takeIf { it.first <= elapsed }?.second
+        val sample = BatterySample(event.wall, elapsed, event.uptime, boot, b.level, interactive,
+            powered, b.charging, chargeUah, b.currentMa, b.voltageMv, b.tempC, segmentStart = historyStart)
+        if (history.offer(sample)) historyStart = false
         if (s.startElapsed == 0L || bootReset || plugReset || levelReset) {
-            tracker.reset(b.level, interactive, boot, powered, discharging)
+            tracker.reset(b.level, interactive, boot, powered, discharging, time, event.wall)
         } else {
             if (s.bootCount != boot) {
                 batterySession.update(persist = false) { it.copy(bootCount = boot) }
                 saves.trySend(Unit)
             }
-            tracker.onTick(true, b.level, interactive, powered, boundary || s.lastPowered != powered, discharging)
+            tracker.onTick(true, b.level, interactive, powered, boundary || s.lastPowered != powered, discharging, time)
         }
-        val sample = BatterySample(System.currentTimeMillis(), elapsed, SystemClock.uptimeMillis(), boot, b.level, interactive,
-            powered, b.charging, chargeUah, b.currentMa, b.voltageMv, b.tempC, segmentStart = historyStart)
-        if (history.offer(sample)) historyStart = false
         val since = lastSnapshot?.let { elapsed - it }
         if (since == null || since >= SNAPSHOT_MS || (connected != null && since >= SNAPSHOT_MIN_MS)) {
             lastSnapshot = elapsed
@@ -669,11 +713,11 @@ class MonitorService : Service() {
         batteryEnabled = true
     }
 
-    private fun checkIdleDrain(b: BatteryNow, flags: Flags) {
+    private fun checkIdleDrain(b: BatteryNow, flags: Flags, elapsed: Long) {
         val (start, level) = offPeriodStart ?: return
         offPeriodStart = null
         if (!flags.idleAlert) return
-        val dt = SystemClock.elapsedRealtime() - start
+        val dt = elapsed - start
         if (dt < 30 * 60_000L || b.powered) return
         val rate = BatteryAccounting.perHour(level - b.level, dt) ?: return
         if (rate > flags.idleThreshold) {
@@ -687,12 +731,13 @@ class MonitorService : Service() {
         }
     }
 
-    private suspend fun tick(action: String?, now: Long) {
+    private suspend fun tick(event: MonitorObservation, now: Long) {
+        val action = event.action
         val active = activeFlags.value ?: return
-        val interactive = screenState.interactive
         screenReads.trySend(Unit)
-        val screenChanged = wasInteractive != interactive
-        wasInteractive = interactive
+        val interactive = event.screenOn == true
+        val screenChanged = wasInteractive != event.screenOn
+        wasInteractive = event.screenOn
         sampleCpu.value = active.temp && interactive
         if (!active.battery && batteryEnabled) {
             batteryEnabled = false
@@ -704,8 +749,8 @@ class MonitorService : Service() {
         if (!active.battery && !active.temp) return
         val battery = if (active.battery) {
             val sample = lastCurrent
-            val state = stickyBattery.get()?.let(BatteryReader::state)
-            val current = state?.let { sample?.currentFor(it, SystemClock.elapsedRealtime()) }
+            val state = event.battery
+            val current = state?.let { sample?.currentFor(it, event.elapsed) }
             batteryReads.trySend(Unit)
             state?.copy(currentUa = current)
         } else null
@@ -723,18 +768,20 @@ class MonitorService : Service() {
         lastPoll = now
         if (active.battery && action == ACTION_RESET_BATTERY_STATS) {
             attempt("reset battery stats") {
-                tracker.reset(battery?.level, interactive, bootCount(), battery?.powered, battery?.discharging())
+                tracker.reset(battery?.level, interactive, bootCount(), battery?.powered, battery?.discharging(),
+                    event.elapsed to event.uptime, event.wall)
                 batteryEnabled = true
                 offPeriodStart = battery?.takeIf { !interactive && !it.powered }
                     ?.let { batterySession.value.startElapsed to it.level }
             }
-        } else if (battery != null) {
+        } else if (battery != null && event.screenOn != null) {
             if (action == Intent.ACTION_POWER_CONNECTED || battery.powered) offPeriodStart = null
             if (screenChanged) {
-                if (interactive) attempt("check idle drain") { checkIdleDrain(battery, active) }
-                else if (!battery.powered) offPeriodStart = SystemClock.elapsedRealtime() to battery.level
+                if (interactive) attempt("check idle drain") { checkIdleDrain(battery, active, event.elapsed) }
+                else if (!battery.powered) offPeriodStart = event.elapsed to battery.level
             }
-            attempt("account for battery use") { account(battery, interactive, action, screenChanged || action != null, active) }
+            val powerChanged = action == Intent.ACTION_POWER_CONNECTED || action == Intent.ACTION_POWER_DISCONNECTED
+            attempt("account for battery use") { account(battery, interactive, event, screenChanged || powerChanged, active) }
         }
         queueNotification(heartbeat = true)
     }
@@ -747,11 +794,20 @@ class MonitorService : Service() {
     override fun dump(fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
         fun age(since: Long?): String = since?.let { (SystemClock.elapsedRealtime() - it).toString() } ?: "-"
         val flags = activeFlags.value
-        writer.println("BatteryMonitor screenOn=${screenState.interactive} displayState=$lastDisplayState batteryEnabled=${flags?.battery} " +
+        writer.println("BatteryMonitor screenOn=${events.screenOn} displayState=$lastDisplayState batteryEnabled=${flags?.battery} " +
             "pollStartedAgoMs=${age(pollStartedAt)} pollCompletedAgoMs=${age(pollCompletedAt)}")
         writer.println("BatteryMonitor screenReadInFlightMs=${age(screenReadStartedAt)} sensorReadInFlightMs=${age(sensorStartedAt)} " +
             "notificationQueuedAgoMs=${age(notificationQueuedAt)} publishInFlightMs=${age(publishStartedAt)} " +
             "notificationSubmittedAgoMs=${age(notificationSubmittedAt)}")
+        val manager = getSystemService(NotificationManager::class.java)
+        try {
+            val importance = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(Channels.MONITOR)?.importance else null
+            val posted = manager.activeNotifications.any { it.id == NOTIF_ID }
+            writer.println("BatteryMonitor notificationsEnabled=" + manager.areNotificationsEnabled() +
+                " channelImportance=$importance monitorNotificationPosted=$posted")
+        } catch (e: RuntimeException) {
+            writer.println("BatteryMonitor notification state unavailable: " + e.javaClass.simpleName)
+        }
     }
 
     private data class Flags(

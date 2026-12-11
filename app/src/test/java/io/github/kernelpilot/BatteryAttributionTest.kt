@@ -233,6 +233,20 @@ class BatteryAttributionTest {
         assertEquals(0L, s.gapMs)
     }
 
+    @Test fun idleLevelChangeAtTheSameMillisecondAsUnlockCountsOnce() {
+        val start = point(0, 80f)
+        val before = point(10, 80f)
+        val drop = before.copy(level = 78f)
+        val unlock = drop.copy(screenOn = true)
+        val end = point(20, 77f, screen = true)
+        val samples = listOf(start, before, drop, unlock, end)
+        val off = BatteryHistoryAnalysis.stats(samples, start.wall, unlock.wall)
+        val on = BatteryHistoryAnalysis.stats(samples, unlock.wall, end.wall)
+        assertEquals(2f, off.screenOffDrain, 0f)
+        assertEquals(0f, on.screenOffDrain, 0f)
+        assertEquals(1f, on.screenOnDrain, 0f)
+    }
+
     @Test fun intervalStatsClipPartiallyCoveredPairsAndReportGaps() {
         val samples = listOf(point(0, 100f), point(60, 94f), point(120, 90f, start = true), point(180, 84f))
         val s = BatteryHistoryAnalysis.stats(samples, samples[0].wall + 30 * minute, samples[3].wall)

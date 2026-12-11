@@ -278,10 +278,14 @@ object BatteryHistoryAnalysis {
                 val b = samples[i]
                 val span = b.wall - a.wall
                 val dt = b.elapsed - a.elapsed
-                if (span <= 0 || dt <= 0) continue
-                val clipped = (minOf(b.wall, to) - maxOf(a.wall, from)).coerceAtLeast(0)
-                if (clipped == 0L) continue
-                val f = clipped.toDouble() / span
+                if (span < 0 || dt < 0 || b.wall <= from || a.wall > to) continue
+                // Two delivered changes can share a millisecond. Include their gauge delta
+                // once, in the interval ending at that instant, even with no elapsed time.
+                val f = if (span == 0L) 1.0 else {
+                    val clipped = minOf(b.wall, to) - maxOf(a.wall, from)
+                    if (clipped <= 0L) continue
+                    clipped.toDouble() / span
+                }
                 val ms = (dt * f).toLong()
                 observed += ms
                 if (a.screenOn) onTotal += ms else offTotal += ms

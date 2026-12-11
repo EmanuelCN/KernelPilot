@@ -41,6 +41,7 @@ import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.ThemeMode
+import io.github.kernelpilot.monitor.monitorPreferences
 import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.ui.nav.AppShell
@@ -72,7 +73,7 @@ class KernelPilotApp : Application() {
         }.getOrNull()
         // The battery service initializes its own dependencies, without the UI and root graph.
         if (processName == packageName + MonitorService.PROCESS_SUFFIX) {
-            launcherAccent = LauncherAccent(this, Settings(this).observe { it },
+            launcherAccent = LauncherAccent(this, Settings(this).monitorPreferences,
                 CoroutineScope(SupervisorJob() + Dispatchers.Default), updateLauncher = false)
             return
         }

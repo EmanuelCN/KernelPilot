@@ -16,7 +16,6 @@ import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.monitor.BatteryTracker
 import io.github.kernelpilot.monitor.MonitorNotificationContent
-import io.github.kernelpilot.monitor.MonitorScreenState
 import io.github.kernelpilot.monitor.monitorAttempt
 import io.github.kernelpilot.monitor.monitorScreenOn
 import io.github.kernelpilot.ui.screens.isHyperOsChinaBuild
@@ -39,19 +38,19 @@ class BatteryMonitorTest {
         val timer = async { events.next(interval) }
         testScheduler.advanceTimeBy(interval - 1)
         assertFalse(timer.isCompleted)
-        assertNull(timer.await())
+        assertNull(timer.await().action)
 
         repeat(10) { events.offer(Intent.ACTION_BATTERY_CHANGED) }
         events.offer(Intent.ACTION_POWER_CONNECTED)
         events.offer(ACTION_RESET_BATTERY_STATS)
         events.offer(Intent.ACTION_SCREEN_ON)
-        assertEquals(Intent.ACTION_POWER_CONNECTED, events.next(interval))
-        assertEquals(ACTION_RESET_BATTERY_STATS, events.next(interval))
-        assertEquals(Intent.ACTION_SCREEN_ON, events.next(interval))
-        assertNull(events.next(interval))
+        assertEquals(Intent.ACTION_POWER_CONNECTED, events.next(interval).action)
+        assertEquals(ACTION_RESET_BATTERY_STATS, events.next(interval).action)
+        assertEquals(Intent.ACTION_SCREEN_ON, events.next(interval).action)
+        assertNull(events.next(interval).action)
         val activeInterval = BatteryMonitorEvents.intervalMs(interactive = true)
         val start = testScheduler.currentTime
-        assertNull(events.next(activeInterval))
+        assertNull(events.next(activeInterval).action)
         assertEquals(5_000L, testScheduler.currentTime - start)
     }
 
@@ -102,17 +101,50 @@ class BatteryMonitorTest {
     }
 
     @Test fun screenEventsTakePrecedenceOverAnInFlightPowerQuery() {
-        val screen = MonitorScreenState()
-        assertFalse(screen.refresh {
-            screen.onScreenEvent(false)
-            screen.onScreenEvent(true)
+        val events = BatteryMonitorEvents({ 0 }, { 0 }, { 0 })
+        events.refreshScreen {
+            events.offer(Intent.ACTION_SCREEN_OFF)
+            events.offer(Intent.ACTION_SCREEN_ON)
             false
-        })
-        assertTrue(screen.interactive)
-        assertTrue(screen.refresh { false })
-        assertFalse(screen.interactive)
-        screen.onScreenEvent(true)
-        assertTrue(screen.interactive)
+        }
+        assertEquals(true, events.screenOn)
+        events.refreshScreen { false }
+        assertEquals(false, events.screenOn)
+    }
+
+    @Test fun queuedReadingsPreserveScreenOffDrainEvenWhenTheWorkerRunsAfterUnlock() = runTest {
+        var elapsed = 1_000L
+        var uptime = 1_000L
+        val events = BatteryMonitorEvents({ elapsed }, { uptime }, { elapsed })
+        val battery = BatteryNow(90f, BatteryManager.BATTERY_STATUS_DISCHARGING, 0, null, null, null)
+        events.offer(Intent.ACTION_SCREEN_ON)
+        events.updateBattery(battery)
+        elapsed += 600_000
+        uptime += 600_000
+        events.updateBattery(battery.copy(level = 80f))
+        events.offer(Intent.ACTION_SCREEN_OFF)
+        elapsed += 3_600_000
+        uptime += 60_000
+        // A slow sticky read finishes after the receiver already has the newer level.
+        events.refreshBattery {
+            events.updateBattery(battery.copy(level = 78f))
+            battery
+        }
+        events.offer(Intent.ACTION_SCREEN_ON)
+
+        var session = BatterySession()
+        repeat(6) {
+            val event = events.next(0)
+            val state = event.battery ?: return@repeat
+            session = BatteryAccounting.checkpoint(session, event.elapsed, event.uptime, state.level,
+                event.screenOn!!, state.powered, state.discharging())
+        }
+        assertEquals(10f, session.screenOnDrain, 0f)
+        assertEquals(2f, session.screenOffDrain, 0f)
+        assertEquals(600_000L, session.screenOnDrainMs)
+        assertEquals(3_600_000L, session.screenOffDrainMs)
+        assertEquals(3_540_000L, session.deepSleepMs)
+        assertEquals(78f, events.battery!!.level, 0f)
     }
 
     @Test fun transientFailuresAllowLaterPublicationAndCancellationPropagates() = runTest {
