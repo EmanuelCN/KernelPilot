@@ -78,7 +78,11 @@ internal class AppSearchIndex(private val graph: AppGraph) {
 
     init {
         graph.scope.launch {
-            combine(graph.settings.flow(Settings.batteryService),
+            val monitoring = graph.settings.observe { prefs ->
+                (prefs[Settings.batteryService.key] ?: Settings.batteryService.default) ||
+                    (prefs[Settings.tempNotification.key] ?: Settings.tempNotification.default)
+            }.distinctUntilChanged()
+            combine(monitoring,
                 graph.kernelSource.state.map { it.kernel != null }.distinctUntilChanged(), locale,
             ) { batteryService, kernelConfig, _ -> batteryService to kernelConfig }.collectLatest { (service, config) ->
                 publish("conditional", graph.deviceSettingEntries(service, config))

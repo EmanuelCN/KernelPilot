@@ -898,6 +898,9 @@
     <string name="battery_background_settings">Background battery settings</string>
     <string name="battery_background_settings_summary">Allow updates if the notification freezes in the background</string>
     <string name="battery_background_settings_help">If the notification freezes in the background, open battery settings and choose No restrictions for Kernel Pilot. Allowing more background activity may use extra battery. If you see Android’s Battery optimization list, show All apps and choose Don’t optimize for Kernel Pilot.</string>
+    <string name="battery_no_monitor_exit">Android has no available exit record for the monitor.</string>
+    <string name="battery_last_monitor_exit">Last recorded monitor exit: %1$s · %2$s</string>
+    <string name="battery_background_settings_help_android">Open Battery or Battery usage in Kernel Pilot’s app info. If the monitor stops in the background, look for Allow background activity or Unrestricted. Available options depend on your phone.</string>
     <string name="battery_background_settings_unavailable">Open system Settings and search for App battery saver or Battery optimization. Find Kernel Pilot and choose No restrictions or Don’t optimize.</string>
     <string name="battery_background_settings_open">Open battery settings</string>
     <string name="reset_stats">Reset the stats</string>

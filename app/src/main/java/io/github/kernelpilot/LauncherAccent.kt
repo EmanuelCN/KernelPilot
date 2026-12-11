@@ -55,7 +55,7 @@ internal class LauncherAccent(
     }.distinctUntilChanged()
     val accent = choices.combine(revision) { (manual, dynamic), _ ->
         if (dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) wallpaperAccent(context) else manual
-    }.stateIn(scope, SharingStarted.Eagerly, activeLauncherAccent())
+    }.stateIn(scope, SharingStarted.Eagerly, if (updateLauncher) activeLauncherAccent() else Accent.ORIGINAL)
 
     init {
         if (updateLauncher) scope.launch {

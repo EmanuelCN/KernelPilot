@@ -1,5 +1,7 @@
 package io.github.kernelpilot.monitor
 
+import android.app.ActivityManager
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
@@ -442,10 +444,9 @@ class MonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = sessionMessenger.binder
 
-    override fun onCreate() {
-        super.onCreate()
-        Channels.ensure(this)
-        startFg(buildNotification(MonitorNotificationContent(getString(R.string.app_name))))
+    private var monitoring = false
+
+    private fun startMonitoring() {
         Log.i(TAG, "Foreground monitor started")
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
@@ -641,6 +642,20 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!monitoring) {
+            Channels.ensure(this)
+            try {
+                startFg(buildNotification(MonitorNotificationContent(getString(R.string.app_name))))
+            } catch (e: IllegalStateException) {
+                // Android can withdraw start eligibility between the caller and promotion.
+                if (Build.VERSION.SDK_INT < 31 || e !is ForegroundServiceStartNotAllowedException) throw e
+                Log.w(TAG, "Foreground promotion denied; waiting for the next eligible start", e)
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            monitoring = true
+            startMonitoring()
+        }
         scope.launch {
             attempt("check service start") {
                 val prefs = settings.monitorPreferences.first()
@@ -799,6 +814,9 @@ class MonitorService : Service() {
         writer.println("BatteryMonitor screenReadInFlightMs=${age(screenReadStartedAt)} sensorReadInFlightMs=${age(sensorStartedAt)} " +
             "notificationQueuedAgoMs=${age(notificationQueuedAt)} publishInFlightMs=${age(publishStartedAt)} " +
             "notificationSubmittedAgoMs=${age(notificationSubmittedAt)}")
+        val restricted = if (Build.VERSION.SDK_INT >= 28) getSystemService(ActivityManager::class.java).isBackgroundRestricted else null
+        val exempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        writer.println("BatteryMonitor backgroundRestricted=$restricted batteryOptimizationExempt=$exempt")
         val manager = getSystemService(NotificationManager::class.java)
         try {
             val importance = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(Channels.MONITOR)?.importance else null
@@ -896,7 +914,7 @@ class MonitorService : Service() {
         runCatching { unregisterReceiver(receiver) }
         Log.i(TAG, "Foreground monitor stopped")
         scope.cancel()
-        lifecycleScope.launch {
+        if (monitoring) lifecycleScope.launch {
             monitorAttempt({ Log.w(TAG, "Could not flush battery accounting", it) }) {
                 tracker.flush()
                 history.flush()

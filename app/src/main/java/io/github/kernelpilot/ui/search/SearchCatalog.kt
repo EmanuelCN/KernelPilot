@@ -10,7 +10,6 @@ import io.github.kernelpilot.kernel.XiaomiThermalProfiles
 import io.github.kernelpilot.ui.nav.*
 import io.github.kernelpilot.ui.screens.AppSort
 import io.github.kernelpilot.ui.screens.MonitorPage
-import io.github.kernelpilot.ui.screens.isXiaomiDevice
 import io.github.kernelpilot.ui.screens.memoryTabLabel
 import io.github.kernelpilot.ui.screens.profileTabs
 
@@ -346,9 +345,9 @@ internal suspend fun AppGraph.hardwareSearchEntries(
     }.entries
 }
 
-internal fun AppGraph.deviceSettingEntries(batteryService: Boolean, hasKernelConfig: Boolean): List<SearchEntry> =
+internal fun AppGraph.deviceSettingEntries(monitoring: Boolean, hasKernelConfig: Boolean): List<SearchEntry> =
     Catalog(this).apply {
-        if (batteryService && isXiaomiDevice(Build.MANUFACTURER, Build.BRAND)) {
+        if (monitoring) {
             rows(SearchCategory.BATTERY, BatterySettings, R.string.battery_monitor_settings, R.string.battery_background_settings)
         }
         if (hasKernelConfig) rows(SearchCategory.TOOLS, Flasher, R.string.nav_flasher,

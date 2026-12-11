@@ -156,6 +156,17 @@ adb shell dumpsys activity service io.github.kernelpilot/.monitor.MonitorService
 adb shell dumpsys activity exit-info io.github.kernelpilot
 ~~~
 
+Match the exit timestamp to the disappearance and use the entry for
+`io.github.kernelpilot:battery_monitor`. The app UI runs in a separate
+process. A memory-limit exit, low-memory kill, crash, and user stop
+have different causes. If the service is still running, its dump shows
+whether Android has restricted the app's background activity and whether
+it is exempt from battery optimization. Vendor power settings can apply
+additional restrictions. In Battery monitor settings, open Background
+battery settings to see the last recorded monitor exit on Android 11 or
+later, when available. The same dialog opens the system settings for the
+app.
+
 Android history and estimated per-app drain require root or the
 `DUMP` and `PACKAGE_USAGE_STATS` ADB grants shown in Battery Usage.
 Usage Access alone can supply foreground activity events. Wakelock

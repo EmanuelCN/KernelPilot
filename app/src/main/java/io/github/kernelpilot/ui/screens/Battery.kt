@@ -9,6 +9,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Button
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import android.os.Build
@@ -61,6 +62,8 @@ import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.search.SearchLazyColumn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -205,9 +208,10 @@ private fun BatteryOptionsTab(visible: Boolean) {
     val xiaomi = remember { isXiaomiDevice(Build.MANUFACTURER, Build.BRAND) }
     val chinaFirmware = remember { isHyperOsChinaBuild(Build.VERSION.INCREMENTAL, Build.DISPLAY) }
     val batteryMonitoring = v(Settings.batteryService)
-    val showPowerSettings = xiaomi && batteryMonitoring
-    LaunchedEffect(visible, showPowerSettings, chinaFirmware) {
-        if (visible && showPowerSettings && chinaFirmware && !graph.settings.get(Settings.batteryPowerPromptShown)) {
+    val temperatureMonitoring = v(Settings.tempNotification)
+    val showPowerSettings = batteryMonitoring || temperatureMonitoring
+    LaunchedEffect(visible, batteryMonitoring, xiaomi, chinaFirmware) {
+        if (visible && batteryMonitoring && xiaomi && chinaFirmware && !graph.settings.get(Settings.batteryPowerPromptShown)) {
             graph.settings.set(Settings.batteryPowerPromptShown, true)
             showBatteryPowerHelp = true
         }
@@ -251,18 +255,27 @@ private fun BatteryOptionsTab(visible: Boolean) {
             supporting = stringResource(R.string.charging_watts_summary)) }
     }
     if (visible && showPowerSettings && showBatteryPowerHelp) {
+        var lastExit by remember(ctx) { mutableStateOf<String?>(null) }
+        LaunchedEffect(ctx) {
+            if (Build.VERSION.SDK_INT >= 30) lastExit = withContext(Dispatchers.IO) {
+                lastMonitorExit(ctx) ?: ctx.getString(R.string.battery_no_monitor_exit)
+            }
+        }
         AppDialog(
             onDismissRequest = { showBatteryPowerHelp = false },
             title = { Text(stringResource(R.string.battery_background_settings)) },
             text = {
                 val message = if (batteryPowerSettingsUnavailable) R.string.battery_background_settings_unavailable
-                    else R.string.battery_background_settings_help
-                Text(stringResource(message))
+                    else if (xiaomi) R.string.battery_background_settings_help else R.string.battery_background_settings_help_android
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                    Text(stringResource(message))
+                    lastExit?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall) } }
+                }
             },
             confirmButton = {
                 if (!batteryPowerSettingsUnavailable) {
                     Button(onClick = {
-                        if (openBatteryPowerSettings(ctx)) showBatteryPowerHelp = false
+                        if (openBatteryPowerSettings(ctx, xiaomi)) showBatteryPowerHelp = false
                         else batteryPowerSettingsUnavailable = true
                     }) { Text(stringResource(R.string.battery_background_settings_open)) }
                 }

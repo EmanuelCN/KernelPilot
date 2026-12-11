@@ -46,11 +46,13 @@ object Channels {
     fun ensure(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(BOOT, ctx.getString(R.string.channel_boot), NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(MONITOR, ctx.getString(R.string.channel_monitor), NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(ALERTS, ctx.getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_DEFAULT))
-        nm.createNotificationChannel(NotificationChannel(FLASH, ctx.getString(R.string.channel_flash), NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(APP_UPDATES, ctx.getString(R.string.app_updates), NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannels(listOf(
+            NotificationChannel(BOOT, ctx.getString(R.string.channel_boot), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(MONITOR, ctx.getString(R.string.channel_monitor), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(ALERTS, ctx.getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(FLASH, ctx.getString(R.string.channel_flash), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(APP_UPDATES, ctx.getString(R.string.app_updates), NotificationManager.IMPORTANCE_DEFAULT),
+        ))
     }
 
     fun openApp(ctx: Context): PendingIntent = PendingIntent.getActivity(ctx, 0,
@@ -65,7 +67,8 @@ object Channels {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val boot = intent.action == Intent.ACTION_BOOT_COMPLETED
+        if (!boot && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         initGraph(context)
         val pending = goAsync()
         val app = context.applicationContext
@@ -76,6 +79,7 @@ class BootReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+        if (!boot) return
         try {
             ContextCompat.startForegroundService(context, Intent(context, BootApplyService::class.java))
         } catch (e: RuntimeException) {
