@@ -67,9 +67,9 @@ fun TunableEditorSheet(
     title: String = t.spec.label,
 ) {
     val writable = t.availability == Availability.WRITABLE
-    val expandable = t.spec.id == XiaomiThermalProfiles.tunableId && writable && t.choices.isNotEmpty()
-    val sheetContent = if (expandable) Modifier.fillMaxHeight() else Modifier
-    AppSheet(onDismiss, allowPartialExpansion = expandable) { close ->
+    val fullHeight = t.spec.id == XiaomiThermalProfiles.tunableId
+    val sheetContent = if (fullHeight) Modifier.fillMaxHeight() else Modifier
+    AppSheet(onDismiss) { close ->
         // The write starts at once; the sheet slides away while it runs.
         val onApply: (String) -> Unit = { v -> onApply(v); close {} }
         Column(sheetContent.fillMaxWidth().navigationBarsPadding().padding(bottom = Space.l)) {
@@ -114,7 +114,7 @@ fun TunableEditorSheet(
                     BoolEditor(t, onApply)
                 choices.isNotEmpty() -> ChoiceEditor(
                     t, choices, onApply,
-                    modifier = if (expandable) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp),
+                    modifier = if (fullHeight) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp),
                 )
                 else -> TextEditor(t, onApply, initialText)
             }
