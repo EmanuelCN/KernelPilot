@@ -241,7 +241,8 @@ object QualcommBus {
         fun numeric(path: String, id: String, group: String, range: LongRange, kind: ValueKind = ValueKind.INT): TunableSpec? {
             if (values[path]?.toLongOrNull()?.takeIf { it in range } == null) return null
             return TunableSpec(id, path, tunableLabel(path.substringAfterLast('/')), kind, group,
-                range = range, freqUnit = FreqUnit.KHZ, allowBoot = false)
+                range = range, freqUnit = FreqUnit.KHZ, allowBoot = false,
+                valueLabels = if (kind == ValueKind.FREQ && 0L in range) mapOf("0" to "0 kHz") else emptyMap())
         }
 
         fun limit(dir: String, attr: String, id: String, label: String, group: String, unit: FreqUnit,

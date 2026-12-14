@@ -27,6 +27,7 @@ class QualcommBusTest {
                 .file("$l3/hw_min_freq", "307200").file("$l3/boost_freq", "0")
                 .file("$client/min_freq", "307200").file("$client/max_freq", "1267200")
                 .file("$client/ipm_ceil", "1200").file("$l3/memlat/adaptive_low_freq", "307200")
+                .file("$l3/memlat/adaptive_high_freq", "0")
                 .file("$base/memlat_settings/sample_ms", "16")
                 .file("/sys/devices/system/cpu/cpu0/cache/index2/level", "2")
             val io = kernel.io(direct = false)
@@ -38,6 +39,7 @@ class QualcommBusTest {
             val rows = io.batch { repo.load(Bus.specs(io, nodes)) }.associateBy { it.spec.path }
             assertEquals(Availability.READ_ONLY, rows.getValue("$llcc/hw_max_freq").availability)
             assertEquals(Availability.READ_ONLY, rows.getValue("$l3/cur_freq").availability)
+            assertEquals("0 kHz", rows.getValue("$l3/memlat/adaptive_high_freq").display)
             assertFalse("$l3/boost_freq" in rows)
             assertEquals(listOf("300000", "600000"), rows.getValue("$llcc/boost_freq").choices)
             assertEquals(listOf("307200", "1267200"), rows.getValue("$client/min_freq").choices)
