@@ -12,6 +12,7 @@ import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.shell.LibsuPrivileged
 import io.github.kernelpilot.data.BootConfig
 import io.github.kernelpilot.data.CustomTunables
+import io.github.kernelpilot.data.validBackupValue
 import io.github.kernelpilot.data.DisplayRateController
 import io.github.kernelpilot.data.GovernorProfiles
 import io.github.kernelpilot.data.JsonStore
@@ -223,6 +224,24 @@ class AppGraph(context: Context) {
      */
     fun onForeground() {
         scope.launch { priv.onForeground() }
+    }
+
+    // Local to this kernel. Neither imported settings nor subsequent writes redefine Reset.
+    private val originals by lazy {
+        app.getSharedPreferences("tunable_originals", Context.MODE_PRIVATE).also {
+            val identity = kernelIdentity.replace('\u0000', '\n')
+            if (it.getString("kernel", null) != identity)
+                it.edit().clear().putString("kernel", identity).apply()
+        }
+    }
+
+    internal suspend fun originalValue(spec: TunableSpec, current: String?): String? = withContext(Dispatchers.IO) {
+        val key = "${spec.id}:${spec.path}"
+        synchronized(originals) {
+            originals.getString(key, null) ?: current?.takeIf(::validBackupValue)?.also {
+                originals.edit().putString(key, it).apply()
+            }
+        }
     }
 
     fun customSpec(path: String, label: String) =

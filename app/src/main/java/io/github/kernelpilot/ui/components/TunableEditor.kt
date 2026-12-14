@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -158,7 +159,10 @@ private fun ChoiceEditor(t: Tunable, choices: List<String>, onApply: (String) ->
 
 @Composable
 private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: String?) {
-    var text by rememberSaveable {
+    val original by produceState<String?>(null, t.spec.id, t.spec.path, t.value) {
+        value = graph.originalValue(t.spec, t.value)
+    }
+    var text by rememberSaveable(t.spec.id, t.spec.path) {
         mutableStateOf(initialText ?: if (t.spec.kind == ValueKind.BYTES) {
             t.value?.toLongOrNull()?.let { "${it / 1_048_576}M" }.orEmpty()
         } else t.value.orEmpty())
@@ -166,7 +170,7 @@ private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: Strin
     val numeric = t.spec.kind in setOf(ValueKind.INT, ValueKind.FREQ, ValueKind.KIB, ValueKind.MS, ValueKind.NS)
     val signed = t.spec.range?.first?.let { it < 0 } == true
     val value = if (t.spec.kind == ValueKind.BYTES) Parse.sizeBytes(text)?.toString() ?: "" else text.trim()
-    val validation = remember(value) { graph.tunables.validate(t, value) }
+    val validation = remember(t, value) { graph.tunables.validate(t, value) }
     val error = (validation as? Validation.Invalid)?.reason
     Column(Modifier.padding(horizontal = Space.xl, vertical = Space.m)) {
         OutlinedTextField(
@@ -183,7 +187,7 @@ private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: Strin
             keyboardOptions = KeyboardOptions(keyboardType = if (numeric && !signed) KeyboardType.Number else KeyboardType.Ascii, imeAction = ImeAction.Done),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { text = t.value ?: "" }) { Text(stringResource(R.string.reset)) }
+            TextButton(onClick = { text = original.orEmpty() }, enabled = original != null) { Text(stringResource(R.string.reset)) }
             Button(onClick = { onApply(value) }, enabled = error == null) { Text(stringResource(R.string.apply)) }
         }
     }
