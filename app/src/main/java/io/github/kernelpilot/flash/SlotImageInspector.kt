@@ -59,7 +59,7 @@ data class ExportableComponent(
         get() = SlotImageInspector.suggestedFilename(fullName, kind, compression)
 }
 
-enum class ComponentKind { KERNEL, RAMDISK }
+enum class ComponentKind { KERNEL, RAMDISK, DTB }
 
 object SlotImageInspector {
     val SLOT_IMAGE_PARTITIONS = listOf("boot", "init_boot", "vendor_boot", "vendor_kernel_boot")
@@ -68,6 +68,7 @@ object SlotImageInspector {
     fun suggestedFilename(fullName: String, kind: ComponentKind, compression: CompressionFormat): String {
         val ext = compression.extension
         return when (kind) {
+            ComponentKind.DTB -> "dtb-$fullName.img"
             ComponentKind.KERNEL -> if (ext.isEmpty()) "kernel-$fullName.img" else "kernel-$fullName.$ext"
             ComponentKind.RAMDISK -> if (ext.isEmpty()) "ramdisk-$fullName.cpio" else "ramdisk-$fullName.cpio.$ext"
         }
@@ -80,46 +81,61 @@ object SlotImageInspector {
         targets.map { part -> inspectPartition(part) }
     }
 
-    /** Lightweight discovery of exportable kernel/ramdisk payloads for the Backup menu. */
+    private val componentSources = SLOT_IMAGE_PARTITIONS + listOf("recovery", "dtb")
+
     suspend fun discoverLiveExportables(layout: PartitionLayout, slotSuffix: String): List<ExportableComponent> =
         withContext(Dispatchers.IO) {
-            SLOT_IMAGE_PARTITIONS.mapNotNull { name ->
-                layout.find(name, slotSuffix) ?: if (slotSuffix.isEmpty()) layout.find(name, "") else null
-            }.flatMap { part -> inspectPartitionExportables(part) }
+            componentSources.mapNotNull { name ->
+                layout.find(name, slotSuffix) ?: layout.find(name, "")
+            }.flatMap { part -> exportables(part) }
         }
 
-    /** Lightweight discovery of exportable kernel/ramdisk payloads inside a saved backup image file. */
     suspend fun discoverFileExportables(file: File, partitionName: String, fullName: String): List<ExportableComponent> =
         withContext(Dispatchers.IO) {
-            if (!file.isFile || partitionName !in SLOT_IMAGE_PARTITIONS) return@withContext emptyList()
-            runCatching {
-                val total = file.length()
-                val header = RandomAccessFile(file, "r").use { raf ->
-                    ByteArray(minOf(HEADER_READ_SIZE.toLong(), total).toInt()).also { raf.readFully(it) }
-                }
-                val layout = Images.parseLayout(header, total) ?: return@runCatching emptyList()
-                buildList {
-                    if (layout.kernelSize > 0L) {
-                        val magic = readFileMagic(file, layout.kernelOffset, minOf(16L, layout.kernelSize).toInt())
-                        add(ExportableComponent(
-                            partitionName, fullName, ComponentKind.KERNEL,
-                            layout.kernelOffset, layout.kernelSize, Images.detectCompression(magic),
-                            file = file,
-                        ))
-                    }
-                    if (layout.ramdiskSize > 0L) {
-                        val magic = readFileMagic(file, layout.ramdiskOffset, minOf(16L, layout.ramdiskSize).toInt())
-                        add(ExportableComponent(
-                            partitionName, fullName, ComponentKind.RAMDISK,
-                            layout.ramdiskOffset, layout.ramdiskSize, Images.detectCompression(magic),
-                            file = file,
-                        ))
-                    }
-                }
-            }.getOrDefault(emptyList())
+            if (!file.isFile || partitionName !in componentSources) return@withContext emptyList()
+            exportables(Partition(partitionName, fullName.removePrefix(partitionName), file.path, file.length()), file)
         }
 
-    /** Streams the exact raw kernel or ramdisk bytes of [component] into [output], returning SHA-256. */
+    /** Use the same section boundaries for live partitions and saved images. */
+    private fun exportables(source: Partition, file: File? = null): List<ExportableComponent> = runCatching {
+        fun read(offset: Long, length: Int): ByteArray =
+            if (file != null) readFileMagic(file, offset, length)
+            else readPartitionMagic(source.path, offset, length.toLong())
+
+        fun component(kind: ComponentKind, offset: Long, size: Long): ExportableComponent {
+            val compression = if (kind == ComponentKind.DTB) CompressionFormat.NONE
+                else Images.detectCompression(read(offset, minOf(16L, size).toInt()))
+            return ExportableComponent(source.name, source.fullName, kind, offset, size, compression,
+                partition = source.takeIf { file == null }, file = file)
+        }
+
+        val header = read(0, minOf(HEADER_READ_SIZE.toLong(), source.size).toInt())
+        val standalone = source.name == "dtb"
+        val layout = Images.parseLayout(header, source.size, legacyDt = true)
+        if (!standalone && layout == null) return@runCatching emptyList()
+        buildList {
+            if (layout != null && source.name != "recovery") {
+                if (layout.kernelSize > 0) add(component(ComponentKind.KERNEL, layout.kernelOffset, layout.kernelSize))
+                if (layout.ramdiskSize > 0) add(component(ComponentKind.RAMDISK, layout.ramdiskOffset, layout.ramdiskSize))
+            }
+            if (layout != null && layout.dtbSize > 0) {
+                val size = layout.dtbSize
+                if (layout.dtbOffset + size <= source.size &&
+                    DeviceTree.validHeader(read(layout.dtbOffset, minOf(40L, size).toInt()), size))
+                    add(component(ComponentKind.DTB, layout.dtbOffset, size))
+            } else if (standalone || layout != null && layout.headerVersion < 3 && layout.kernelSize > 0) {
+                // Older kernels carry the DTB after the compressed kernel, inside kernel_size.
+                val offset = layout?.kernelOffset ?: 0L
+                val size = layout?.kernelSize ?: source.size
+                fun scan(input: InputStream) = DeviceTree.find(input, size, standalone)
+                val tree = if (file == null) readPartitionRange(source.path, offset, size, ::scan)
+                    else FileInputStream(file).use { skipExact(it, offset); scan(it) }
+                if (tree != null) add(component(ComponentKind.DTB, offset + tree.offset, tree.size))
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    /** Streams the exact raw component bytes of [component] into [output], returning SHA-256. */
     suspend fun exportComponent(
         component: ExportableComponent,
         output: OutputStream,
@@ -139,7 +155,7 @@ object SlotImageInspector {
         }
     }
 
-    /** Exports multiple extracted kernel/ramdisk components into a single uncompressed zip archive. */
+    /** Exports multiple extracted components into a single uncompressed zip archive. */
     suspend fun exportComponentsZip(components: List<ExportableComponent>, output: OutputStream) =
         withContext(Dispatchers.IO) {
             ZipOutputStream(output).use { zip ->
@@ -151,29 +167,6 @@ object SlotImageInspector {
                 }
             }
         }
-
-    private fun inspectPartitionExportables(part: Partition): List<ExportableComponent> = runCatching {
-        val header = readPartitionHeader(part.path, minOf(HEADER_READ_SIZE.toLong(), part.size))
-        val layout = Images.parseLayout(header, part.size) ?: return@runCatching emptyList()
-        buildList {
-            if (layout.kernelSize > 0L) {
-                val magic = readPartitionMagic(part.path, layout.kernelOffset, minOf(16L, layout.kernelSize))
-                add(ExportableComponent(
-                    part.name, part.fullName, ComponentKind.KERNEL,
-                    layout.kernelOffset, layout.kernelSize, Images.detectCompression(magic),
-                    partition = part,
-                ))
-            }
-            if (layout.ramdiskSize > 0L) {
-                val magic = readPartitionMagic(part.path, layout.ramdiskOffset, minOf(16L, layout.ramdiskSize))
-                add(ExportableComponent(
-                    part.name, part.fullName, ComponentKind.RAMDISK,
-                    layout.ramdiskOffset, layout.ramdiskSize, Images.detectCompression(magic),
-                    partition = part,
-                ))
-            }
-        }
-    }.getOrDefault(emptyList())
 
     internal fun inspectPartition(part: Partition): SlotImageDetails {
         val header = runCatching {

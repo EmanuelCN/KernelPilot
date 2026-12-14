@@ -256,6 +256,45 @@ class SlotImageInspectorTest {
         assertArrayEquals(ramdiskBytes, entries["ramdisk-vendor_kernel_boot_b.cpio"])
     }
 
+    @Test fun exportsExactDtbAcrossBootGenerationsAndRejectsTruncation() = runTest {
+        val blob = ByteBuffer.allocate(72).apply {
+            putInt(0xd00dfeed.toInt()).putInt(72).putInt(56).putInt(72).putInt(40)
+            putInt(17).putInt(16).putInt(0).putInt(0).putInt(16)
+            position(56)
+            putInt(1).putInt(0).putInt(2).putInt(9)
+        }.array()
+        val trees = blob + blob
+        suspend fun check(file: File, name: String) {
+            val part = SlotImageInspector.discoverFileExportables(file, name, name + "_b")
+                .single { it.kind == ComponentKind.DTB }
+            assertEquals("dtb-" + name + "_b.img", part.suggestedFilename)
+            val out = ByteArrayOutputStream()
+            assertEquals(sha256(trees), SlotImageInspector.exportComponent(part, out))
+            assertArrayEquals(trees, out.toByteArray())
+        }
+        val boot = buildBootV2(ByteArray(512), ByteArray(400), "", "")
+        val header = boot.readBytes()
+        ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(24, 1024).putInt(1632, 8).putInt(1648, trees.size)
+        boot.writeBytes(header + ByteArray(8192) + trees)
+        check(boot, "boot")
+        boot.writeBytes(header + ByteArray(8192) + blob)
+        assertEquals(0, SlotImageInspector.discoverFileExportables(boot, "boot", "boot")
+            .count { it.kind == ComponentKind.DTB })
+        for (version in 3..4) {
+            val vendor = buildVendorBoot(version, ByteArray(4100), "")
+            val bytes = vendor.readBytes()
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(2100, trees.size)
+            vendor.writeBytes(bytes + trees + ByteArray(1024))
+            check(vendor, "vendor_boot")
+            check(vendor, "vendor_kernel_boot")
+        }
+        val appended = buildBootV2(ByteArray(65530) + trees, ByteArray(4), "", "")
+        check(appended, "boot")
+        appended.writeBytes(trees + ByteArray(8192))
+        check(appended, "dtb")
+    }
+
     @Test fun scannerFindsBannerSplitAcrossChunks() {
         val bytes = ("prefix\u0000$sampleBanner\u0000suffix").toByteArray()
         val scanner = KernelVersionScanner()

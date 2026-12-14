@@ -670,6 +670,12 @@ private fun BackupRow(
     )
 }
 
+private fun ComponentKind.saveLabel() = when (this) {
+    ComponentKind.KERNEL -> R.string.backup_save_kernel_as
+    ComponentKind.RAMDISK -> R.string.backup_save_ramdisk_as
+    ComponentKind.DTB -> R.string.backup_save_dtb_as
+}
+
 @Composable
 private fun BackupDetails(
     backup: SavedBackup,
@@ -723,10 +729,7 @@ private fun BackupDetails(
                                         ) {
                                             Icon(Icons.Rounded.FileDownload, null, Modifier.size(16.dp))
                                             Text(
-                                                stringResource(
-                                                    if (component.kind == ComponentKind.KERNEL) R.string.backup_save_kernel_as
-                                                    else R.string.backup_save_ramdisk_as,
-                                                ),
+                                                stringResource(component.kind.saveLabel()),
                                                 Modifier.padding(start = Space.xs),
                                             )
                                         }
@@ -741,14 +744,15 @@ private fun BackupDetails(
                 item("saved-components-heading") {
                     ToolSectionHeading(
                         stringResource(R.string.backup_export_components),
-                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.s),
+                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.l, bottom = Space.s),
                     )
                 }
                 itemsIndexed(backup.set.components, key = { _, c -> "comp-${c.filename}" }) { index, component ->
                     val file = remember(backup.dir.path, component.filename) {
                         runCatching { flasher.backupComponentFile(backup.dir, component) }.getOrNull()
                     }
-                    val kind = if (component.kind == "kernel") ComponentKind.KERNEL else ComponentKind.RAMDISK
+                    val kind = ComponentKind.entries.firstOrNull { it.name.equals(component.kind, ignoreCase = true) }
+                        ?: return@itemsIndexed
                     val compression = CompressionFormat.entries.firstOrNull { it.label == component.compression }
                         ?: CompressionFormat.NONE
                     val exportable = file?.takeIf { it.isFile }?.let {
@@ -779,10 +783,7 @@ private fun BackupDetails(
                                     ) {
                                         Icon(Icons.Rounded.FileDownload, null, Modifier.size(16.dp))
                                         Text(
-                                            stringResource(
-                                                if (kind == ComponentKind.KERNEL) R.string.backup_save_kernel_as
-                                                else R.string.backup_save_ramdisk_as,
-                                            ),
+                                            stringResource(kind.saveLabel()),
                                             Modifier.padding(start = Space.xs),
                                         )
                                     }

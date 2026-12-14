@@ -223,7 +223,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
     add(tools, R.string.documentation, KernelConfigDocs, R.string.nav_flasher, keywords = "kernel configuration documentation schema")
     add(tools, R.string.flash_generate_config, SchemaGenerator, R.string.nav_flasher, summary = R.string.flash_generate_summary)
     rows(tools, Flasher, R.string.nav_flasher, R.string.flash_import_config, R.string.flash_show_live_log, R.string.show_help)
-    add(tools, R.string.backup_create_title, CreateBackup, R.string.nav_backups, keywords = "create boot partition backup")
+    add(tools, R.string.backup_create_title, CreateBackup, R.string.nav_backups, keywords = "create boot partition backup kernel ramdisk dtb device tree blob")
 }.entries
 
 internal suspend fun AppGraph.hardwareSearchEntries(

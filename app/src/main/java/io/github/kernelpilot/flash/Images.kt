@@ -46,6 +46,8 @@ data class BootImageLayout(
     val ramdiskOffset: Long,
     val ramdiskSize: Long,
     val cmdline: String,
+    val dtbOffset: Long = 0,
+    val dtbSize: Long = 0,
 )
 
 data class ImageInfo(
@@ -88,14 +90,16 @@ object Images {
      * Android boot images (boot, init_boot: v0..v4) and vendor boot images (vendor_boot,
      * vendor_kernel_boot: v3..v4).
      */
-    fun parseLayout(header: ByteArray, totalSize: Long): BootImageLayout? {
+    fun parseLayout(header: ByteArray, totalSize: Long, legacyDt: Boolean = false): BootImageLayout? {
         if (header.size < 44) return null
         val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         fun u32(off: Int) = if (header.size >= off + 4) bb.getInt(off).toLong() and 0xffffffffL else 0L
         val magic8 = header.copyOfRange(0, 8).decodeToString()
         return when (magic8) {
             "ANDROID!" -> {
-                val ver = u32(40).toInt()
+                // Early mkbootimg used the header_version field for the device tree size.
+                val oldSize = if (legacyDt && u32(40) > 4) u32(40) else 0L
+                val ver = if (oldSize > 0) 0 else u32(40).toInt()
                 if (ver !in 0..4) return null
                 val kernel = u32(8)
                 val ramdisk = if (ver >= 3) u32(12) else u32(16)
@@ -125,7 +129,12 @@ object Images {
                     ramdisk > 0 -> ImageKind.RECOVERY_RAMDISK
                     else -> ImageKind.UNKNOWN
                 }
-                BootImageLayout(kind, ver, pageSize, kernelOffset, kernel, ramdiskOffset, ramdisk, cmdline)
+                val dtbSize = if (ver == 2) u32(1648) else oldSize
+                val dtbOffset = ramdiskOffset + align(ramdisk, pageSize) + align(u32(24), pageSize) +
+                    if (ver == 2) align(u32(1632), pageSize) else 0L
+                if (oldSize > 0 && dtbOffset + oldSize > totalSize) return null
+                BootImageLayout(kind, ver, pageSize, kernelOffset, kernel, ramdiskOffset, ramdisk, cmdline,
+                    dtbOffset, dtbSize)
             }
             "VNDRBOOT" -> {
                 val ver = u32(8).toInt()
@@ -138,7 +147,8 @@ object Images {
                 val headerSize = u32(2096).takeIf { it >= 2112L } ?: defaultHeaderSize
                 val ramdiskOffset = align(headerSize, pageSize)
                 if (ramdisk > 0 && ramdiskOffset + ramdisk > totalSize) return null
-                BootImageLayout(ImageKind.VENDOR_BOOT, ver, pageSize, 0L, 0L, ramdiskOffset, ramdisk, cmdline)
+                BootImageLayout(ImageKind.VENDOR_BOOT, ver, pageSize, 0L, 0L, ramdiskOffset, ramdisk, cmdline,
+                    ramdiskOffset + align(ramdisk, pageSize), u32(2100))
             }
             else -> null
         }

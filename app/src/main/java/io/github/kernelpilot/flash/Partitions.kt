@@ -33,7 +33,7 @@ data class PartitionLayout(
 object Partitions {
     val KERNEL_PARTS = listOf("boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery")
     /** Readable for backup, never flashed by this app (verified boot settings). */
-    val BACKUP_ONLY = setOf("vbmeta", "vbmeta_system")
+    val BACKUP_ONLY = setOf("vbmeta", "vbmeta_system", "dtb")
 
     fun prop(name: String): String = runCatching {
         ProcessBuilder("getprop", name).start().inputStream.bufferedReader().readText().trim()
@@ -41,12 +41,14 @@ object Partitions {
 
     suspend fun discover(priv: Privileged): PartitionLayout? = withContext(Dispatchers.IO) {
         if (!priv.ensure()) return@withContext null
-        val slot = prop("ro.boot.slot_suffix")
+        val slot = prop("ro.boot.slot_suffix").ifEmpty {
+            prop("ro.boot.slot").takeIf { it == "a" || it == "b" }?.let { "_$it" }.orEmpty()
+        }
         val ab = slot.isNotEmpty() || prop("ro.build.ab_update") == "true"
         val vab = prop("ro.virtual_ab.enabled") == "true"
         val slots = if (ab) listOf("_a", "_b") else listOf("")
         val names = (KERNEL_PARTS + BACKUP_ONLY).flatMap { name -> slots.map { name + it } } +
-            listOf("recovery").takeIf { ab }.orEmpty()
+            listOf("recovery", "dtb").takeIf { ab }.orEmpty()
         val boot = q("boot$slot")
         val result = onLane(Lane.DISCOVERY) {
             priv.run("""

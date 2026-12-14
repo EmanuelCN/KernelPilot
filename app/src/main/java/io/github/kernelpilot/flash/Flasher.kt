@@ -190,7 +190,7 @@ class Flasher(private val context: Context, private val priv: Privileged) {
             val savedComponents = components.map { component ->
                 val dest = File(pending, component.suggestedFilename)
                 require(dest.canonicalFile.parentFile == pending.canonicalFile)
-                val kindName = if (component.kind == ComponentKind.KERNEL) "kernel" else "ramdisk"
+                val kindName = component.kind.name.lowercase()
                 log.add("Extracting ${component.fullName} $kindName (${component.size / 1_048_576} MiB)…")
                 val sha = dest.outputStream().use { out ->
                     SlotImageInspector.exportComponent(component, out) { progress ->

@@ -1520,7 +1520,9 @@
     <string name="slot_cmdline">Cmdline</string>
     <string name="slot_cmdline_empty">Empty</string>
     <string name="slot_value_unavailable">Unavailable</string>
-    <string name="backup_export_components">Kernel &amp; ramdisk</string>
+    <string name="backup_export_components">Kernel, ramdisk &amp; DTB</string>
+    <string name="slot_section_dtb">DTB</string>
+    <string name="backup_save_dtb_as">Save DTB as…</string>
     <string name="backup_export_loading">Reading partition headers…</string>
     <string name="backup_save_as">Save as…</string>
     <string name="backup_save_kernel_as">Save kernel as…</string>

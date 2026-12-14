@@ -168,7 +168,7 @@ fun CreateBackupScreen() {
         }
     }
     val visibleComponents = componentsBySlot[exportSlot].orEmpty()
-    val allDiscoveredComponents = componentsBySlot.values.flatten()
+    val allDiscoveredComponents = componentsBySlot.values.flatten().distinctBy { it.selectionKey() }
     val selected = remember(all, selectedNames) { all.filter { it.fullName in selectedNames } }
     val selectedComponents = remember(allDiscoveredComponents, selectedComponentKeys) {
         allDiscoveredComponents.filter { it.selectionKey() in selectedComponentKeys }
@@ -232,7 +232,7 @@ fun CreateBackupScreen() {
         if (items.size == 1) {
             exportSingleLauncher.launch(items.single().suggestedFilename)
         } else {
-            val base = name.trim().ifEmpty { "kernel-ramdisk" }.replace('/', '_').replace('\\', '_')
+            val base = name.trim().ifEmpty { "boot-components" }.replace('/', '_').replace('\\', '_')
             exportZipLauncher.launch("$base.zip")
         }
     }
@@ -300,7 +300,7 @@ fun CreateBackupScreen() {
                 item("kernel-ramdisk-heading") {
                     ToolSectionHeading(
                         stringResource(R.string.backup_export_components),
-                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.s),
+                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.l, bottom = Space.s),
                     )
                 }
                 if (loadingComponents && visibleComponents.isEmpty()) {
@@ -316,8 +316,11 @@ fun CreateBackupScreen() {
                         val key = component.selectionKey()
                         val partLabel = if (slots.size > 1) component.partitionName else component.fullName
                         val kindLabel = stringResource(
-                            if (component.kind == ComponentKind.KERNEL) R.string.slot_section_kernel
-                            else R.string.slot_section_ramdisk,
+                            when (component.kind) {
+                                ComponentKind.KERNEL -> R.string.slot_section_kernel
+                                ComponentKind.RAMDISK -> R.string.slot_section_ramdisk
+                                ComponentKind.DTB -> R.string.slot_section_dtb
+                            },
                         )
                         BackupPartitionRow(
                             index, visibleComponents.size,
