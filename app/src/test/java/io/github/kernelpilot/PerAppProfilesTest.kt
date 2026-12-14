@@ -8,6 +8,7 @@ import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.TunableRepository
 import io.github.kernelpilot.kernel.XiaomiThermalProfiles
 import io.github.kernelpilot.profiles.ProfileApplier
+import io.github.kernelpilot.profiles.ProfileControls
 import io.github.kernelpilot.ui.screens.saveProfile
 import java.nio.file.Files
 import kotlinx.coroutines.test.runTest
@@ -17,6 +18,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PerAppProfilesTest {
+    @Test fun kernelSettingsResolveOnlyTheirHardwareGroup() {
+        assertEquals(ProfileControls.CPU, ProfileControls.forId("cpu.policy0.max"))
+        assertEquals(ProfileControls.CPU, ProfileControls.forId("cpu.7.online"))
+        assertEquals(ProfileControls.GPU, ProfileControls.forId("gpu.min"))
+        assertEquals(ProfileControls.GPU, ProfileControls.forId("mtk.ged.floor"))
+    }
+
     @Test fun oldProfilesKeepTheirAssignmentsWhenRenamedOrCopied() {
         val original = AppJson.decodeFromString<ProfilesConfig>(
             """{"profiles":[{"name":"Gaming","kernel":{"cpu.7.online":"0"},"special":{"refreshRateHz":60.0}}],"assignments":{"game.app":"Gaming"}}""",

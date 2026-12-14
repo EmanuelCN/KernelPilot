@@ -86,8 +86,16 @@ internal class CustomTunablesViewModel : ViewModel() {
     private val _notices = Channel<CustomTunableNotice>(Channel.BUFFERED)
     val notices = _notices.receiveAsFlow()
 
-    suspend fun refresh() = onLane(Lane.DISCOVERY) {
-        graph.custom.value.items.filterNot { it.imported }.forEach { review(it.path) }
+    suspend fun refresh() = onLane(Lane.CUSTOM) {
+        val paths = graph.custom.value.items.filterNot { it.imported }.map { it.path }.filter(::validCustomPath)
+        for (chunk in paths.chunked(32)) {
+            val resolved = graph.io.canonicalPaths(chunk)
+            for (path in chunk) probes.withLock {
+                if (graph.custom.value.items.none { it.path == path && !it.imported }) return@withLock
+                val node = resolved[path]?.takeIf(::validCustomPath)?.let { inspect(path, it) }
+                if (graph.custom.value.items.any { it.path == path && !it.imported }) cache(path, node)
+            }
+        }
     }
 
     suspend fun review(path: String) = onLane(Lane.INTERACTIVE) {

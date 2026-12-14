@@ -67,6 +67,19 @@ private class FakeSessions(@Volatile var granted: Boolean, @Volatile var suVisib
 }
 
 class PrivilegedTest {
+    @Test fun customReadsShareAnIsolatedWorker() = runBlocking {
+        val sessions = FakeSessions(granted = true)
+        val root = LibsuPrivileged(sessions)
+        assertTrue(root.ensure())
+        val kernel = io.github.kernelpilot.core.io.KernelIo(root)
+        onLane(Lane.CUSTOM) {
+            repeat(3) { kernel.readManual("/sys/module/example/parameters/foo", checkMode = true) }
+        }
+        assertEquals(3, sessions.dedicated.single().ran.size)
+        kernel.readUnverified("/sys/module/example/parameters/foo")
+        assertEquals(2, sessions.dedicated.size)
+    }
+
 
     @Test fun shortReadTimeoutNeverKillsALongOperation() = runBlocking {
         val s = FakeSessions(granted = true)

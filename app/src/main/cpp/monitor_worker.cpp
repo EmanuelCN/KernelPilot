@@ -193,10 +193,56 @@ bool readPlan(std::vector<Node>& plan, uint64_t deadline, std::array<char, 16384
     }
     return send(kEnd);
 }
+
+// One discovery command, using the same per-file records as KernelIo.rootRead.
+// This never shares the monitor's file descriptors or its request queue.
+int readSettings(int count, char** paths, bool bounded, bool noLinks) {
+    std::array<char, 16384> buffer;
+    for (int i = 0; i < count; ++i) {
+        const char* path = paths[i];
+        const std::string_view name(path);
+        if ((name.compare(0, 5, "/sys/") && name.compare(0, 6, "/proc/") &&
+             name.compare(0, 5, "/dev/")) || name.find("/../") != name.npos) continue;
+        struct stat info{};
+        if ((noLinks ? lstat(path, &info) : stat(path, &info)) != 0 || !S_ISREG(info.st_mode)) continue;
+        // Flush the path before entering the driver so timeout attribution still works.
+        std::string header = "\x1e" + std::string(path) + "\x1f" +
+                             (access(path, W_OK) == 0 ? "W" : "R") + "\x1f\n";
+        if (!transfer(STDOUT_FILENO, header.data(), header.size(), true)) return 1;
+        const int fd = open(path, O_RDONLY | O_CLOEXEC | (noLinks ? O_NOFOLLOW : 0));
+        bool failed = fd < 0;
+        if (!failed) {
+            size_t remaining = bounded ? 4097 : SIZE_MAX;
+            while (remaining) {
+                const auto n = read(fd, buffer.data(), remaining < buffer.size() ? remaining : buffer.size());
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) {
+                    failed = n < 0;
+                    break;
+                }
+                if (!transfer(STDOUT_FILENO, buffer.data(), n, true)) {
+                    close(fd);
+                    return 1;
+                }
+                remaining -= n;
+            }
+            close(fd);
+        }
+        char error = '\x15';
+        if (failed && !transfer(STDOUT_FILENO, &error, 1, true)) return 1;
+        char end[] = "\n\x1d\n";
+        if (!transfer(STDOUT_FILENO, end, sizeof(end) - 1, true)) return 1;
+    }
+    return 0;
+}
 }  // namespace
 
-int main() {
-    if (geteuid() != 0 || !send(kHello)) return 1;
+int main(int argc, char** argv) {
+    if (geteuid() != 0) return 1;
+    if (argc >= 5 && std::string_view(argv[1]) == "--settings") {
+        return readSettings(argc - 4, argv + 4, argv[2][0] == '1', argv[3][0] == '1');
+    }
+    if (!send(kHello)) return 1;
     std::array<std::vector<Node>, kPlans> plans;
     std::array<char, 16384> buffer;
     pollfd input{STDIN_FILENO, POLLIN, 0};

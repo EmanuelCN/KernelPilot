@@ -67,7 +67,7 @@ enum class RootState {
  * Root shell lanes. Each lane has its own persistent shell, so expensive settings discovery can
  * never queue monitoring behind it, and a user's write never waits behind either.
  */
-enum class Lane { MONITOR, DISCOVERY, INTERACTIVE, FPS }
+enum class Lane { MONITOR, DISCOVERY, INTERACTIVE, FPS, CUSTOM }
 
 /** Selects the [Lane] for root commands issued in this coroutine; [Lane.MONITOR] when absent. */
 class ShellLane(val lane: Lane) : AbstractCoroutineContextElement(Key) {

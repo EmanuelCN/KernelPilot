@@ -17,12 +17,14 @@ import io.github.kernelpilot.ui.SectionCache
 
 /** The configurator and foreground service share discovery plans, with live values read on demand. */
 internal enum class ProfileControls {
-    KERNEL, BUS, THERMAL, IO;
+    CPU, GPU, BUS, THERMAL, IO;
 
     private val cacheKey get() = "profile:controls:$name"
 
     fun cached(graph: AppGraph, rooted: Boolean): List<Tunable>? =
-        graph.sections[cacheKey]?.takeIf { it.rooted == rooted }?.items
+        graph.sections[cacheKey]?.takeIf {
+            it.rooted == rooted && it.checkedAt >= 0 && SystemClock.elapsedRealtime() - it.checkedAt in 0 until 2500L
+        }?.items
 
     suspend fun load(graph: AppGraph, rooted: Boolean): List<Tunable> = refresh(graph, rooted, readValues = true).items
 
@@ -37,7 +39,7 @@ internal enum class ProfileControls {
                 val plan = graph.sections[cacheKey]?.takeIf {
                     it.rooted == rooted && it.identity == identity && now - it.at in 0 until SectionCache.MAX_AGE_MS
                 }
-                if (plan != null && (!readValues || now - plan.checkedAt in 0 until 2500L)) return@load plan
+                if (plan != null && (!readValues || plan.checkedAt >= 0 && now - plan.checkedAt in 0 until 2500L)) return@load plan
                 graph.io.batch {
                     var specs = plan?.specs ?: discover(graph)
                     var items = if (readValues) graph.tunables.load(specs) else emptyList()
@@ -58,12 +60,11 @@ internal enum class ProfileControls {
         }
 
     private suspend fun discover(graph: AppGraph): List<TunableSpec> = when (this) {
-        KERNEL -> {
+        CPU -> {
             val topology = graph.topology()
-            val nodes = graph.monitor.gpuNodes()
-            val gpu = Gpu.controlSpecs(graph.io, nodes).filter { isGpu(it.id) }
-            topology.clusters.flatMap(Cpu::freqSpecs) + gpu + Cpu.hotplugSpecs(graph.io, topology)
+            topology.clusters.flatMap(Cpu::freqSpecs) + Cpu.hotplugSpecs(graph.io, topology)
         }
+        GPU -> Gpu.controlSpecs(graph.io, graph.monitor.gpuNodes()).filter { isGpu(it.id) }
         BUS -> Bus.specs(graph.io, graph.monitor.busNodes()).filter { it.kind == ValueKind.FREQ }
         THERMAL -> listOfNotNull(XiaomiThermalProfiles.profileSpec(graph.io))
         IO -> Block.profileSchedulerSpecs(graph.io)
@@ -80,7 +81,8 @@ internal enum class ProfileControls {
         fun forId(id: String): ProfileControls? = when {
             id == XiaomiThermalProfiles.tunableId -> THERMAL
             Block.isSchedulerId(id) -> IO
-            kernelId.matches(id) || isGpu(id) -> KERNEL
+            kernelId.matches(id) -> CPU
+            isGpu(id) -> GPU
             else -> null
         }
     }

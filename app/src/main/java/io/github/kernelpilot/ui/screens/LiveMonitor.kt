@@ -878,7 +878,7 @@ private fun <T> SharedFlow<T?>.collectReading(): State<MonitorReading<T>?> {
 internal fun <T> SharedFlow<T>.collectMonitorSample(): State<T?> =
     collectMonitorSample(remember(this) { replayCache.lastOrNull() })
 
-/** Keep the sampling subscription while the entry is STARTED. Publish only once it owns the UI. */
+/** Show the first sample during entry, then hold ongoing updates until the menu is resumed. */
 @Composable
 private fun <T> Flow<T>.collectMonitorSample(initial: T): State<T> {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -892,7 +892,7 @@ private fun <T> Flow<T>.collectMonitorSample(initial: T): State<T> {
             try {
                 collect { sample ->
                     latest = sample
-                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) value = sample
+                    if (value == null || lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) value = sample
                 }
             } finally {
                 lifecycle.removeObserver(resume)

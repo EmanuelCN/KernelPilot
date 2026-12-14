@@ -46,7 +46,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Surface
@@ -70,7 +69,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Format
@@ -91,6 +90,7 @@ import io.github.kernelpilot.ui.components.AppSheet
 import io.github.kernelpilot.ui.components.IconAction
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.components.fadeOnEntry
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
@@ -111,9 +111,9 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
     var slotImagesCache by remember { mutableStateOf<Map<BootSlot, List<SlotImageDetails>>>(emptyMap()) }
     var inspectingSlot by remember { mutableStateOf<BootSlot?>(null) }
 
-    LifecycleResumeEffect(Unit) {
+    LifecycleStartEffect(Unit) {
         scope.launch { graph.bootSlots.refresh() }
-        onPauseOrDispose {}
+        onStopOrDispose {}
     }
 
     var lastRoot by remember { mutableStateOf(rootState) }
@@ -151,7 +151,7 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
 
     FlashSection(R.string.boot_slots, trailing = runningTrailing)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().fadeOnEntry(),
         shape = MaterialTheme.shapes.large,
         color = colors.surfaceContainerLow,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
@@ -220,10 +220,6 @@ internal fun BootSlotsSection(flashRunning: Boolean) {
                         )
                     }
                 }
-            }
-
-            if (switching || (state.loading && state.runningSlot == null && state.restriction == null)) {
-                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             }
 
             state.restriction?.let { restriction ->
@@ -490,7 +486,6 @@ private fun BootSlotSwitchSheet(
     }
 
     val colors = MaterialTheme.colorScheme
-    val motionScheme = MaterialTheme.motionScheme
     val nextKnown = state.nextBootAvailability == NextBootAvailability.KNOWN
     val selectedInfo = state.info(selectedSlot)
     val isAlreadyNext = nextKnown && state.nextBootSlot == selectedSlot
@@ -667,14 +662,6 @@ private fun BootSlotSwitchSheet(
             }
 
             InlineHint(Icons.Rounded.Security, stringResource(R.string.boot_slot_safety_note))
-
-            AnimatedVisibility(
-                visible = switching,
-                enter = fadeIn(motionScheme.fastEffectsSpec()),
-                exit = fadeOut(motionScheme.fastEffectsSpec()),
-            ) {
-                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-            }
 
             error?.let { message ->
                 SheetBanner(
@@ -944,18 +931,10 @@ private fun SlotImagesDetailsSection(
         }
         when {
             !rootGranted -> InlineHint(Icons.Rounded.Lock, stringResource(R.string.slot_images_needs_root))
-            loading -> {
-                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                Text(
-                    text = stringResource(R.string.slot_images_loading, slot.letter),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
             images == null -> Unit
-            images.isEmpty() -> InlineHint(Icons.Rounded.Info, stringResource(R.string.slot_images_unavailable, slot.letter))
-            else -> images.forEach { image ->
-                SlotImageCard(image, copy)
+            else -> Column(Modifier.fadeOnEntry(), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                if (images.isEmpty()) InlineHint(Icons.Rounded.Info, stringResource(R.string.slot_images_unavailable, slot.letter))
+                else images.forEach { image -> SlotImageCard(image, copy) }
             }
         }
     }

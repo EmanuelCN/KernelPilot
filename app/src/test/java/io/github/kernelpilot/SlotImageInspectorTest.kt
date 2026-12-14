@@ -4,6 +4,7 @@ import io.github.kernelpilot.flash.ComponentKind
 import io.github.kernelpilot.flash.CompressionFormat
 import io.github.kernelpilot.flash.Images
 import io.github.kernelpilot.flash.KernelVersionScanner
+import io.github.kernelpilot.flash.Partitions
 import io.github.kernelpilot.flash.SlotImageInspector
 import io.github.kernelpilot.flash.hex
 import kotlinx.coroutines.test.runTest
@@ -19,6 +20,33 @@ import java.security.MessageDigest
 import java.util.zip.GZIPOutputStream
 
 class SlotImageInspectorTest {
+    @Test fun partitionSizesStayPairedWhenBulkReadIsIncomplete() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("by-name").toFile()
+        try {
+            for (name in listOf("boot", "vendor_boot", "dtb")) File(dir, name).createNewFile()
+            for ((id, sectors) in mapOf("sda1" to 10L, "sda2" to 10_000_000L)) {
+                File(dir, id).mkdir()
+                File(dir, "$id/size").writeText("$sectors\n")
+            }
+            for (reply in listOf("echo sda1 sda2 sda3", "echo sda1 sda3", "return 1")) {
+                val shell = HostShell { command ->
+                    """
+                    readlink() { $reply; }
+                    blockdev() {
+                        case "$2" in */boot) echo 5120;; */vendor_boot) echo 5120000000;; */dtb) echo 9;; esac
+                    }
+                    ${command.replace("/dev/block/by-name", dir.absolutePath).replace("/sys/class/block", dir.absolutePath)}
+                    """.trimIndent()
+                }
+                val layout = requireNotNull(Partitions.discover(shell))
+                assertEquals(mapOf("boot" to 5120L, "vendor_boot" to 5120000000L, "dtb" to 9L),
+                    layout.partitions.associate { it.name to it.size })
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private val sampleBanner =
         "Linux version 6.1.75-android14-11-g1234abcd (build-user@build-host) " +
             "(Android (10087095) clang version 17.0.2, LLD 17.0.2) #1 SMP PREEMPT Tue Mar 19 10:22:31 UTC 2024"

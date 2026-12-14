@@ -1,6 +1,9 @@
 package io.github.kernelpilot
 
+import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.io.NativeMonitor
+import io.github.kernelpilot.core.shell.Lane
+import io.github.kernelpilot.core.shell.onLane
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,6 +19,33 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class NativeMonitorTest {
+    @Test fun discoveryPreservesValuesAndModesWithoutRetryingAPartialRead() = runBlocking {
+        val paths = listOf("/proc/sys/vm/swappiness", "/proc/sys/vm/dirty_ratio")
+        val shell = HostShell {
+            """printf '\036${paths[0]}\037W\037\n60\n\n\035\n\036${paths[1]}\037R\037\n'; exit 1"""
+        }
+        val kernel = KernelIo(shell, monitorExecutable = File("reader"))
+        onLane(Lane.DISCOVERY) {
+            kernel.batch {
+                assertEquals(mapOf(paths.first() to "60", paths.last() to null),
+                    kernel.readMany(paths, bounded = true, classified = true))
+                assertEquals(setOf(paths.first()), kernel.writable(listOf(paths.first())))
+            }
+        }
+        assertEquals(1, shell.log.size)
+    }
+
+    @Test fun discoveryFallsBackWhenTheReaderCannotStart() = runBlocking {
+        val shell = HostShell {
+            if ("--settings" in it) "exit 126" else """printf '\036/proc/version\037R\037\nLinux\n\035\n'"""
+        }
+        val kernel = KernelIo(shell, monitorExecutable = File("unavailable"))
+        val paths = listOf("/proc/version", "/proc/sys/vm/swappiness")
+        val values = onLane(Lane.DISCOVERY) { kernel.readMany(paths, classified = true) }
+        assertEquals("Linux", values[paths.first()])
+        assertEquals(2, shell.log.size)
+    }
+
     @Test fun reusesPlansAndDecodesMultilineValues() = runBlocking {
         var registered = 0
         val process = Worker { input, output ->

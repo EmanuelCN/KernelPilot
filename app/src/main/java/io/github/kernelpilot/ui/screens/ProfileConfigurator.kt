@@ -109,7 +109,6 @@ import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.search.SearchLazyColumn
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -137,8 +136,10 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
 
     private fun cached(): ProfileHardware? {
         val rooted = graph.priv.isRoot
-        val cached = ProfileControls.entries.associateWith { it.cached(graph, rooted) ?: return null }
-        return ProfileHardware(cached, graph.cachedTopology()?.possible.orEmpty())
+        val groups = buildMap {
+            for (group in ProfileControls.entries) group.cached(graph, rooted)?.let { put(group, it) }
+        }
+        return if (groups.isEmpty()) null else ProfileHardware(groups, graph.cachedTopology()?.possible.orEmpty())
     }
 
     init {
@@ -146,17 +147,22 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
             graph.priv.ensure()
             graph.priv.state.map { it == RootState.GRANTED }.distinctUntilChanged().collectLatest { rooted ->
                 if (!rooted) current.value = null
-                hardware.value = cached() ?: hardware.value?.takeIf { rooted }
+                hardware.value = cached()
                 coroutineScope {
+                    // Show each group when ready. A slow vendor probe need not hold up CPU controls.
+                    for (group in ProfileControls.entries) launch {
+                        val controls = group.load(graph, rooted)
+                        if (graph.priv.isRoot == rooted) hardware.update { previous ->
+                            ProfileHardware(previous?.groups.orEmpty() + (group to controls),
+                                graph.cachedTopology()?.possible.orEmpty())
+                        }
+                    }
                     launch { display.value = graph.displayRates.profileDisplay() }
                     launch {
                         loadingDevice.value = rooted && current.value == null
                         if (rooted) current.value = SpecialSettings.read(graph.priv)
                         loadingDevice.value = false
                     }
-                    val groups = ProfileControls.entries.associateWith { group -> async { group.load(graph, rooted) } }
-                    val controls = groups.mapValues { (_, result) -> result.await() }
-                    hardware.value = ProfileHardware(controls, graph.cachedTopology()?.possible.orEmpty())
                 }
             }
         }
@@ -205,7 +211,7 @@ internal fun ProfileConfigurator(
     val settings = deviceSettings(special, current, display)
     val hw = hardware
     val unavailable = remember(hw, kernel, model.imported) {
-        if (hw == null) emptyList()
+        if (hw == null || hw.groups.size != ProfileControls.entries.size) emptyList()
         else if (!model.imported) (kernel.keys - hw.ids).sorted()
         else {
             val available = hw.groups.values.flatten().associateBy { it.spec.id }
@@ -214,11 +220,12 @@ internal fun ProfileConfigurator(
             }.keys.sorted()
         }
     }
-    val main = hw?.groups?.get(ProfileControls.KERNEL).orEmpty()
+    val main = hw?.groups?.get(ProfileControls.CPU).orEmpty()
+    val gpu = hw?.groups?.get(ProfileControls.GPU).orEmpty()
+    val kernelReady = hw != null && ProfileControls.CPU in hw.groups && ProfileControls.GPU in hw.groups
     val clusters = remember(main) {
-        main.filterNot { it.isCore || ProfileControls.isGpu(it.spec.id) }.groupBy { it.spec.id.substringBeforeLast('.') }
+        main.filterNot { it.isCore }.groupBy { it.spec.id.substringBeforeLast('.') }
     }
-    val gpu = remember(main) { main.filter { ProfileControls.isGpu(it.spec.id) } }
     val cores = remember(main) { main.filter { it.isCore }.associateBy { it.spec.id.substringAfter("cpu.").substringBefore('.').toInt() } }
     val bottom = LocalToolbarClearance.current
     val colors = MaterialTheme.colorScheme
@@ -253,9 +260,13 @@ internal fun ProfileConfigurator(
                     picker = ProfilePicker.Device(setting)
                 }
             }
-            item("kernel") { ProfileSection(R.string.profile_kernel, main.count { !it.isCore && it.spec.id in kernel }) }
-            if (hw == null) item("loading") { ProfileMessage(stringResource(R.string.profile_loading_controls)) }
-            if (hw != null && clusters.isEmpty() && gpu.isEmpty()) item("no-kernel") { ProfileMessage(stringResource(R.string.profile_no_controls)) }
+            item("kernel", contentType = "heading") {
+                ProfileSection(R.string.profile_kernel,
+                    main.count { !it.isCore && it.spec.id in kernel } + gpu.count { it.spec.id in kernel })
+            }
+            if (kernelReady && clusters.isEmpty() && gpu.isEmpty()) item("no-kernel", contentType = "message") {
+                ProfileMessage(stringResource(R.string.profile_no_controls))
+            }
             clusters.forEach { (key, controls) ->
                 item(key, contentType = "cluster") {
                     HardwarePanel(controls.first().spec.group, controls, kernel, key in expanded, {
@@ -267,6 +278,9 @@ internal fun ProfileConfigurator(
                 HardwarePanel(stringResource(R.string.gpu), gpu, kernel, "gpu" in expanded, {
                     expanded = ArrayList(if ("gpu" in expanded) expanded - "gpu" else expanded + "gpu")
                 }, ::pick)
+            }
+            if (!kernelReady) item("loading", contentType = "message") {
+                ProfileMessage(stringResource(R.string.profile_loading_controls))
             }
             if (cores.isNotEmpty() && hw != null) {
                 item("cores-heading") { ProfileSection(R.string.cpu_cores, cores.values.count { it.spec.id in kernel }) }

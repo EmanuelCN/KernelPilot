@@ -181,6 +181,15 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, topPadding: Dp =
     )
 }
 
+@Composable
+internal fun Modifier.fadeOnEntry(): Modifier {
+    if (LocalReducedMotion.current) return this
+    val opacity = remember { Animatable(0f) }
+    val scheme = MaterialTheme.motionScheme
+    LaunchedEffect(opacity, scheme) { opacity.animateTo(1f, scheme.defaultEffectsSpec()) }
+    return graphicsLayer { alpha = opacity.value }
+}
+
 /** Keep the measured content in place and reveal it only on its initial resolution. */
 @Composable
 internal fun Modifier.revealInitialValue(waiting: Boolean): Modifier {

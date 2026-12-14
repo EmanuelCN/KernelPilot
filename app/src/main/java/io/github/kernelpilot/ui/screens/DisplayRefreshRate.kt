@@ -39,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
@@ -75,7 +74,6 @@ import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
 import io.github.kernelpilot.ui.components.section
-import io.github.kernelpilot.ui.nav.LocalMenuSettled
 import io.github.kernelpilot.ui.search.SearchCategory
 import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
@@ -84,7 +82,6 @@ import java.text.NumberFormat
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -98,13 +95,11 @@ private val previewMotionScale = object : MotionDurationScale {
 }
 
 @Composable
-internal fun DisplayRefreshRateTab(pad: PaddingValues, previewActive: Boolean) {
+internal fun DisplayRefreshRateTab(pad: PaddingValues, visible: Boolean, previewActive: Boolean) {
     val app = graph
     val context = LocalContext.current
     val resources = LocalResources.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val menuSettled = LocalMenuSettled.current
-    val visible by menuSettled
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     val displayManager = remember(context) { context.getSystemService(DisplayManager::class.java) }
@@ -142,11 +137,8 @@ internal fun DisplayRefreshRateTab(pad: PaddingValues, previewActive: Boolean) {
             app.displayRates.refreshPolicy(hasRoot)
         }
     }
-    LaunchedEffect(hasRoot, active?.width, active?.height, menuSettled) {
-        panelInfo = if (hasRoot) {
-            snapshotFlow { menuSettled.value }.first { it }
-            app.displayRates.panelInfo()
-        } else DisplayPanelInfo()
+    LaunchedEffect(hasRoot, active?.width, active?.height, visible) {
+        if (visible) panelInfo = if (hasRoot) app.displayRates.panelInfo() else DisplayPanelInfo()
     }
     val highest = modes.lastOrNull()?.rate
     val configuredRate = highest?.let { current?.limitAt(it) }

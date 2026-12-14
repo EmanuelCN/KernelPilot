@@ -103,7 +103,6 @@ import io.github.kernelpilot.ui.components.TunableEditorSheet
 import io.github.kernelpilot.ui.customKernelRoots
 import io.github.kernelpilot.ui.listKernelFiles
 import io.github.kernelpilot.ui.nav.HideFloatingNavigation
-import io.github.kernelpilot.ui.nav.LocalMenuSettled
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.search.SearchLazyColumn
@@ -111,13 +110,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun CustomTab(padding: PaddingValues) {
+internal fun CustomTab(padding: PaddingValues, selected: Boolean) {
     val vm = viewModel<CustomTunablesViewModel>(key = "custom")
     val registry by graph.custom.state.collectAsStateWithLifecycle()
     val nodes by vm.nodes.collectAsStateWithLifecycle()
     val boot by graph.boot.state.collectAsStateWithLifecycle()
     val root by graph.priv.state.collectAsStateWithLifecycle()
-    val settled by LocalMenuSettled.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -127,9 +125,9 @@ internal fun CustomTab(padding: PaddingValues) {
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     val registered = registry.items
 
-    LaunchedEffect(vm, root, settled, lifecycle) {
-        if (settled && root != RootState.UNKNOWN && root != RootState.CHECKING) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refresh() }
+    LaunchedEffect(vm, root, selected, lifecycle) {
+        if (selected && root != RootState.UNKNOWN && root != RootState.CHECKING) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.refresh() }
         }
     }
     val undoLabel = stringResource(R.string.custom_undo)

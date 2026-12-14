@@ -286,6 +286,13 @@ internal data class DisplayRatePolicy(
     }
 }
 
+/** Read only the requested UI fields back through the shell, with one query per settings table.
+ * Keep write snapshots on individual gets so an incomplete list cannot affect a restore. */
+internal fun settingsQuery(command: String, table: String, fields: Map<String, String>): String {
+    val filter = fields.entries.joinToString(";") { (key, alias) -> "s/^$key=/$alias=/p" }
+    return "{ $command list $table && echo __kp_ok; } | sed -n " + q("$filter;/^__kp_ok$/p")
+}
+
 internal class DisplayRateController(
     private val root: Privileged,
     private val settings: Settings,
@@ -300,7 +307,7 @@ internal class DisplayRateController(
     @Volatile private var cachedHints: OemDisplayHints? = null
 
     suspend fun refreshPolicy(hasRoot: Boolean) = lock.withLock {
-        val privileged = if (hasRoot) readSystemPolicy()?.policy else null
+        val privileged = if (hasRoot) readMenuPolicy() ?: readSystemPolicy()?.policy else null
         lastPolicy.value = privileged ?: withContext(Dispatchers.IO) {
             runCatching {
                 val resolver = context.contentResolver
@@ -593,6 +600,21 @@ internal class DisplayRateController(
         return "$width $height $hz"
     }
 
+    private suspend fun readMenuPolicy(): DisplayRatePolicy? = onLane(Lane.INTERACTIVE) {
+        val tables = OemSettingKey.entries.groupBy { it.table }
+        val script = tables.entries.joinToString("; ") { (table, keys) ->
+            val fields = keys.associateTo(linkedMapOf()) { it.key to it.tag }
+            if (table == "system") {
+                fields[minKey] = "min"
+                fields[peakKey] = "peak"
+            }
+            settingsQuery(settingsCommand, table, fields)
+        }
+        val result = root.run(script, timeoutMs = 3_500)
+        if (!result.ok || result.out.count { it == "__kp_ok" } != tables.size) return@onLane null
+        parsePolicy(result.out, missing = "null")
+    }
+
     private suspend fun readSystemPolicy(): SystemPolicy? = onLane(Lane.INTERACTIVE) {
         read(settingsCommand)?.let { return@onLane SystemPolicy(settingsCommand, it) }
         val currentUser = root.run("am get-current-user", timeoutMs = 3_000)
@@ -613,18 +635,22 @@ internal class DisplayRateController(
             timeoutMs = 3_500,
         )
         if (!result.ok) return@onLane null
-        val values = result.out.mapNotNull { line ->
+        parsePolicy(result.out)
+    }
+
+    private fun parsePolicy(lines: List<String>, missing: String? = null): DisplayRatePolicy? {
+        val values = lines.mapNotNull { line ->
             val eq = line.indexOf('=')
             if (eq > 0) line.substring(0, eq) to line.substring(eq + 1).trim() else null
         }.toMap()
-        val min = values["min"] ?: return@onLane null
-        val peak = values["peak"] ?: return@onLane null
+        val min = values["min"] ?: missing ?: return null
+        val peak = values["peak"] ?: missing ?: return null
         val oem = LinkedHashMap<OemSettingKey, String>()
         for (entry in OemSettingKey.entries) {
             val raw = values[entry.tag]
             if (!raw.isNullOrEmpty() && raw != "null") oem[entry] = raw
         }
-        DisplayRatePolicy.parse(listOf(min, peak), oem)
+        return DisplayRatePolicy.parse(listOf(min, peak), oem)
     }
 
     private suspend fun write(command: String, before: DisplayRatePolicy, target: DisplayRatePolicy): Boolean = onLane(Lane.INTERACTIVE) {

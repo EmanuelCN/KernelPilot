@@ -13,6 +13,7 @@ import io.github.kernelpilot.data.AppProfile
 import io.github.kernelpilot.data.DisplayRateController
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.SpecialParams
+import io.github.kernelpilot.data.settingsQuery
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.core.io.WriteOutcome
@@ -62,8 +63,12 @@ object SpecialSettings {
                 "echo bri_auto=\$(settings get system screen_brightness_mode); echo bri=\$(settings get system screen_brightness)",
             timeoutMs = 15_000,
         )
+        return parseSnapshot(r.out)
+    }
+
+    private fun parseSnapshot(lines: List<String>): Map<String, String> {
         val out = HashMap<String, String>()
-        for (l in r.out) {
+        for (l in lines) {
             val k = l.substringBefore('=', ""); if (k.isEmpty()) continue
             val v = l.substringAfter('=').trim()
             // wm: "Physical size: 1080x2400" and, when set, "Override size: 720x1600".
@@ -75,7 +80,15 @@ object SpecialSettings {
 
     /** Current values for the profile editor. */
     suspend fun read(priv: Privileged): SpecialParams {
-        val s = snapshot(priv)
+        val reads = listOf(
+            settingsQuery("settings", "global", mapOf("wifi_on" to "wifi", "low_power" to "saver")),
+            settingsQuery("settings", "secure", mapOf("location_mode" to "loc")),
+            settingsQuery("settings", "system", mapOf("user_rotation" to "rot", "screen_brightness" to "bri")),
+        )
+        val result = priv.run(reads.joinToString("; ") +
+            "; wm size | sed 's/^/size=/'; wm density | sed 's/^/density=/'", timeoutMs = 15_000)
+        val s = if (result.ok && result.out.count { it == "__kp_ok" } == reads.size) parseSnapshot(result.out)
+            else snapshot(priv)
         return SpecialParams(
             wifi = s["wifi"]?.toIntOrNull()?.let { it != 0 },
             batterySaver = s["saver"]?.toIntOrNull()?.let { it == 1 },

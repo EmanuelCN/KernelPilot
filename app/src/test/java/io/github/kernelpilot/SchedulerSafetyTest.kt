@@ -40,6 +40,25 @@ class SchedulerSafetyTest {
     private val k = FakeKernel()
     @After fun tearDown() { k.cleanup() }
 
+    @Test fun customRefreshReadsValueAndWriteModeTogether() = runBlocking {
+        val shell = HostShell()
+        val repo = TunableRepository(k.io(shell))
+        val path = "/sys/module/example/parameters/foo"
+        val spec = TunableSpec("custom:$path", path, "foo", ValueKind.TEXT, "Custom", deferred = true)
+        onLane(Lane.CUSTOM) {
+            k.file(path, "42")
+            val item = repo.loadManual(spec, requireWriteMode = true).first!!
+            assertEquals("42", item.value)
+            assertEquals(Availability.WRITABLE, item.availability)
+            assertEquals(1, shell.log.size)
+            k.file(path, "17", writable = false)
+            val locked = repo.loadManual(spec, requireWriteMode = true).first!!
+            assertEquals("17", locked.value)
+            assertEquals(Availability.READ_ONLY, locked.availability)
+            assertEquals(2, shell.log.size)
+        }
+    }
+
     private val blocker = "/sys/module/mi_schedule/parameters/stuck_control"
 
     @Test fun metisAndMigtDiagnosticsNeverOpenTheirHandlers() = runBlocking {

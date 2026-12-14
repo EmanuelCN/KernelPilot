@@ -66,11 +66,30 @@ object Partitions {
                     kp_find_partitions ${'$'}(find /dev/block/platform -maxdepth 4 -type d -name by-name 2>/dev/null)
                 if [ -n "${'$'}kp_dir" ]; then
                     echo "${'$'}kp_dir"
-                    for name in ${names.joinToString(" ")}; do
-                        if [ -e "${'$'}kp_dir/${'$'}name" ]; then
-                            echo "${'$'}name ${'$'}(blockdev --getsize64 "${'$'}kp_dir/${'$'}name" 2>/dev/null)"
-                        fi
-                    done
+                    kp_sizes() (
+                        names=""
+                        for name in ${names.joinToString(" ")}; do
+                            [ -e "${'$'}kp_dir/${'$'}name" ] || continue
+                            names="${'$'}names ${'$'}name"
+                            set -- "${'$'}@" "${'$'}kp_dir/${'$'}name"
+                        done
+                        [ "${'$'}#" -gt 0 ] || return
+                        # Resolve links together. Never pair a partial result with partition names.
+                        count=${'$'}#
+                        paths=${'$'}(readlink -f "${'$'}@" 2>/dev/null) || paths=""
+                        set -- ${'$'}paths
+                        [ "${'$'}#" = "${'$'}count" ] || set --
+                        for name in ${'$'}names; do
+                            if [ "${'$'}#" -gt 0 ] &&
+                                read -r sectors 2>/dev/null < "/sys/class/block/${'$'}{1##*/}/size"; then
+                                echo "${'$'}name sectors:${'$'}sectors"
+                            else
+                                echo "${'$'}name ${'$'}(blockdev --getsize64 "${'$'}kp_dir/${'$'}name" 2>/dev/null)"
+                            fi
+                            if [ "${'$'}#" -gt 0 ]; then shift; fi
+                        done
+                    )
+                    kp_sizes
                 fi
                 true
             """.trimIndent())
@@ -78,7 +97,11 @@ object Partitions {
         if (!result.ok) return@withContext null
         val dir = result.out.firstOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext null
         val parts = result.out.drop(1).mapNotNull { line ->
-            val (full, size) = line.trim().split(' ').let { it[0] to it.getOrNull(1)?.toLongOrNull() }
+            val full = line.substringBefore(' ')
+            val raw = line.substringAfter(' ', "").trim()
+            // Kernel block sizes are in 512-byte sectors. Android shell arithmetic can be 32-bit.
+            val size = if (raw.startsWith("sectors:")) raw.substringAfter(':').toLongOrNull()?.times(512L)
+                else raw.toLongOrNull()
             val s = slots.firstOrNull { it.isNotEmpty() && full.endsWith(it) } ?: ""
             size?.takeIf { it > 0 }?.let { Partition(full.removeSuffix(s), s, "$dir/$full", it) }
         }

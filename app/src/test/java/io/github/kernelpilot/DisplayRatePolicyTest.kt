@@ -7,6 +7,8 @@ import io.github.kernelpilot.data.DisplayRatePolicy
 import io.github.kernelpilot.data.OemDisplayHints
 import io.github.kernelpilot.data.OemDisplayRates
 import io.github.kernelpilot.data.OemSettingKey
+import io.github.kernelpilot.data.settingsQuery
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,6 +16,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DisplayRatePolicyTest {
+    @Test fun settingsMenuReadsOnlyRequestedKeysAndDetectsFailedTables() = runTest {
+        val script = settingsQuery("settings --user current", "system",
+            mapOf("min_refresh_rate" to "min", "peak_refresh_rate" to "peak"))
+        val shell = HostShell {
+            "settings() { echo min_refresh_rate=Infinity; echo unrelated=123; echo peak_refresh_rate=120.0; }; $it"
+        }
+        assertEquals(listOf("min=Infinity", "peak=120.0", "__kp_ok"), shell.run(script).out)
+        assertTrue(HostShell { "settings() { return 1; }; $it" }.run(script).out.isEmpty())
+    }
+
     @Test fun acceptsAospInfinityAndPreservesNumericDeviceDefaults() {
         val policy = DisplayRatePolicy.parse(listOf(" Infinity ", "-1.0"))
         assertEquals(DisplayRatePolicy("Infinity", "-1.0"), policy)

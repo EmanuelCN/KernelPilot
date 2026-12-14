@@ -3,6 +3,7 @@ package io.github.kernelpilot.core.io
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.Privileged
 import io.github.kernelpilot.core.shell.onLane
+import io.github.kernelpilot.core.shell.ShellLane
 import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.core.shell.SHELL_PRINT_LINE
 import io.github.kernelpilot.core.shell.q
@@ -60,6 +61,7 @@ class KernelIo(
 
     private val shellTextPaths = TEXT_READ_PATHS.joinToString("|") { "*MIRBSD*:${q(prefix)}$it" }
 
+    private val settingsReader = monitorExecutable?.takeIf { prefix.isEmpty() }?.let { q(it.absolutePath) }
     private val nativeMonitor = monitorExecutable?.takeIf { prefix.isEmpty() }?.let {
         NativeMonitor(it, { priv.isRoot })
     }
@@ -258,7 +260,7 @@ class KernelIo(
             val pending = ordinary.toMutableList()
             repeat(2) {
                 if (pending.isEmpty()) return@repeat
-                val batch = rootRead(pending.joinToString(" ") { q(prefix + it) }, bounded = bounded, rejectLinks = classified)
+                val batch = readPaths(pending, bounded, classified)
                 values.putAll(batch.records)
                 if (batch.complete) pending.forEach { values.putIfAbsent(it, false to null) }
                 val index = pending.indexOf(batch.interruptedPath ?: batch.lastCompletedPath)
@@ -410,6 +412,26 @@ class KernelIo(
     private data class BatchRead(val records: Map<String, Pair<Boolean, String?>>, val complete: Boolean,
         val timedOut: Boolean = false, val interruptedPath: String? = null, val lastCompletedPath: String? = null)
 
+    /** Avoid a process per attribute when discovering a menu. Guarded probes stay one per journal entry. */
+    private suspend fun readPaths(paths: List<String>, bounded: Boolean, rejectLinks: Boolean): BatchRead {
+        val operands = paths.joinToString(" ") { q(prefix + it) }
+        if (coroutineContext[ShellLane]?.lane != Lane.DISCOVERY)
+            return rootRead(operands, bounded = bounded, rejectLinks = rejectLinks)
+        // The block scheduler ABI is a single line. Use the same builtin as Block.schedulerValues.
+        if (paths.all { it.startsWith("/sys/block/") && it.endsWith("/queue/scheduler") }) {
+            return rootRead(operands, bounded = bounded, singleLine = true, rejectLinks = rejectLinks)
+        }
+        if (settingsReader != null && paths.size > 1 && operands.length < 32_768 &&
+            paths.all { it.startsWith("/sys/") || it.startsWith("/proc/") || it.startsWith("/dev/") }) {
+            val command = "$settingsReader --settings " + (if (bounded) "1 " else "0 ") +
+                (if (rejectLinks) "1 " else "0 ") + operands
+            val result = priv.run(command, timeoutMs = readTimeoutMs)
+            // Only fall back on launch failure. Never retry a partially executed or timed-out read.
+            if (result.code <= 0 || result.out.isNotEmpty()) return decodeBatch(result, bounded)
+        }
+        return rootRead(operands, bounded = bounded, rejectLinks = rejectLinks)
+    }
+
     private suspend fun rootRead(
         operands: String, exclude: Set<String> = emptySet(), bounded: Boolean = false, singleLine: Boolean = false,
         rejectLinks: Boolean = false, skipPaths: List<String> = emptyList(), journalPath: String? = null,
@@ -469,39 +491,53 @@ class KernelIo(
         return BatchRead(records, r.ok && !unfinished, r.code == ShellResult.TIMEOUT, path, lastCompleted)
     }
 
-    /** One explicit, bounded read on a private shell, with a durable in-flight record. */
-    suspend fun readUnverified(path: String): Pair<String?, ReadIssue?> = withContext(Dispatchers.IO) {
-        if (NodePolicy.access(path) == NodePolicy.Access.NEVER) return@withContext null to ReadIssue.INVALID
-        if (!priv.isRoot) return@withContext null to ReadIssue.PERMISSION
-        if (!manualRead.tryLock()) return@withContext null to ReadIssue.IO
+    suspend fun readUnverified(path: String): Pair<String?, ReadIssue?> =
+        readManual(path).let { it.value to it.issue }
+
+    internal data class ManualRead(val value: String? = null, val issue: ReadIssue? = null, val writable: Boolean = false)
+
+    /** One bounded read per journal entry. Only the custom list has its own reusable, isolated shell. */
+    internal suspend fun readManual(path: String, checkMode: Boolean = false): ManualRead = withContext(Dispatchers.IO) {
+        if (NodePolicy.access(path) == NodePolicy.Access.NEVER) return@withContext ManualRead(issue = ReadIssue.INVALID)
+        if (!priv.isRoot) return@withContext ManualRead(issue = ReadIssue.PERMISSION)
+        if (!manualRead.tryLock()) return@withContext ManualRead(issue = ReadIssue.IO)
+        var writable = false
         val r = try {
             val operand = q(prefix + path)
             val marker = "\u001E"
-            val script = "[ -f $operand ] && [ ! -L $operand ] && " +
-                "printf '%s\\n' '$marker' && head -c ${TUNABLE_LIMIT + 1} $operand"
-            priv.runGuarded(script, unverifiedTimeoutMs, dedicated = true) { execute ->
+            val mode = if (checkMode) """if [ -w $operand ]; then stat -c '%a' $operand || echo -; else echo -; fi; """ else ""
+            val script = "[ -f $operand ] && [ ! -L $operand ] && { $mode" +
+                "printf '%s\\n' '$marker' && head -c ${TUNABLE_LIMIT + 1} $operand; }"
+            val privateWorker = coroutineContext[ShellLane]?.lane == Lane.CUSTOM
+            priv.runGuarded(script, unverifiedTimeoutMs, dedicated = !privateWorker) { execute ->
                 guard.journaled(listOf(path)) {
                     val result = execute()
-                    val started = result.out.firstOrNull() == marker
+                    val markerIndex = if (checkMode) 1 else 0
+                    val started = result.out.getOrNull(markerIndex) == marker
+                    if (started && checkMode) writable = hasWriteBits(result.out.first())
                     if (result.code == ShellResult.TIMEOUT && started) guard.quarantine(listOf(path), "Kernel read timed out")
                     if (result.ok && started) {
                         guard.release(path)
                         interrupted.remove(path)
                     }
-                    if (started) result.copy(out = result.out.drop(1)) else if (result.code == ShellResult.TIMEOUT)
-                        result.copy(code = ShellResult.BUSY) else result
+                    when {
+                        started -> result.copy(out = result.out.drop(markerIndex + 1))
+                        result.code == ShellResult.TIMEOUT -> result.copy(code = ShellResult.BUSY)
+                        result.ok -> result.copy(code = ShellResult.SHELL_EXIT)
+                        else -> result
+                    }
                 }
             }
         } catch (_: IOException) {
-            return@withContext null to ReadIssue.IO
+            return@withContext ManualRead(issue = ReadIssue.IO)
         } finally {
             manualRead.unlock()
         }
         when {
-            r.code == ShellResult.TIMEOUT -> null to ReadIssue.STUCK
-            !r.ok -> null to if (r.error.contains("denied", true)) ReadIssue.PERMISSION else ReadIssue.IO
-            r.text.length > TUNABLE_LIMIT -> null to ReadIssue.INVALID
-            else -> r.text.trim() to null
+            r.code == ShellResult.TIMEOUT -> ManualRead(issue = ReadIssue.STUCK)
+            !r.ok -> ManualRead(issue = if (r.error.contains("denied", true)) ReadIssue.PERMISSION else ReadIssue.IO)
+            r.text.length > TUNABLE_LIMIT -> ManualRead(issue = ReadIssue.INVALID)
+            else -> ManualRead(r.text.trim(), writable = writable)
         }
     }
 
@@ -531,12 +567,14 @@ class KernelIo(
         return out
     }
 
+    private fun hasWriteBits(mode: String) = (mode.trim().toIntOrNull(8) ?: 0) and 0b010_010_010 != 0
+
     /** A root access check can succeed on an attribute with no write method or write mode. */
     internal suspend fun writableFile(path: String): Boolean {
         val operand = q(file(path).path)
         val mode = priv.run("[ ! -L $operand ] && [ -f $operand ] && [ -w $operand ] && stat -L -c '%a' $operand")
-            .takeIf { it.ok }?.text?.trim()?.toIntOrNull(8) ?: return false
-        return mode and 0b010_010_010 != 0
+            .takeIf { it.ok }?.text ?: return false
+        return hasWriteBits(mode)
     }
 
     /** Lists a directory's entry names (not paths). Empty when missing. */

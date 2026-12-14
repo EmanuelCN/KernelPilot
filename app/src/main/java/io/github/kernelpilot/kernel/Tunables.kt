@@ -228,12 +228,12 @@ class TunableRepository(val io: KernelIo) {
     }
 
     suspend fun loadManual(spec: TunableSpec, requireWriteMode: Boolean = false): Pair<Tunable?, ReadIssue?> {
-        val (raw, issue) = io.readUnverified(spec.path)
+        val (raw, issue, modeWritable) = io.readManual(spec.path, checkMode = requireWriteMode)
         val item = raw?.let {
             val choices = spec.choicesPath?.let { path -> io.readUnverified(path).first }
             val readOnly = spec.readOnly || it.contains('\n') ||
                 (Gpu.isKgslPopp(spec.path) && !Gpu.poppWritable(io, spec.path))
-            val writable = !readOnly && if (requireWriteMode) io.writableFile(spec.path) else spec.path in io.writable(listOf(spec.path))
+            val writable = !readOnly && if (requireWriteMode) modeWritable else spec.path in io.writable(listOf(spec.path))
             build(spec.copy(deferred = false, allowBoot = spec.allowBoot && NodePolicy.allowsBoot(spec.path),
                 readOnly = readOnly), it, choices, writable)
         }

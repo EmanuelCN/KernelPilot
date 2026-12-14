@@ -94,13 +94,15 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
                     }
                     KernelPage.SCHEDULER -> SchedulerTab(inner)
                     KernelPage.MISC -> MiscTab(inner)
-                    KernelPage.DISPLAY -> {
+                    else -> {
+                        // Start foreground reads during entry, never for a neighboring page being composed.
                         val transition = LocalNavAnimatedContentScope.current.transition
-                        val previewActive = pager.currentPage == page &&
-                            transition.targetState == EnterExitState.Visible
-                        DisplayRefreshRateTab(inner, previewActive)
+                        val visible = transition.targetState == EnterExitState.Visible
+                        val selected = visible && pager.settledPage == page
+                        if (kernelTabs[page].first == KernelPage.DISPLAY) {
+                            DisplayRefreshRateTab(inner, selected, visible && pager.currentPage == page)
+                        } else CustomTab(inner, selected)
                     }
-                    else -> CustomTab(inner)
                 }
             }
         }

@@ -49,7 +49,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -114,7 +113,7 @@ fun ProfilesScreen() {
     val pageMotion = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val scope = rememberCoroutineScope()
     val editor = viewModel<ProfileEditorModel>(key = "profile:new") { ProfileEditorModel(null) }
-    val apps = viewModel { ProfileAppsModel() }
+    val apps = viewModel { ProfileAppsModel().apply { load() } }
     val newProfileList = rememberLazyListState()
     ScreenScaffold(belowBar = { ExpressiveTabs(pager, profileTabs) }) { pad ->
         HorizontalPager(pager, Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize(), key = { it }) { page ->
@@ -214,7 +213,6 @@ private fun ApplyTab(model: ProfileAppsModel) {
     var filter by rememberSaveable { mutableStateOf(AssignmentFilter.ALL) }
     var picking by remember { mutableStateOf<ProfileApp?>(null) }
     val apps by model.apps.collectAsStateWithLifecycle()
-    LaunchedEffect(model) { model.load() }
     val shown = remember(apps, query, filter, cfg.assignments) {
         val search = query.trim()
         apps.orEmpty().filter {
