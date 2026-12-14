@@ -77,6 +77,7 @@ import io.github.kernelpilot.flash.SlotImageInspector
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.AppSheet
+import io.github.kernelpilot.ui.components.CenterEmptyListItem
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.LocalSnackbar
@@ -320,6 +321,7 @@ fun BackupsScreen() {
     SubmenuScaffold { pad ->
         LazyColumn(
             Modifier.fillMaxSize(),
+            verticalArrangement = if (saved.isEmpty() && legacy.isEmpty()) CenterEmptyListItem else Arrangement.Top,
             contentPadding = PaddingValues(top = pad.calculateTopPadding() + Space.m, bottom = pad.calculateBottomPadding() + Space.l),
         ) {
             item("heading") {
@@ -386,9 +388,9 @@ fun BackupsScreen() {
                     }
                 }
             }
-            if (library == null) item("loading") { Loading(Modifier.size(64.dp)) }
-            else if (saved.isEmpty()) item("empty") {
-                EmptyState(Icons.Rounded.Inventory2, stringResource(R.string.no_backups), Modifier.padding(top = Space.s), compact = true)
+            if (library == null) item("loading") { Loading() }
+            else if (saved.isEmpty() && legacy.isEmpty()) item("empty") {
+                EmptyState(Icons.Rounded.Inventory2, stringResource(R.string.no_backups), compact = true)
             }
             if (saved.isNotEmpty()) {
                 item("summary") { BackupSummary(saved.size, storage) }
