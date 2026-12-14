@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -305,10 +307,13 @@ internal fun FloatingNavigation(
         }
     }
 
+    // safeDrawing also includes the IME, which would lift the dock above the keyboard.
+    val dockInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
         if (updateAvailable && !visible) {
             val openUpdate = LocalOpenAppUpdate.current
-            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            Box(Modifier.windowInsetsPadding(dockInsets)
                 .padding(start = Space.gutter, end = Space.gutter, bottom = toolbarHeight + toolbarBottomMargin + Space.s)
                 .widthIn(max = 440.dp).fillMaxWidth()) {
                 ExtendedFloatingActionButton(
@@ -343,7 +348,7 @@ internal fun FloatingNavigation(
                 .clickable(indication = null, interactionSource = null, onClickLabel = closeLabel, onClick = close)
                 .semantics { hideFromAccessibility() })
         }
-        Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+        Box(Modifier.windowInsetsPadding(dockInsets)
             .padding(start = Space.gutter, end = Space.gutter, bottom = toolbarBottomMargin)) {
             Surface(
                 modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()

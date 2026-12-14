@@ -186,8 +186,8 @@ internal fun AppShell(
     val density = LocalDensity.current
     val keyboard = WindowInsets.ime.getBottom(density) > 0
     val navigationBlockers = remember { mutableIntStateOf(0) }
-    val toolbarHiddenByModal = navigationBlockers.intValue > 0
-    val hideFloatingNavigation = keyboard || toolbarHiddenByModal
+    // The IME covers the dock. Keep it composed at its normal window position throughout.
+    val hideFloatingNavigation = navigationBlockers.intValue > 0
     val appRelease by graph.appUpdates.release.collectAsStateWithLifecycle()
     val showUpdateButton by remember { graph.settings.flow(Settings.showAppUpdateButton) }
         .collectAsStateWithLifecycle(graph.settingsSnapshot.value?.get(Settings.showAppUpdateButton.key)
@@ -195,9 +195,9 @@ internal fun AppShell(
     val updateAvailable = showUpdateButton && appRelease != null
     val systemNavBottom = WindowInsets.navigationBars.getBottom(density)
     // Keep the content behind a modal in place while the keyboard changes the activity insets.
-    val clearance = if (keyboard && !toolbarHiddenByModal) 0.dp else toolbarClearance + with(density) { systemNavBottom.toDp() }
-    LaunchedEffect(hideFloatingNavigation) {
-        if (hideFloatingNavigation) panel.snapTo(NavigationExpansion.Collapsed)
+    val clearance = if (keyboard && !hideFloatingNavigation) 0.dp else toolbarClearance + with(density) { systemNavBottom.toDp() }
+    LaunchedEffect(keyboard, hideFloatingNavigation) {
+        if (keyboard || hideFloatingNavigation) panel.snapTo(NavigationExpansion.Collapsed)
     }
 
     var returningFromCard by remember { mutableStateOf<NavKey?>(null) }
@@ -359,7 +359,7 @@ internal fun AppShell(
                 LocalNavigate provides navigate,
                 LocalSharedScope provides this,
                 LocalDashboardContainer provides dashboardContainer,
-                LocalToolbarClearance provides if (updateAvailable && !hideFloatingNavigation) {
+                LocalToolbarClearance provides if (updateAvailable && !hideFloatingNavigation && !keyboard) {
                     clearance + updateButtonClearance
                 } else clearance,
                 LocalFloatingNavigationBlockers provides navigationBlockers,
