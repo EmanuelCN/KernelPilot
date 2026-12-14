@@ -35,7 +35,7 @@ internal fun decodePreference(pref: Pref<*>, tagged: String): Any? {
         Settings.startPage -> value in startPages.keys
         Settings.floatingShortcut -> floatingShortcuts.any { it.id == value }
         // 4, 6 and 8 are legacy aliases handled by MonitorPage.
-        Settings.liveMonitorStartTab -> value is Int && value in 0..11
+        Settings.liveMonitorStartTab -> value is Int && value in 0..12
         Settings.refreshMs, Settings.procSampleMs -> value is Long && value in 500L..10_000L
         Settings.procMax -> value is Int && value in 5..200
         Settings.bootDelaySec -> value is Int && value in 0..300

@@ -1,6 +1,7 @@
 package io.github.kernelpilot
 
 import io.github.kernelpilot.core.parse.Parse
+import io.github.kernelpilot.monitor.KernelLogStream
 import io.github.kernelpilot.ui.screens.findKernelLogMatches
 import io.github.kernelpilot.ui.screens.kernelLogErrors
 import io.github.kernelpilot.ui.screens.kernelLogFilename
@@ -15,8 +16,22 @@ import org.junit.Test
 class KernelLogSearchTest {
     private fun row(seq: Long, message: String) = Parse.KmsgRecord(seq, 0, 6, message)
 
+    @Test fun logcatResumesWithoutLosingSameMillisecondRecords() {
+        val cursor = KernelLogStream.LogcatCursor(emptyList())
+        val prefix = "12-14 08:15:39.123  1234  2345 "
+        val error = prefix + "E Tag     : error"
+        val rows = listOf(error, error, prefix + "W App     : warning").mapNotNull(cursor::parse)
+        assertEquals(3, rows.size)
+        assertEquals(rows.take(2), kernelLogErrors(rows))
+        val resumed = KernelLogStream.LogcatCursor(rows)
+        val next = (rows.map { it.message } + error + "--------- beginning of main").mapNotNull(resumed::parse)
+        assertEquals(4L, next.single().seq)
+        assertEquals(error, next.single().message)
+    }
+
     @Test fun exportFilenameUsesDayWeekdayAnd24HourTime() {
         val timestamp = GregorianCalendar(2026, Calendar.OCTOBER, 20, 20, 1).time
+        assertEquals("LOGCAT-ERRORS-20-Tue-20:01.txt", kernelLogFilename(timestamp, errorsOnly = true, logcat = true))
         assertEquals("DMESG-20-Tue-20:01.txt", kernelLogFilename(timestamp))
         assertEquals("DMESG-ERRORS-20-Tue-20:01.txt", kernelLogFilename(timestamp, errorsOnly = true))
     }

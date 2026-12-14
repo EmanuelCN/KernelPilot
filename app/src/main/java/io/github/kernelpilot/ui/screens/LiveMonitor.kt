@@ -167,7 +167,8 @@ internal enum class MonitorPage(val label: Int, val preferenceId: Int) {
     DRAM_IO(R.string.tab_dram_io, 7),
     WAKES(R.string.tab_wakelocks, 9),
     SENSORS(R.string.tab_thermal, 10),
-    LOG(R.string.tab_kernel_log, 11);
+    LOG(R.string.tab_kernel_log, 11),
+    LOGCAT(R.string.tab_logcat, 12);
 
     companion object {
         fun fromPreference(id: Int): MonitorPage = when (id) {
@@ -206,8 +207,8 @@ fun LiveMonitorScreen(
             onPerfMonOpened()
         }
     }
-    val logPage = MonitorPage.LOG.ordinal
-    val kernelLog = rememberKernelLogSession(pager.targetPage == logPage)
+    val kernelLog = rememberKernelLogSession(pager.targetPage == MonitorPage.LOG.ordinal)
+    val logcat = rememberKernelLogSession(pager.targetPage == MonitorPage.LOGCAT.ordinal, logcat = true)
     ScreenScaffold(
         modifier = modifier, belowBar = {
             ExpressiveTabs(pager, pages.map { it.label })
@@ -231,6 +232,7 @@ fun LiveMonitorScreen(
                     toggleCompact(Settings.monitorSensorsCompact)
                 }
                 MonitorPage.LOG -> KernelLogTab(kernelLog, pager.settledPage == page && pager.currentPage == page)
+                MonitorPage.LOGCAT -> KernelLogTab(logcat, pager.settledPage == page && pager.currentPage == page)
             }
         }
     }

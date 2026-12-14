@@ -134,7 +134,7 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
         keywords = "cpu temperature fahrenheit celsius")
 
     for (page in MonitorPage.entries) {
-        if (page in listOf(MonitorPage.CPU_STATS, MonitorPage.DRAM_IO, MonitorPage.WAKES, MonitorPage.SENSORS, MonitorPage.LOG)) continue
+        if (page in listOf(MonitorPage.CPU_STATS, MonitorPage.DRAM_IO, MonitorPage.WAKES, MonitorPage.SENSORS, MonitorPage.LOG, MonitorPage.LOGCAT)) continue
         add(live, page.label, LiveMonitor, R.string.live_monitor, tab = page.preferenceId,
             aliases = when (page) {
                 MonitorPage.PERFMON -> "performance monitor"
@@ -269,6 +269,8 @@ internal suspend fun AppGraph.hardwareSearchEntries(
             add(SearchCategory.TOOLS, R.string.modules_filters, KernelModules, R.string.nav_kernel_modules, anchor = "module_filters",
                 keywords = "module dependencies references unload")
             page(MonitorPage.LOG)
+            add(live, R.string.tab_logcat, LiveMonitor, R.string.live_monitor, tab = MonitorPage.LOGCAT.preferenceId,
+                aliases = "log cat", keywords = "android system app logs crash errors")
             component(R.string.comp_fps, "frames per second frame rate display overlay", aliases = "fps")
         }
         if (topology.clusters.isNotEmpty()) {

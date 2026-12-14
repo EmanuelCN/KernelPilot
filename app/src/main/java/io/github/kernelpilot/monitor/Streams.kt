@@ -117,7 +117,9 @@ object KernelLogStream {
                         if (initial && watermark != null && event.values.any { it.timeUs >= watermark }) {
                             publish()
                         } else if (initial) {
-                            deadline = TimeSource.Monotonic.markNow() + idleLimitMs.milliseconds
+                            if (throughUs == null && deadline?.hasPassedNow() == true) publish()
+                            else if (throughUs != null || deadline == null)
+                                deadline = TimeSource.Monotonic.markNow() + idleLimitMs.milliseconds
                         } else if (pending.isNotEmpty()) {
                             if (deadline == null) deadline = TimeSource.Monotonic.markNow() + LIVE_BATCH_MS.milliseconds
                             if (deadline?.hasPassedNow() == true) publish()
@@ -128,14 +130,52 @@ object KernelLogStream {
         }
     }
 
-    private fun records(): Flow<Event> = callbackFlow {
+    internal fun logcatBatches(history: List<Parse.KmsgRecord>): Flow<Batch> = flow<Event> {
+        val cursor = LogcatCursor(history)
+        emit(Event.History(null))
+        records(cursor).collect { emit(it) }
+    }.let { batchRecords(it, history.lastOrNull()?.seq) }.flowOn(Dispatchers.IO)
+
+    // -T resumes inclusively. Several lines (including identical stack frames) can share a millisecond.
+    internal class LogcatCursor(history: List<Parse.KmsgRecord>) {
+        private var sequence = history.lastOrNull()?.seq ?: 0L
+        private val stamp = history.lastOrNull()?.message?.take(18)
+        private val replay = history.asReversed().asSequence().takeWhile { it.message.startsWith(stamp.orEmpty()) }
+            .groupingBy { it.message }.eachCount().toMutableMap()
+        val command = "exec logcat -v threadtime" + if (stamp == null) "" else " -T " + q(stamp)
+
+        fun parse(line: String): Parse.KmsgRecord? {
+            val match = prefix.find(line) ?: return null
+            if (stamp != null && line.startsWith(stamp)) {
+                val count = replay[line] ?: 0
+                if (count > 0) {
+                    replay[line] = count - 1
+                    return null
+                }
+            } else if (replay.isNotEmpty()) replay.clear()
+            val priority = when (match.groupValues[1]) {
+                "F", "A" -> 2
+                "E" -> 3
+                "W" -> 4
+                "I" -> 6
+                else -> 7
+            }
+            return Parse.KmsgRecord(++sequence, -1, priority, line)
+        }
+
+        companion object {
+            private val prefix = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\s+\d+\s+\d+\s+([VDIWEFA])\s""")
+        }
+    }
+
+    private fun records(logcat: LogcatCursor? = null): Flow<Event> = callbackFlow {
         val p = try {
-            ProcessBuilder("su", "-c", logCommand).redirectErrorStream(true).start()
+            ProcessBuilder("su", "-c", logcat?.command ?: logCommand).redirectErrorStream(true).start()
         } catch (e: java.io.IOException) {
             close(e)
             return@callbackFlow
         }
-        val reader = thread(name = "kmsg", isDaemon = true) {
+        val reader = thread(name = if (logcat != null) "logcat" else "kmsg", isDaemon = true) {
             try {
                 p.inputStream.bufferedReader().use { input ->
                     var lastError: String? = null
@@ -143,11 +183,11 @@ object KernelLogStream {
                     var pending = ArrayList<Parse.KmsgRecord>(READ_BATCH_SIZE)
                     while (true) {
                         val line = input.readLine() ?: break
-                        if (line.startsWith(HISTORY_PREFIX)) {
+                        if (logcat == null && line.startsWith(HISTORY_PREFIX)) {
                             throughUs = historyTimeUs(line.removePrefix(HISTORY_PREFIX))
                             if (trySendBlocking(Event.History(throughUs)).isFailure) break
                         } else if (!line.startsWith(" ")) {
-                            val row = Parse.kmsg(line)
+                            val row = if (logcat != null) logcat.parse(line) else Parse.kmsg(line)
                             if (row != null) {
                                 pending.add(row)
                                 val reached = throughUs?.let { row.timeUs >= it } == true
@@ -164,7 +204,7 @@ object KernelLogStream {
                     if (pending.isNotEmpty()) trySendBlocking(Event.Records(pending))
                     val code = p.waitFor()
                     if (code == 0) close()
-                    else close(java.io.IOException(lastError ?: "Kernel log process exited with $code"))
+                    else close(java.io.IOException(lastError ?: "Log process exited with $code"))
                 }
             } catch (e: java.io.IOException) {
                 close(e)

@@ -345,7 +345,7 @@ fun SettingsScreen() {
             item(R.string.home_shortcut_add) {
                 Segment(4, 5, stringResource(R.string.home_shortcut_add), onClick = { choice = SettingsChoice.HOME_SHORTCUT })
             }
-            section(R.string.tab_kernel_log, topPadding = Space.l)
+            section(R.string.log_settings, topPadding = Space.l)
             item(R.string.kernel_log_use_folder) {
                 SettingSwitch(0, 2, R.string.kernel_log_use_folder, value(Settings.kernelLogUseFolder) && logFolder != null,
                     { on ->

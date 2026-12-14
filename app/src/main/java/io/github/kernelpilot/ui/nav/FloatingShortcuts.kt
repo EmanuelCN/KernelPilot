@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
@@ -73,6 +74,7 @@ internal val floatingShortcuts = buildList {
             MonitorPage.WAKES -> Icons.Rounded.Bedtime
             MonitorPage.SENSORS -> Icons.Rounded.Thermostat
             MonitorPage.LOG -> Icons.Rounded.Description
+            MonitorPage.LOGCAT -> Icons.Rounded.Terminal
         }
         add(ShortcutDestination("monitor_${page.preferenceId}", LiveMonitorTab(page.preferenceId), page.label, icon, LiveMonitor))
     }

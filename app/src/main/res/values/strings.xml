@@ -226,6 +226,14 @@
     <string name="hardware_min_freq">Hardware min</string>
     <string name="storage_busy">Disk busy</string>
     <string name="hardware_max_freq">Hardware max</string>
+    <string name="tab_logcat">Logcat</string>
+    <string name="log_settings">Kernel log and Logcat</string>
+    <string name="logcat_needs_root">System-wide Logcat needs root.</string>
+    <string name="logcat_unavailable">Could not read Logcat.</string>
+    <string name="logcat_save_failed">Could not save Logcat.</string>
+    <string name="logcat_saved">Logcat saved.</string>
+    <string name="logcat_errors_saved">Logcat errors saved.</string>
+    <string name="logcat_no_errors">No errors in Logcat</string>
     <string name="tab_kernel_log">Kernel log</string>
     <string name="perfmon_window">PerfMon floating window</string>
     <string name="perfmon_window_summary">Live system monitoring in a draggable window on top of other apps</string>

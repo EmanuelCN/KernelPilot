@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,6 +73,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -79,6 +82,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -122,6 +126,7 @@ import kotlin.coroutines.coroutineContext
 
 internal class KernelLogSession(
     val list: LazyListState,
+    val logcat: Boolean,
     private val pausedState: MutableState<Boolean>,
     private val followingState: MutableState<Boolean>,
 ) {
@@ -159,19 +164,20 @@ internal class KernelLogSession(
 }
 
 @Composable
-internal fun rememberKernelLogSession(warm: Boolean): KernelLogSession {
+internal fun rememberKernelLogSession(warm: Boolean, logcat: Boolean = false): KernelLogSession {
     val list = rememberLazyListState()
     val paused = rememberSaveable { mutableStateOf(false) }
     val following = rememberSaveable { mutableStateOf(true) }
-    val session = remember(list, paused, following) { KernelLogSession(list, paused, following) }
+    val session = remember(list, logcat, paused, following) { KernelLogSession(list, logcat, paused, following) }
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(warm, session.paused, root, lifecycle) {
         if (!warm || session.paused || root != RootState.GRANTED) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             session.failed = false
-            KernelLogStream.batches(session.records.lastOrNull()?.seq)
-                .catch { session.failed = true }
+            val stream = if (logcat) KernelLogStream.logcatBatches(session.records.toList())
+                else KernelLogStream.batches(session.records.lastOrNull()?.seq)
+            stream.catch { session.failed = true }
                 .collect(session::publish)
         }
     }
@@ -195,10 +201,11 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
     val app = graph
     val resolver = ctx.contentResolver
     val snackbar = LocalSnackbar.current
-    val saveError = stringResource(R.string.kernel_log_save_failed)
-    val saveSuccess = stringResource(R.string.kernel_log_saved)
-    val saveErrorsSuccess = stringResource(R.string.kernel_log_errors_saved)
-    val noErrorsMessage = stringResource(R.string.kernel_log_no_errors)
+    val logcat = session.logcat
+    val saveError = stringResource(if (logcat) R.string.logcat_save_failed else R.string.kernel_log_save_failed)
+    val saveSuccess = stringResource(if (logcat) R.string.logcat_saved else R.string.kernel_log_saved)
+    val saveErrorsSuccess = stringResource(if (logcat) R.string.logcat_errors_saved else R.string.kernel_log_errors_saved)
+    val noErrorsMessage = stringResource(if (logcat) R.string.logcat_no_errors else R.string.kernel_log_no_errors)
     val folderError = stringResource(R.string.kernel_log_folder_unavailable)
     val root by app.priv.state.collectAsStateWithLifecycle()
     var saving by remember { mutableStateOf(false) }
@@ -233,7 +240,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             scope.launch { snackbar.showSnackbar(noErrorsMessage) }
             return
         }
-        val name = kernelLogFilename(errorsOnly = errorsOnly)
+        val name = kernelLogFilename(errorsOnly = errorsOnly, logcat = logcat)
         val okMessage = if (errorsOnly) saveErrorsSuccess else saveSuccess
         saving = true
         scope.launch {
@@ -265,8 +272,8 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
     }
     if (root != RootState.GRANTED || session.failed) {
         val text = when (root) {
-            RootState.DENIED, RootState.UNAVAILABLE -> R.string.kernel_log_needs_root
-            RootState.GRANTED -> R.string.kernel_log_unavailable
+            RootState.DENIED, RootState.UNAVAILABLE -> if (logcat) R.string.logcat_needs_root else R.string.kernel_log_needs_root
+            RootState.GRANTED -> if (logcat) R.string.logcat_unavailable else R.string.kernel_log_unavailable
             else -> R.string.metric_waiting
         }
         EmptyState(Icons.Rounded.Lock, stringResource(text))
@@ -311,16 +318,22 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         focus.clearFocus()
         jump(sequences[index])
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().imePadding()) {
         Column(Modifier.fillMaxSize()) {
             val motion = motion
             AnimatedVisibility(searching, enter = motion.enterExpand(Alignment.Top), exit = motion.exitCollapse(Alignment.Top)) {
+                val searchFocus = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(searching) {
+                    if (searching && active && searchFocus.requestFocus()) keyboard?.show()
+                }
                 KernelLogSearchBox(
                     query = query,
-                    current = if (matchIndex >= 0) sequences.size - matchIndex else 0,
+                    current = matchIndex.coerceAtLeast(-1) + 1,
                     total = matches?.size,
-                    onPrevious = { stepMatch(older = false) },
-                    onNext = { stepMatch(older = true) },
+                    onPrevious = { stepMatch(older = true) },
+                    onNext = { stepMatch(older = false) },
+                    fieldModifier = Modifier.focusRequester(searchFocus),
                 )
             }
             if (session.loaded) {
@@ -428,11 +441,11 @@ internal fun isKernelLogError(record: Parse.KmsgRecord): Boolean = record.priori
 internal fun kernelLogErrors(records: List<Parse.KmsgRecord>): List<Parse.KmsgRecord> =
     records.filter(::isKernelLogError)
 
-internal fun kernelLogFilename(time: Date = Date(), errorsOnly: Boolean = false): String =
-    SimpleDateFormat(
-        if (errorsOnly) "'DMESG-ERRORS-'dd-EEE-HH:mm'.txt'" else "'DMESG-'dd-EEE-HH:mm'.txt'",
-        Locale.US,
-    ).format(time)
+internal fun kernelLogFilename(time: Date = Date(), errorsOnly: Boolean = false, logcat: Boolean = false): String {
+    val prefix = if (logcat) "LOGCAT" else "DMESG"
+    val suffix = if (errorsOnly) "-ERRORS" else ""
+    return SimpleDateFormat("'$prefix$suffix-'dd-EEE-HH:mm'.txt'", Locale.US).format(time)
+}
 
 private fun saveKernelLog(resolver: ContentResolver, uri: Uri, snapshot: List<Parse.KmsgRecord>): Boolean =
     try {
@@ -479,6 +492,7 @@ private fun KernelLogSearchBox(
     total: Int?,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    fieldModifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val description = stringResource(R.string.search_log)
@@ -490,7 +504,8 @@ private fun KernelLogSearchBox(
             Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             BasicTextField(
                 state = query, lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier.weight(1f).padding(horizontal = Space.s).semantics { contentDescription = description },
+                modifier = fieldModifier.weight(1f).padding(horizontal = Space.s)
+                    .semantics { contentDescription = description },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 decorator = { field ->
@@ -598,6 +613,7 @@ private fun KernelLogRow(record: Parse.KmsgRecord, term: String, selected: Boole
 }
 
 private fun logText(row: Parse.KmsgRecord): String {
+    if (row.timeUs < 0) return row.message // Logcat includes its wall-clock timestamp.
     val fraction = (row.timeUs % 1_000_000).toString().padStart(6, '0')
     return "[${row.timeUs / 1_000_000}.$fraction] ${row.message}"
 }
