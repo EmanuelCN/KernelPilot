@@ -115,6 +115,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -185,6 +186,15 @@ private fun powerProfileCapacity(ctx: Context): Int? = runCatching {
 // The entry outlives Dashboard's composition. Keep its last samples for the first layout
 // on return while letting the shared monitor stop sampling when there are no subscribers.
 private class DashboardModel : ViewModel() {
+    init {
+        // Once per dashboard entry owner. Opening Battery joins this same history read via its mutex.
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!graph.settings.get(Settings.batteryService)) return@launch
+            graph.priv.state.first { it != RootState.UNKNOWN && it != RootState.CHECKING }
+            if (graph.activityVisible.value) graph.batteryUsage.history()
+        }
+    }
+
     private fun <T> kotlinx.coroutines.flow.Flow<T>.retainLatest(graphs: SharedFlow<T>) =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(), graphs.replayCache.lastOrNull())
 

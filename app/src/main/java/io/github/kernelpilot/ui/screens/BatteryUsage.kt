@@ -212,21 +212,36 @@ private fun chargingState(ctx: Context): Flow<Boolean> = callbackFlow {
     awaitClose { ctx.unregisterReceiver(receiver) }
 }.distinctUntilChanged()
 
-private fun usageData(ctx: Context, refreshHistory: Boolean): Flow<UsageData> = flow {
+private fun usageData(ctx: Context, previousChart: UsageData?): Flow<UsageData> = flow {
     val dir = ctx.filesDir
     var android = graph.batteryUsage.cachedHistory()
-    var previous: UsageData? = null
+    var previous = previousChart
     var firstRead = true
     while (true) {
         coroutineScope {
             val battery = BatteryReader.batteryIntent(ctx)?.let(BatteryReader::state)
             val chargingChanged = previous?.let { it.battery?.charging != battery?.charging } == true
-            val refresh = firstRead && refreshHistory || chargingChanged
-            val history = async { if (refresh) graph.batteryUsage.history(maxAgeMs = 0) else graph.batteryUsage.history() }
-            val own = BatteryHistoryStore.read(File(dir, BatteryHistoryStore.FILE)).let { samples ->
-                previous?.own?.takeIf { it == samples } ?: samples
+            val history = async {
+                when {
+                    chargingChanged -> graph.batteryUsage.history(maxAgeMs = 0)
+                    firstRead -> graph.batteryUsage.history(maxAgeMs = 15_000)
+                    else -> graph.batteryUsage.history()
+                }
             }
-            val monitoring = graph.settings.get(Settings.batteryService)
+            val monitoring = graph.settingsSnapshot.value?.let {
+                it[Settings.batteryService.key] ?: Settings.batteryService.default
+            } ?: graph.settings.get(Settings.batteryService)
+            val cached = previous
+            // A return visit can paint the same recorded samples while we check the service file.
+            // Recompute the window for this visit and never reuse an old attribution report.
+            val preview = cached?.takeIf {
+                firstRead && !chargingChanged && it.android === android && it.monitoring == monitoring &&
+                    it.history.isNotEmpty() && it.battery?.level == battery?.level
+            }?.copy(now = System.currentTimeMillis(), battery = battery, snapshots = emptyList(), live = null)
+            if (preview != null) emit(preview)
+            val own = BatteryHistoryStore.read(File(dir, BatteryHistoryStore.FILE)).let { samples ->
+                cached?.own?.takeIf { it == samples } ?: samples
+            }
             fun data(source: BatteryUsage.History?, cached: UsageData?): UsageData {
                 val androidSamples = (source as? BatteryUsage.History.Ok)?.history?.samples.orEmpty()
                 val merged = if (cached != null && cached.android === source && cached.own === own) cached.history
@@ -235,9 +250,13 @@ private fun usageData(ctx: Context, refreshHistory: Boolean): Flow<UsageData> = 
                     System.currentTimeMillis(), battery)
             }
             // The on-device history and current level can render before the privileged dump.
-            val initial = if (firstRead) data(android, previous).also { emit(it) } else previous
+            val initial = when {
+                !firstRead -> previous
+                preview != null && preview.own === own -> preview
+                else -> data(android, preview).also { emit(it) }
+            }
             android = history.await()
-            val chart = if (firstRead && android === initial?.android && initial != null) initial
+            val chart = if (firstRead && initial != null && android === initial.android) initial
                 else data(android, initial).also { emit(it) }
             // Attribution I/O competes with the history dump and is unnecessary for the graph.
             val snapshots = async { StatsSnapshotStore.read(File(dir, StatsSnapshotStore.FILE)) }
@@ -282,18 +301,15 @@ internal object BatterySelection {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun view(ctx: Context): StateFlow<BatteryView?> = synchronized(this) {
         shared ?: run {
-            var readVisit = 0L
-            var lastCharging: Boolean? = null
+            var lastChart: UsageData? = null
             var prepared: BatteryView? = null
             combine(
                 graph.priv.state.map { it == RootState.GRANTED }.distinctUntilChanged(),
                 visit.map { it.id }.distinctUntilChanged(),
                 chargingState(ctx),
-            ) { _, id, charging -> id to charging }.flatMapLatest { (id, charging) ->
-                val refresh = id != readVisit || lastCharging?.let { it != charging } == true
-                lastCharging = charging
-                usageData(ctx, refresh).map { data ->
-                    if (data.android != null) readVisit = id
+            ) { _, id, _ -> id }.flatMapLatest { id ->
+                usageData(ctx, lastChart).map { data ->
+                    lastChart = data
                     id to data
                 }
             }.combine(
@@ -899,8 +915,8 @@ private fun GraphCard(
             }
         }
     }
-    val visibleSamples = remember(samples, window) {
-        window?.let { samples.filter { sample -> sample.wall in it.from..it.to } }.orEmpty()
+    val visibleSamples = remember(samples, window, point != null) {
+        if (point == null) emptyList() else window?.let { samples.filter { sample -> sample.wall in it.from..it.to } }.orEmpty()
     }
     val selected = remember(point, visibleSamples) {
         point?.let { BatteryHistoryAnalysis.nearest(visibleSamples, it) }

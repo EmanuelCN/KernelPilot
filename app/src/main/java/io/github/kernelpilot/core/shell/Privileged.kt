@@ -104,6 +104,10 @@ interface Privileged {
      */
     suspend fun runLong(script: String, timeoutMs: Long, onLine: ((String) -> Unit)? = null): ShellResult =
         run(script, timeoutMs).also { r -> onLine?.let { r.out.forEach(it) } }
+
+    /** Consume large dumps line by line. Only status and stderr are returned. */
+    suspend fun stream(script: String, timeoutMs: Long, onLine: (String) -> Unit): ShellResult =
+        runLong(script, timeoutMs, onLine).copy(out = emptyList())
 }
 
 /** POSIX single-quote escaping for one shell argument. */
@@ -321,8 +325,12 @@ class LibsuPrivileged(
     override suspend fun runLong(script: String, timeoutMs: Long, onLine: ((String) -> Unit)?): ShellResult =
         runDedicated(script, timeoutMs, onLine)
 
+    override suspend fun stream(script: String, timeoutMs: Long, onLine: (String) -> Unit): ShellResult =
+        runDedicated(script, timeoutMs, onLine, retainOutput = false)
+
     private suspend fun runDedicated(script: String, timeoutMs: Long, onLine: ((String) -> Unit)?,
         journal: (suspend (suspend () -> ShellResult) -> ShellResult)? = null,
+        retainOutput: Boolean = true,
     ): ShellResult {
         if (!ensure()) return ShellResult.noRoot
         if (longLane.exhausted()) return stuck
@@ -333,7 +341,7 @@ class LibsuPrivileged(
             val s = withContext(Dispatchers.IO) { sessions.dedicated() } ?: return ShellResult.noRoot
             var submitted = false
             val execute: suspend () -> ShellResult = {
-                val out = Lines(onLine, clock); val err = Lines(null, clock)
+                val out = Lines(onLine, clock, retainOutput); val err = Lines(null, clock)
                 val done = CompletableDeferred<Int>()
                 val started = clock()
                 s.submit(script, out, err) { done.complete(it) }
@@ -403,13 +411,17 @@ class LibsuPrivileged(
     }
 
     /** Thread-safe line sink: libsu appends from its reader threads. */
-    private class Lines(private val onLine: ((String) -> Unit)?, private val clock: () -> Long) : java.util.AbstractList<String>() {
+    private class Lines(
+        private val onLine: ((String) -> Unit)?,
+        private val clock: () -> Long,
+        private val retain: Boolean = true,
+    ) : java.util.AbstractList<String>() {
         private val items = ArrayList<String>()
         private var lastOutput: Long? = null
         private var sealed = false
         @Synchronized override fun add(element: String): Boolean {
             if (sealed) return false
-            items.add(element)
+            if (retain) items.add(element)
             lastOutput = clock()
             onLine?.invoke(element)
             return true

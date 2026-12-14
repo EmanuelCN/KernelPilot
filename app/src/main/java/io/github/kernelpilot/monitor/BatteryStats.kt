@@ -469,8 +469,10 @@ class BatteryUsage(
      */
     suspend fun history(maxAgeMs: Long = 5 * 60_000): History = historyMutex.withLock {
         cachedHistory?.let { (at, h) -> if (SystemClock.elapsedRealtime() - at < maxAgeMs) return@withLock h }
-        val r = when (access()) {
-            StatsAccess.ROOT -> priv.runLong(AndroidBatteryHistory.COMMAND, timeoutMs = 45_000)
+        val access = access()
+        val parser = AndroidBatteryHistory.Parser()
+        val r = when (access) {
+            StatsAccess.ROOT -> priv.stream(AndroidBatteryHistory.COMMAND, timeoutMs = 45_000, onLine = parser::accept)
             StatsAccess.ADB -> BatteryStatsAccess.shellAsApp(AndroidBatteryHistory.COMMAND, 45_000)
             StatsAccess.NONE -> return@withLock History.NoAccess
         }
@@ -479,7 +481,8 @@ class BatteryUsage(
             // grep returns 1 when the history contains no matching lines.
             !r.ok && (r.code != 1 || r.error.isNotBlank()) -> History.Failed(r.error.ifBlank { "exit ${r.code}" })
             else -> {
-                val parsed = withContext(Dispatchers.Default) { AndroidBatteryHistory.parse(r.out.asSequence()) }
+                if (access == StatsAccess.ADB) withContext(Dispatchers.Default) { r.out.forEach(parser::accept) }
+                val parsed = parser.finish()
                 val history = if (parsed.samples.isEmpty()) History.Empty else History.Ok(parsed, System.currentTimeMillis())
                 history.also { cachedHistory = SystemClock.elapsedRealtime() to it }
             }

@@ -67,6 +67,17 @@ private class FakeSessions(@Volatile var granted: Boolean, @Volatile var suVisib
 }
 
 class PrivilegedTest {
+    @Test fun streamingConsumesOutputWithoutRetainingItOrChangingInstallerOutput() = runBlocking {
+        val root = LibsuPrivileged(FakeSessions(granted = true))
+        val lines = mutableListOf<String>()
+        val dump = root.stream("history", 5_000) { lines += it }
+        assertTrue(dump.ok)
+        assertTrue(dump.out.isEmpty())
+        val installer = root.runLong("installer", 5_000) { lines += it }
+        assertEquals(listOf("installer"), installer.out)
+        assertEquals(listOf("history", "installer"), lines)
+    }
+
     @Test fun customReadsShareAnIsolatedWorker() = runBlocking {
         val sessions = FakeSessions(granted = true)
         val root = LibsuPrivileged(sessions)
