@@ -111,6 +111,7 @@ internal class CustomTunablesViewModel : ViewModel() {
         try {
             if (registered(path, node.canonicalPath)) return@withLock R.string.custom_duplicate
             if (resolve(path) != node.canonicalPath) return@withLock R.string.custom_unreadable
+            graph.originalValue(graph.customSpec(path, node.tunable.spec.label), node.tunable.value)
             val entries = graph.custom.value.items + CustomTunable(path)
             withContext(NonCancellable) {
                 cache(path, node)
@@ -161,10 +162,19 @@ internal class CustomTunablesViewModel : ViewModel() {
         null
     }
 
-    fun clearBoot(path: String) = mutate {
-        val item = graph.custom.value.items.firstOrNull { it.path == path } ?: return@mutate null
-        persist(graph.custom.value.items, bootId(path))
-        CustomTunableNotice(graph.app.getString(R.string.boot_off_message, item.label))
+    fun setBoot(path: String, enabled: Boolean) = mutate {
+        val items = graph.custom.value.items
+        val item = items.firstOrNull { it.path == path } ?: return@mutate null
+        val node = nodes.value[path]
+        if (enabled && (node == null || !node.tunable.canApplyOnBoot || !NodePolicy.allowsBoot(path) ||
+                resolve(path) != node.canonicalPath || !graph.io.writableFile(node.canonicalPath) ||
+                node.tunable.value?.let(::validBackupValue) != true))
+            return@mutate notice(R.string.custom_unreadable)
+        val target = node?.takeIf { enabled }
+        persist(items.map { if (it.path == path) it.copy(bootPath = target?.canonicalPath) else it },
+            bootId(path), target?.tunable?.value)
+        val message = if (enabled) R.string.boot_on_message else R.string.boot_off_message
+        CustomTunableNotice(graph.app.getString(message, item.label))
     }
 
     fun apply(item: CustomTunable, value: String) = mutate {
@@ -184,10 +194,14 @@ internal class CustomTunablesViewModel : ViewModel() {
             }
             if (effective != null) {
                 cache(item.path, node.copy(tunable = node.tunable.copy(raw = effective, value = effective)))
-                if (validBackupValue(effective)) graph.custom.update { config ->
-                    config.copy(items = config.items.map {
-                        if (it.path == item.path) it.copy(savedValue = effective) else it
-                    })
+                if (validBackupValue(effective)) {
+                    val updated = graph.custom.value.items.map {
+                        if (it.path == item.path) it.copy(savedValue = effective, imported = false) else it
+                    }
+                    val id = bootId(item.path)
+                    if (id in graph.boot.value.values && updated.any { it.path == item.path && it.bootPath == node.canonicalPath })
+                        persist(updated, id, effective)
+                    else persist(updated)
                 }
             }
             outcome
@@ -228,7 +242,7 @@ internal class CustomTunablesViewModel : ViewModel() {
     private suspend fun inspect(path: String, canonical: String): CustomNode? {
         val io = graph.io
         if (io.guard.quarantined(path) || io.guard.quarantined(canonical)) return null
-        val spec = graph.customSpec(canonical, path.substringAfterLast('/'))
+        val spec = graph.customSpec(canonical, path.substringAfterLast('/')).copy(allowBoot = NodePolicy.allowsBoot(path))
         val live = if (graph.priv.isRoot) {
             graph.tunables.loadManual(spec, requireWriteMode = true).first
         } else withContext(Dispatchers.IO) {

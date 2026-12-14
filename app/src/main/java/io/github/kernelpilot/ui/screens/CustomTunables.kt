@@ -178,7 +178,8 @@ internal fun CustomTab(padding: PaddingValues) {
                 onRename = { renaming = item.path },
                 onCopy = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(item.label, item.path))) } },
                 onRemove = { vm.remove(item.path) },
-                onClearBoot = { vm.clearBoot(item.path) },
+                canBoot = node?.canApplyOnBoot == true,
+                onBoot = { vm.setBoot(item.path, it) },
             )
         }
         item("tunables_empty", contentType = "empty") {
@@ -199,13 +200,14 @@ internal fun CustomTab(padding: PaddingValues) {
         RenameTunableDialog(item, onDismiss = { renaming = null }) { vm.rename(item.path, it) }
     }
     registered.firstOrNull { it.path == editing && it.path in nodes }?.let { item ->
-        val spec = graph.customSpec(item.path, item.label).copy(deferred = false)
-        val node = nodes[item.path]?.tunable?.copy(spec = spec)
+        val live = nodes[item.path]?.tunable
+        val spec = graph.customSpec(item.path, item.label).copy(deferred = false, allowBoot = live?.spec?.allowBoot == true)
+        val node = live?.copy(spec = spec)
             ?: Tunable(spec, null, null, emptyList(), Availability.UNREADABLE)
         TunableEditorSheet(
             t = node,
             boot = spec.id in boot.values,
-            onBoot = { if (!it) vm.clearBoot(item.path) },
+            onBoot = { vm.setBoot(item.path, it) },
             onApply = { vm.apply(item, it) },
             initialText = item.savedValue.takeIf { item.imported },
             onDismiss = { editing = null },
@@ -263,7 +265,8 @@ private fun CustomTunableCard(
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onRemove: () -> Unit,
-    onClearBoot: () -> Unit,
+    canBoot: Boolean,
+    onBoot: (Boolean) -> Unit,
 ) {
     Segment(
         index, count, item.label,
@@ -301,7 +304,7 @@ private fun CustomTunableCard(
         },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (boot) BootToggle(checked = true) { onClearBoot() }
+                if (boot || canBoot) BootToggle(checked = boot, onChange = onBoot)
                 TunableMenu(item.label, onEdit, onRename, onCopy, onRemove)
             }
         },

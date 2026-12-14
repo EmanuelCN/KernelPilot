@@ -118,6 +118,8 @@ data class CustomTunable(
     val label: String = path.substringAfterLast('/'),
     val savedValue: String? = null,
     val imported: Boolean = false,
+    // Pin an explicitly armed alias to the node the user reviewed on this device.
+    val bootPath: String? = null,
 )
 
 @Serializable

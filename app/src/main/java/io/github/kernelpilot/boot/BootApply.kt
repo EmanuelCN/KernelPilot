@@ -24,6 +24,7 @@ import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.launcherIconAccent
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.Props
+import io.github.kernelpilot.ui.validCustomPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -222,7 +223,14 @@ class BootApplyService : Service() {
         val otherValues = boot.filterKeys { it !in eemIds }
         val specs = if (otherValues.isEmpty()) emptyMap() else graph.discoverAll().associateBy { it.id }
         val entries = otherValues.mapNotNull { (id, v) ->
-            specs[id]?.let { it to if (id in portableIds) v else it.migrateSaved(v) }
+            val spec = specs[id] ?: return@mapNotNull null
+            if (id.startsWith("custom:")) {
+                val target = graph.custom.value.items.firstOrNull { it.path == spec.path }?.bootPath
+                if (target == null || id in portableIds || !validCustomPath(spec.path) || !validCustomPath(target) ||
+                    graph.io.guard.quarantined(spec.path) ||
+                    graph.io.canonicalPaths(listOf(spec.path))[spec.path] != target) return@mapNotNull null
+                spec.copy(path = target, allowBoot = true) to v
+            } else spec to if (id in portableIds) v else spec.migrateSaved(v)
         }
         var applied = 0
         var failed = 0

@@ -361,7 +361,8 @@ class TunableRepository(val io: KernelIo) {
                 for ((s, v) in order) { onResult(s, write(s, v)); done += s.id }
             } else {
                 val output = if (spec.deferred) {
-                    val verified = if (spec.id in portableIds || io.guard.quarantined(spec.path)) null else loadManual(spec).first
+                    val verified = if (spec.id in portableIds || io.guard.quarantined(spec.path)) null
+                        else loadManual(spec, requireWriteMode = spec.id.startsWith("custom:")).first
                     if (verified?.canApplyOnBoot == true) applyManual(verified, value)
                     else WriteOutcome.Failed("Could not verify a writable value")
                 } else write(spec, value)
