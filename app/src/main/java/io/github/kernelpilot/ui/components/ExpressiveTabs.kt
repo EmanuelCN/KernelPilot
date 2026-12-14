@@ -10,6 +10,8 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -37,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -117,10 +120,14 @@ internal fun rememberExpressivePagerSelection(
 }
 
 @Composable
-fun ExpressiveTabs(pager: PagerState, labels: List<Int>) {
+fun ExpressiveTabs(
+    pager: PagerState,
+    labels: List<Int>,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+) {
     val selection = rememberExpressivePagerSelection(pager)
     ExpressiveTabStrip(labels, pager.currentPage, selection.requestedPage ?: pager.currentPage,
-        { selection.position }, selection.inMotion, selection::select)
+        { selection.position }, selection.inMotion, selection::select, containerColor = containerColor)
 }
 
 @Composable
@@ -149,6 +156,7 @@ private fun ExpressiveTabStrip(
     inMotion: Boolean,
     onSelect: (Int) -> Unit,
     compact: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
 ) {
     val scroll = rememberScrollState()
     val colors = MaterialTheme.colorScheme
@@ -191,9 +199,10 @@ private fun ExpressiveTabStrip(
 
     Box(
         Modifier.fillMaxWidth().then(if (compact) Modifier.clip(MaterialTheme.shapes.large) else Modifier)
-            .background(colors.surfaceContainerLow).padding(bottom = if (compact) 0.dp else 5.dp)
+            .background(containerColor).padding(bottom = if (compact) 0.dp else 5.dp)
             .horizontalScroll(scroll).selectableGroup()
             .motionFrameRate(inMotion || scroll.isScrollInProgress),
+        propagateMinConstraints = compact,
     ) {
         // Keep per-frame fill updates in their own layer so the labels can reuse their draw commands.
         if (!reduced) Canvas(Modifier.matchParentSize().graphicsLayer()) {
@@ -213,14 +222,17 @@ private fun ExpressiveTabStrip(
             drawExpressiveSelection(colors.secondaryContainer, tabBounds(from), tabBounds(to), fraction)
         }
         CompositionLocalProvider(LocalRippleConfiguration provides null) {
-            Row(Modifier.padding(horizontal = edgePadding).align(if (compact) Alignment.Center else Alignment.CenterStart),
+            // Fill the viewport when the range labels fit. Retain scrolling at large font scales.
+            val row = Modifier.padding(horizontal = edgePadding)
+            Row(if (compact) row.width(IntrinsicSize.Max) else row,
                 verticalAlignment = Alignment.CenterVertically) {
                 labels.forEachIndexed { index, label ->
                     val selected = selectedIndex == index
                     Tab(
                         selected = selected,
                         onClick = { onSelect(index) },
-                        modifier = Modifier.widthIn(min = if (compact) 48.dp else 88.dp).heightIn(min = 48.dp)
+                        modifier = (if (compact) Modifier.weight(1f).widthIn(min = 48.dp) else Modifier.widthIn(min = 88.dp))
+                            .heightIn(min = 48.dp)
                             .onSizeChanged { widths[index] = it.width }
                             .then(if (reduced) Modifier.fadeTabSelection(selected) else Modifier),
                         selectedContentColor = colors.onSecondaryContainer,

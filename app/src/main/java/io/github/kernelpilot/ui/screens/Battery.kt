@@ -100,7 +100,7 @@ fun BatteryDetailsDestination() {
     val raw = (view?.data?.live as? BatteryUsage.Load.Ok)?.result
 
     SearchLazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
-        item("heading") { SubmenuHeading(stringResource(R.string.detailed_stats), period) }
+        item("heading") { SubmenuHeading(stringResource(R.string.detailed_stats), period, bottomPadding = Space.xl) }
         section(R.string.monitor_session, topPadding = 0.dp)
         refreshRate?.let { hz -> item("refresh") { Notice(Icons.Rounded.Info, stringResource(R.string.display_refresh_rate, hz)) } }
         if (service == false) item("service-off") { Notice(Icons.Rounded.Info, stringResource(R.string.battery_service_off)) }
@@ -218,7 +218,7 @@ private fun BatteryOptionsTab(visible: Boolean) {
     }
     val level = v(Settings.resetLevel); val idle = v(Settings.idleDrainThreshold); val bf = v(Settings.batteryFahrenheit)
     SearchLazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
-        item("heading") { SubmenuHeading(stringResource(R.string.settings)) }
+        item("heading") { SubmenuHeading(stringResource(R.string.settings), bottomPadding = Space.xl) }
         item(R.string.battery_service, contentType = "setting") { SwitchSegment(0, if (showPowerSettings) 2 else 1, stringResource(R.string.battery_service),
             batteryMonitoring, { set(Settings.batteryService, it, restart = true) },
             supporting = stringResource(R.string.battery_service_summary)) }

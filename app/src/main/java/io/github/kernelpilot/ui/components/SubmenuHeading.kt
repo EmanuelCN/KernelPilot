@@ -56,6 +56,7 @@ internal fun SubmenuHeading(
     detailsLabel: String? = null,
     onDetails: (() -> Unit)? = null,
     bottomPadding: Dp = Space.m,
+    expandContext: Boolean = false,
 ) {
     val action = if (onDetails == null) Modifier else
         Modifier.heightIn(min = 48.dp).clickable(onClickLabel = detailsLabel, onClick = onDetails)
@@ -89,7 +90,11 @@ internal fun SubmenuHeading(
             },
         ) { measurables, constraints ->
             val gap = Space.s.roundToPx()
-            val detailMaxWidth = (constraints.maxWidth * 0.45f).roundToInt().coerceAtLeast(0)
+            val defaultWidth = (constraints.maxWidth * 0.45f).roundToInt()
+            val detailMaxWidth = if (expandContext) {
+                val titleWidth = measurables[0].maxIntrinsicWidth(constraints.maxHeight)
+                maxOf(defaultWidth, constraints.maxWidth - titleWidth - gap)
+            } else defaultWidth
             val detail = measurables[1].measure(
                 constraints.copy(minWidth = 0, maxWidth = detailMaxWidth, minHeight = 0),
             )

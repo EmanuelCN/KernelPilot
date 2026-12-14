@@ -433,7 +433,7 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
             }
         }
         item("settings") {
-            BatteryDestinationRow(0, 1, Icons.Rounded.Settings, R.string.battery_monitor_settings) { onOpen(BatterySettings) }
+            BatteryDestinationRow(0, 1, Icons.Rounded.Settings, R.string.settings) { onOpen(BatterySettings) }
         }
     }
 }
@@ -591,11 +591,11 @@ internal fun BatteryAppsScreen() {
 
     Column(Modifier.fillMaxSize().submenuInsets().padding(top = Space.s)) {
         SubmenuHeading(
-            stringResource(R.string.app_usage), period,
+            stringResource(R.string.app_usage), period, expandContext = true,
             detailsLabel = stringResource(R.string.battery_attribution_period),
             onDetails = coverage?.let { { showCoverage = true } },
         )
-        ExpressiveTabs(pager, AppSort.entries.map { it.label })
+        ExpressiveTabs(pager, AppSort.entries.map { it.label }, containerColor = MaterialTheme.colorScheme.surface)
         HorizontalPager(pager, modifier = Modifier.weight(1f), verticalAlignment = Alignment.Top,
             key = { AppSort.entries[it].name }) { page ->
             val sort = AppSort.entries[page]
@@ -666,7 +666,7 @@ private fun BatteryListMessage(message: String) {
 internal fun BatteryPowerScreen() {
     val view = rememberBatteryView()
     LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
-        item("heading") { SubmenuHeading(stringResource(R.string.power_estimates), periodLabel(view)) }
+        item("heading") { SubmenuHeading(stringResource(R.string.power_estimates), periodLabel(view), bottomPadding = Space.xl) }
         if (view != null) {
             powerSection(view)
             componentSection(view.attribution)
@@ -685,7 +685,7 @@ internal fun BatterySessionsScreen(onSelected: () -> Unit) {
         sessions.groupBy { format.format(Date(it.start)) }
     }
     LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
-        item("heading") { SubmenuHeading(stringResource(R.string.charging_history)) }
+        item("heading") { SubmenuHeading(stringResource(R.string.charging_history), bottomPadding = Space.xl) }
         if (sessions.isEmpty()) item("empty") {
             BatteryListMessage(historyStatus(view) ?: stringResource(R.string.battery_sessions_empty))
         }
