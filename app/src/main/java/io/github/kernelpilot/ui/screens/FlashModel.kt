@@ -31,6 +31,19 @@ import java.io.File
 internal data class DownloadedFlash(val file: File, val type: String, val partition: String?)
 internal object PendingFlash { var download: DownloadedFlash? = null }
 
+// AnyKernel installers may select device variants from the ZIPFILE basename.
+internal fun stagedInput(filesDir: File, displayName: String): File {
+    val name = displayName.substringAfterLast('/').substringAfterLast('\\')
+    require(name.isNotBlank() && name != "." && name != ".." && name.none(Char::isISOControl)) {
+        "Invalid package filename"
+    }
+    val directory = File(filesDir, "flash/input")
+    // Older versions used the directory path itself as the input file.
+    if (directory.exists()) check(directory.deleteRecursively()) { "Could not replace the previous input" }
+    check(directory.mkdirs()) { "Could not prepare private storage" }
+    return File(directory, name)
+}
+
 internal sealed interface Picked {
     val name: String
     data class Image(val file: File, override val name: String, val info: ImageInfo, val partitions: List<String>) : Picked {
@@ -96,7 +109,7 @@ internal class FlashViewModel : ViewModel() {
                     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
                 }.getOrNull() ?: uri.lastPathSegment ?: "File"
-                val dest = File(graph.app.filesDir, "flash/input").apply { parentFile?.mkdirs() }
+                val dest = stagedInput(graph.app.filesDir, name)
                 try {
                     val stream = resolver.openInputStream(uri) ?: error("File could not be opened")
                     stream.use { input -> dest.outputStream().use { input.copyTo(it) } }

@@ -19,6 +19,7 @@ import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.profiles.SpecialSettings
 import io.github.kernelpilot.ui.screens.Picked
+import io.github.kernelpilot.ui.screens.stagedInput
 import io.github.kernelpilot.ui.validCustomPath
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -176,6 +177,21 @@ class FlashAndDataTest {
         block=boot;
         is_slot_device=1;
     """.trimIndent()
+
+    @Test fun anyKernelKeepsVariantMarkersInPrivateStorage() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val name = "_FD-__ksu-alioth-20261209-W-effcpu-j3s.zip"
+            val old = File(dir, "flash/input").apply { parentFile!!.mkdirs(); writeText("old") }
+            val file = stagedInput(dir, "primary:Download/../../$name")
+            assertEquals(File(old, name), file.canonicalFile)
+            file.writeText("one")
+            val next = stagedInput(dir, "next-stk.zip")
+            assertFalse(file.exists())
+            assertEquals(old, next.parentFile)
+            assertTrue(runCatching { stagedInput(dir, "..") }.isFailure)
+        } finally { dir.deleteRecursively() }
+    }
 
     @Test fun anyKernelInspection() {
         val ok = zip(mapOf("anykernel.sh" to ak3Script, "META-INF/com/google/android/update-binary" to "#!/sbin/sh", "tools/ak3-core.sh" to "", "tools/busybox" to "x"))
