@@ -37,6 +37,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.kernelpilot.boot.BootDisabledAlert
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.Settings
@@ -80,6 +81,7 @@ class KernelPilotApp : Application() {
         initGraph(this)
         launcherAccent = LauncherAccent(this, graph.settingsSnapshot, graph.scope)
         Channels.ensure(this)
+        graph.scope.launch { BootDisabledAlert.observe(this@KernelPilotApp) }
         graph.scope.launch {
             try {
                 graph.scripts.initializeTiles()
@@ -107,6 +109,7 @@ class KernelPilotApp : Application() {
 class MainActivity : ComponentActivity() {
     private var overlayMenu by mutableStateOf<OverlayTile?>(null)
     private var homeMenu by mutableStateOf<ShortcutDestination?>(null)
+    private var openBootSettings by mutableStateOf(false)
     private var updateDialog by mutableStateOf<Boolean?>(null)
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -135,6 +138,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == BootDisabledAlert.OPEN) {
+            overlayMenu = null
+            homeMenu = null
+            openBootSettings = true
+        }
         if (intent.action == OPEN_APP_UPDATE) openUpdateFromNotification()
         intent.homeShortcut()?.let {
             overlayMenu = null
@@ -150,6 +158,7 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_OVERLAY_MENU, overlayMenu?.menuAction)
         outState.putString("home_menu", homeMenu?.id)
+        outState.putBoolean(BootDisabledAlert.OPEN, openBootSettings)
         updateDialog?.let { outState.putBoolean(OPEN_APP_UPDATE, it) }
     }
 
@@ -161,6 +170,7 @@ class MainActivity : ComponentActivity() {
                 launcherIconAccent.collect(::applySystemIcon)
             }
         }
+        openBootSettings = savedInstanceState?.getBoolean(BootDisabledAlert.OPEN) ?: (intent.action == BootDisabledAlert.OPEN)
         val menuAction = if (savedInstanceState == null) intent.action else savedInstanceState.getString(STATE_OVERLAY_MENU)
         overlayMenu = OverlayTile.entries.firstOrNull { it.menuAction == menuAction }
         homeMenu = if (savedInstanceState == null) intent.homeShortcut()
@@ -208,7 +218,10 @@ class MainActivity : ComponentActivity() {
             }
             // Notifications carry boot results, battery stats and flashing alerts (Android 13+ asks once).
             val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                if (granted) lifecycleScope.launch { graph.appUpdates.checkAutomatically() }
+                if (granted) {
+                    BootDisabledAlert.refresh(this@MainActivity)
+                    lifecycleScope.launch { graph.appUpdates.checkAutomatically() }
+                }
             }
             LaunchedEffect(Unit) {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -241,7 +254,10 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = surface) {
                     CompositionLocalProvider(LocalOpenAppUpdate provides { force -> updateDialog = force }) {
                         AppShell(startPages[start] ?: Dashboard, overlayMenu, { overlayMenu = null },
-                            homeMenu, { homeMenu = null })
+                            homeMenu, { homeMenu = null }, openBootSettings) {
+                            openBootSettings = false
+                            graph.scope.launch { graph.settings.set(Settings.bootAlertPending, false) }
+                        }
                         updateDialog?.let { force -> AppUpdateDialog(force) { updateDialog = null } }
                     }
                 }

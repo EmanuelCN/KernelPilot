@@ -960,6 +960,7 @@
     <string name="boot_no_root">Root was not granted; nothing was applied.</string>
     <string name="boot_skipped_file">Skipped: /data/local/tmp/kernelpilot_noboot exists.</string>
     <string name="boot_guard_title">Apply on boot was turned off</string>
+    <string name="boot_restore_reason">Restoring settings turned off Apply saved settings on boot. Tap to review your boot settings.</string>
     <string name="boot_guard_reason">The device restarted %1$d times right after applying saved settings, so apply-on-boot was turned off. Review your boot settings, then turn it back on in Settings.</string>
     <string name="flash_in_progress">Working on partitions. Do not turn the phone off.</string>
     <string name="flash_interrupted_title">A partition write was interrupted</string>

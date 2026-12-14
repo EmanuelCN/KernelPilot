@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.kernelpilot.MainActivity
@@ -19,6 +20,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.core.io.WriteOutcome
 import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.Settings
+import io.github.kernelpilot.data.pendingBootAlert
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.launcherIconAccent
@@ -32,6 +34,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.kernelpilot.kernel.migrateSaved
@@ -64,6 +69,44 @@ object Channels {
             .setSmallIcon(R.drawable.ic_stat_kernelpilot)
             .setColor(ctx.getColor(accent.swatch))
             .apply { extras.putBoolean(NotificationCompat.EXTRA_PREFER_SMALL_ICON, true) }
+}
+
+internal object BootDisabledAlert {
+    const val OPEN = "io.github.kernelpilot.action.OPEN_BOOT_SETTINGS"
+    private const val ID = 12
+
+    suspend fun observe(context: Context) {
+        graph.settingsSnapshot.filterNotNull().map { it.pendingBootAlert() }.distinctUntilChanged().collect { reason ->
+            if (reason == null) context.getSystemService(NotificationManager::class.java).cancel(ID)
+            else show(context, reason)
+        }
+    }
+
+    fun refresh(context: Context) {
+        graph.settingsSnapshot.value?.pendingBootAlert()?.let { show(context, it) }
+    }
+
+    private fun show(context: Context, reason: String) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(context, ID,
+            Intent(context, MainActivity::class.java).setAction(OPEN)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE)
+        val text = reason.ifBlank { context.getString(R.string.boot_restore_reason) }
+        val notification = Channels.notification(context, Channels.ALERTS)
+            .setContentTitle(context.getString(R.string.boot_guard_title))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build()
+        try {
+            context.getSystemService(NotificationManager::class.java).notify(ID, notification)
+        } catch (_: SecurityException) {
+            // Keep the alert pending if notification access was revoked.
+        }
+    }
 }
 
 class BootReceiver : BroadcastReceiver() {
@@ -156,7 +199,8 @@ class BootApplyService : Service() {
     }
 
     private suspend fun saveGuard(g: BootGuardState) = graph.settings.let { s ->
-        s.set(Settings.bootEnabled, g.enabled); s.set(Settings.bootInProgress, g.inProgress); s.set(Settings.bootStrikes, g.strikes)
+        s.set(Settings.bootInProgress, g.inProgress)
+        s.set(Settings.bootStrikes, g.strikes)
     }
 
     private fun startFg(text: String, cancellable: Boolean) {
@@ -175,16 +219,16 @@ class BootApplyService : Service() {
         val initialScripts = graph.scripts.bootSnapshot()
         if (initialBoot.values.isEmpty() && initialProps.isEmpty() && initialScripts.isEmpty()) { done(null); return }
 
-        val (guard, proceed) = BootGuard.onBoot(loadGuard(),
+        val previous = loadGuard()
+        val (guard, proceed) = BootGuard.onBoot(previous,
             s.get(Settings.bootProtection) || initialBoot.imported.isNotEmpty())
-        saveGuard(guard)
         if (!proceed) {
-            if (!guard.enabled && guard.strikes >= BootGuard.MAX_STRIKES) {
-                s.set(Settings.bootDisabledReason, getString(R.string.boot_guard_reason, guard.strikes))
-                alert(getString(R.string.boot_guard_title), getString(R.string.boot_guard_reason, guard.strikes))
+            if (previous.enabled && !guard.enabled) {
+                s.disableBootAfterRestarts(guard.strikes, getString(R.string.boot_guard_reason, guard.strikes))
             }
             done(null); return
         }
+        saveGuard(guard)
 
         // Root managers can take a while after BOOT_COMPLETED.
         var root = false

@@ -1,5 +1,6 @@
 package io.github.kernelpilot
 
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.AppProfile
 import io.github.kernelpilot.data.BackupDocument
@@ -20,7 +21,9 @@ import io.github.kernelpilot.data.SavedProp
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.SpecialParams
 import io.github.kernelpilot.data.decodePreference
+import io.github.kernelpilot.data.pendingBootAlert
 import io.github.kernelpilot.data.portablePreferences
+import io.github.kernelpilot.data.setBootSwitch
 import io.github.kernelpilot.data.preferenceTag
 import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.TunableRepository
@@ -39,6 +42,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsBackupTest {
+    @Test fun bootAlertOnlyFollowsAnActualRestoreDisable() {
+        val prefs = mutablePreferencesOf()
+        prefs.setBootSwitch(false, restoring = false)
+        assertNull(prefs.pendingBootAlert())
+        prefs.setBootSwitch(false, restoring = true)
+        assertNull(prefs.pendingBootAlert())
+        prefs.setBootSwitch(true, restoring = false)
+        prefs.setBootSwitch(false, restoring = true)
+        assertEquals("", prefs.pendingBootAlert())
+        prefs[Settings.bootAlertPending.key] = false
+        prefs.setBootSwitch(false, restoring = true)
+        assertNull(prefs.pendingBootAlert())
+        prefs.setBootSwitch(true, restoring = true)
+        prefs.setBootSwitch(false, restoring = true)
+        assertEquals("", prefs.pendingBootAlert())
+        prefs.setBootSwitch(true, restoring = false)
+        assertNull(prefs.pendingBootAlert())
+    }
+
+    @Test fun acknowledgingBootProtectionKeepsTheGuardLatched() {
+        val prefs = mutablePreferencesOf(
+            Settings.bootEnabled.key to false, Settings.bootDisabledReason.key to "Two restarts",
+            Settings.bootStrikes.key to 2,
+        )
+        assertEquals("Two restarts", prefs.pendingBootAlert())
+        prefs[Settings.bootAlertPending.key] = false
+        assertNull(prefs.pendingBootAlert())
+        assertEquals("Two restarts", prefs[Settings.bootDisabledReason.key])
+        assertEquals(2, prefs[Settings.bootStrikes.key])
+        assertFalse(prefs[Settings.bootEnabled.key]!!)
+        prefs.setBootSwitch(true, restoring = false)
+        assertEquals("", prefs[Settings.bootDisabledReason.key])
+        assertEquals(0, prefs[Settings.bootStrikes.key])
+    }
+
     @Test fun archiveRoundTripsEveryConfigurationGroupAndPreferenceType() {
         val prefs = portablePreferences.associate {
             it.key.name to "${preferenceTag(it.default)}:${it.default}"
@@ -71,6 +109,7 @@ class SettingsBackupTest {
         assertEquals(3, document.version)
         assertEquals(prefs, document.prefs!!.mapValues { it.value.jsonPrimitive.content })
         assertTrue(portablePreferences.all { decodePreference(it, prefs.getValue(it.key.name)) != null })
+        assertFalse("boot_alert_pending" in prefs)
         assertFalse("boot_in_progress" in prefs)
         assertFalse("boot_strikes" in prefs)
         val stores = document.stores!!

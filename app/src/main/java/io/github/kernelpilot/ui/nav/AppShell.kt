@@ -74,6 +74,7 @@ import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import io.github.kernelpilot.graph
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.kernelpilot.R
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.ui.components.LocalNav
 import io.github.kernelpilot.ui.components.LocalSnackbar
@@ -162,6 +163,8 @@ internal fun AppShell(
     onOverlayMenuOpened: () -> Unit,
     homeMenu: ShortcutDestination?,
     onHomeMenuOpened: () -> Unit,
+    openBootSettings: Boolean,
+    onBootSettingsOpened: () -> Unit,
 ) {
     val initialStack = remember {
         when (overlayMenu) {
@@ -250,6 +253,13 @@ internal fun AppShell(
     }
     val navigate: (Route) -> Unit = { open(it, fromToolbar = false) }
     val openFromToolbar: (Route) -> Unit = { route -> open(route, fromToolbar = true) }
+    LaunchedEffect(openBootSettings) {
+        if (openBootSettings) {
+            navigate(Dashboard)
+            backStack.add(SearchLanding(SettingsRoute, anchor = "h_res_${R.string.apply_on_boot}"))
+            onBootSettingsOpened()
+        }
+    }
     LaunchedEffect(homeMenu) {
         if (homeMenu != null) {
             homeMenu.parent?.let { parent ->

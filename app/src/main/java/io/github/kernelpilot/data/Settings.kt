@@ -3,6 +3,7 @@ package io.github.kernelpilot.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.MultiProcessDataStoreFactory
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesFileSerializer
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -77,6 +78,23 @@ internal data class RecordingOverlayAppearance(
                 value(Settings.recordingFpsOnly),
             )
         }
+    }
+}
+
+internal fun Preferences.pendingBootAlert(): String? {
+    if (this[Settings.bootEnabled.key] != false) return null
+    val reason = this[Settings.bootDisabledReason.key].orEmpty()
+    // Older versions saved the guard reason without tracking acknowledgement.
+    return reason.takeIf { this[Settings.bootAlertPending.key] ?: reason.isNotBlank() }
+}
+
+internal fun MutablePreferences.setBootSwitch(enabled: Boolean, restoring: Boolean) {
+    if (restoring && (this[Settings.bootEnabled.key] ?: Settings.bootEnabled.default) == enabled) return
+    this[Settings.bootEnabled.key] = enabled
+    this[Settings.bootAlertPending.key] = restoring && !enabled
+    if (enabled && !restoring) {
+        this[Settings.bootDisabledReason.key] = ""
+        this[Settings.bootStrikes.key] = 0
     }
 }
 
@@ -161,14 +179,18 @@ class Settings(context: Context) {
         }
     }
 
-    suspend fun setBootEnabled(enabled: Boolean) {
+    internal suspend fun disableBootAfterRestarts(strikes: Int, reason: String) {
         ds.edit {
-            it[bootEnabled.key] = enabled
-            if (enabled) {
-                it[bootDisabledReason.key] = ""
-                it[bootStrikes.key] = 0
-            }
+            it[bootEnabled.key] = false
+            it[bootInProgress.key] = false
+            it[bootStrikes.key] = strikes
+            it[bootDisabledReason.key] = reason
+            it[bootAlertPending.key] = true
         }
+    }
+
+    suspend fun setBootEnabled(enabled: Boolean) {
+        ds.edit { it.setBootSwitch(enabled, restoring = false) }
     }
 
     suspend fun setBootProtection(enabled: Boolean) {
@@ -197,6 +219,10 @@ class Settings(context: Context) {
                 prefs.remove(overlayKeepsDynamicColor.key)
             }
             for ((pref, value) in values) {
+                if (pref == bootEnabled) {
+                    prefs.setBootSwitch(value as Boolean, restoring = true)
+                    continue
+                }
                 @Suppress("UNCHECKED_CAST") // Values are decoded using this key's declared type.
                 prefs[pref.key as Preferences.Key<Any>] = value
             }
@@ -236,6 +262,7 @@ class Settings(context: Context) {
         val bootProtection = pref(booleanPreferencesKey("boot_protection"), true)
         val bootStrikes = pref(intPreferencesKey("boot_strikes"), 0)
         val bootInProgress = pref(booleanPreferencesKey("boot_in_progress"), false)
+        internal val bootAlertPending = pref(booleanPreferencesKey("boot_alert_pending"), false)
         val bootDisabledReason = pref(stringPreferencesKey("boot_disabled_reason"), "")
 
         // PerfMon floating window

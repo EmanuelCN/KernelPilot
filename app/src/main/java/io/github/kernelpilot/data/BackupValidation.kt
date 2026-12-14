@@ -5,7 +5,7 @@ import io.github.kernelpilot.ui.nav.floatingShortcuts
 import kotlinx.serialization.json.JsonPrimitive
 
 internal val portablePreferences: List<Pref<*>>
-    get() = Settings.ALL - setOf(Settings.bootInProgress, Settings.bootStrikes, Settings.bootDisabledReason,
+    get() = Settings.ALL - setOf(Settings.bootAlertPending, Settings.bootInProgress, Settings.bootStrikes, Settings.bootDisabledReason,
         Settings.batteryPowerPromptShown, Settings.kernelLogUseFolder, Settings.kernelLogFolder, Settings.displayRateBaseline)
 
 internal fun preferenceTag(value: Any?) = when (value) {
