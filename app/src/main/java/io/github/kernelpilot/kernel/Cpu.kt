@@ -191,7 +191,14 @@ object Cpu {
         val present = io.readMany(topo.possible.map { "$BASE/cpu$it/online" })
         return topo.possible.filter { present["$BASE/cpu$it/online"] != null }.map { cpu ->
             TunableSpec("cpu.$cpu.online", "$BASE/cpu$cpu/online", "CPU $cpu", ValueKind.BOOL, "Core control",
-                order = 150, note = topo.clusterOf(cpu)?.name)
+                order = 150, note = topo.clusterOf(cpu)?.name,
+                writer = Writer { kernel, _, value ->
+                    kernel.writeCpuOnline(cpu, when (value) {
+                        "Y" -> "1"
+                        "N" -> "0"
+                        else -> value
+                    })
+                })
         }
     }
 

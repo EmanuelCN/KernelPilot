@@ -5,6 +5,7 @@ import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.Cpu
+import io.github.kernelpilot.kernel.CpuTopology
 import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.Gpu
@@ -56,6 +57,28 @@ class KernelBackendTest {
         assertEquals(listOf(listOf(0, 1, 2), listOf(3, 4, 5, 6), listOf(7)), t.clusters.map { it.cpus })
         assertEquals("policy3", t.clusterOf(5)!!.key)
         assertEquals(3187200L, t.clusters.last().maxKhz)
+    }
+
+    @Test fun hotplugWritesLockedCpuAndRestoresReadOnlyMode() = runTest {
+        val path = Cpu.onlinePath(7)
+        k.file(path, "0", writable = false)
+        val file = k.root.resolve(path.removePrefix("/")).toPath()
+        val mode = java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--")
+        java.nio.file.Files.setPosixFilePermissions(file, mode)
+        val io = k.io(HostShell { script ->
+            if ("opened=0" !in script) script else {
+                val denied = script.replaceFirst("} 3>\"\$node\"", "} 3>\"\$node/first-open\"")
+                "stat() { command stat -c '%a:0' \"\$3\"; }\n$denied"
+            }
+        })
+        val spec = Cpu.hotplugSpecs(io, CpuTopology(listOf(7), emptyList())).single()
+        val repo = TunableRepository(io)
+        assertEquals(Availability.WRITABLE, repo.load(listOf(spec)).single().availability)
+        for (value in listOf("1", "0")) {
+            assertEquals(WriteOutcome.Applied(value), repo.apply(spec, value))
+            assertEquals(value, k.read(path))
+            assertEquals(mode, java.nio.file.Files.getPosixFilePermissions(file))
+        }
     }
 
     @Test fun onlineMaskTracksCpusWithoutHotplugNodesAndExternalChanges() = runTest {

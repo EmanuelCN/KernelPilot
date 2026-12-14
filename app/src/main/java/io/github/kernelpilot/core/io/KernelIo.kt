@@ -7,6 +7,7 @@ import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.core.shell.SHELL_PRINT_LINE
 import io.github.kernelpilot.core.shell.q
 import io.github.kernelpilot.kernel.Block
+import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.NodePolicy
 import io.github.kernelpilot.kernel.Sched
@@ -660,10 +661,21 @@ class KernelIo(
         return if (actual == expected) WriteOutcome.Applied(actual) else WriteOutcome.Overridden(expected, actual)
     }
 
+    internal suspend fun writeCpuOnline(cpu: Int, value: String): WriteOutcome {
+        require(cpu >= 0 && value in setOf("0", "1"))
+        val result = writeWithModeFallback(Cpu.onlinePath(cpu), value)
+        return if (result is WriteOutcome.Applied && result.effective == null)
+            WriteOutcome.Failed("Could not verify CPU online state") else result
+    }
+
     /** GED has a store handler even when another tuner removed all the write bits. */
     internal suspend fun writeGedFloorIndex(value: String): WriteOutcome {
         require(value.toIntOrNull()?.let { it >= 0 } == true)
-        val path = "/sys/kernel/ged/hal/custom_boost_gpu_freq"
+        return writeWithModeFallback("/sys/kernel/ged/hal/custom_boost_gpu_freq", value)
+    }
+
+    /** Only for known sysfs store handlers. Kernfs can reject even root when all write bits are gone. */
+    private suspend fun writeWithModeFallback(path: String, value: String): WriteOutcome {
         val script = """
             (
                 node=${q(prefix + path)}
@@ -684,7 +696,7 @@ class KernelIo(
                     if chmod "${'$'}mode" "${'$'}node"; then
                         trap - EXIT HUP INT TERM
                     else
-                        printf '%s\n' 'Could not restore the original GED floor permissions' >&2
+                        printf '%s\n' 'Could not restore the original sysfs permissions' >&2
                         return 1
                     fi
                 }
