@@ -1340,6 +1340,9 @@
     <string name="detailed_stats">Detailed stats</string>
     <string name="power_estimates">Power estimates</string>
     <string name="charging_history">Charging history</string>
+    <string name="charging_power_now">Battery power</string>
+    <string name="charging_current_now">Battery current</string>
+    <string name="charging_voltage_now">Battery voltage</string>
     <string name="charging_now">Current charge</string>
     <string name="charging_last">Last charge</string>
     <string name="selected_charging_session">Selected charge</string>

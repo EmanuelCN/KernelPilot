@@ -22,7 +22,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import android.content.pm.ApplicationInfo
 import android.os.Process
 import android.text.format.DateFormat
@@ -193,6 +199,19 @@ internal data class UsageData(
     val battery: BatteryNow?,
 )
 
+/** Wake the history reader on a real charge transition, without polling it at the live meter rate. */
+private fun chargingState(ctx: Context): Flow<Boolean> = callbackFlow {
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            BatteryReader.state(intent)?.let { trySend(it.charging) }
+        }
+    }
+    val sticky = ContextCompat.registerReceiver(ctx, receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+        ContextCompat.RECEIVER_NOT_EXPORTED)
+    trySend(sticky?.let(BatteryReader::state)?.charging == true)
+    awaitClose { ctx.unregisterReceiver(receiver) }
+}.distinctUntilChanged()
+
 private fun usageData(ctx: Context, refreshHistory: Boolean): Flow<UsageData> = flow {
     val dir = ctx.filesDir
     var android = graph.batteryUsage.cachedHistory()
@@ -244,7 +263,6 @@ internal data class BatteryVisit(
     val id: Long = 0,
     val session: BatteryHistorySession? = null,
     val period: Pair<Long, Long>? = null,
-    val chargingTab: Boolean = false,
 ) {
     val chargingSession get() = session?.takeIf { it.powered }?.start
 }
@@ -257,21 +275,23 @@ internal object BatterySelection {
 
     fun enter() = selection.update { BatteryVisit(id = it.id + 1) }
     fun selectSession(session: BatteryHistorySession) =
-        selection.update { it.copy(session = session, period = null, chargingTab = session.powered) }
-    fun selectRange() = selection.update { it.copy(session = null, period = null, chargingTab = false) }
-    fun selectCharging() = selection.update { it.copy(chargingTab = true) }
+        selection.update { it.copy(session = session, period = null) }
+    fun selectRange() = selection.update { it.copy(session = null, period = null) }
     fun selectPeriod(period: Pair<Long, Long>?) = selection.update { it.copy(period = period) }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun view(ctx: Context): StateFlow<BatteryView?> = synchronized(this) {
         shared ?: run {
             var readVisit = 0L
+            var lastCharging: Boolean? = null
             var prepared: BatteryView? = null
             combine(
                 graph.priv.state.map { it == RootState.GRANTED }.distinctUntilChanged(),
                 visit.map { it.id }.distinctUntilChanged(),
-            ) { _, id -> id }.flatMapLatest { id ->
-                val refresh = id != readVisit
+                chargingState(ctx),
+            ) { _, id, charging -> id to charging }.flatMapLatest { (id, charging) ->
+                val refresh = id != readVisit || lastCharging?.let { it != charging } == true
+                lastCharging = charging
                 usageData(ctx, refresh).map { data ->
                     if (data.android != null) readVisit = id
                     id to data
@@ -341,10 +361,13 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
     val range = Range.fromPreference(preference)
     val visit by BatterySelection.visit.collectAsStateWithLifecycle()
     var point by rememberSaveable(visit.id, visit.session?.start) { mutableStateOf<Long?>(null) }
-    val chargingTab = visit.chargingTab
+    val charging = view?.data?.battery?.charging == true
+    val liveCharge = visit.session == null && range == Range.SESSION && charging
+    val showCharge = visit.chargingSession != null || liveCharge
     val chargeView = view?.takeIf { it.chargingSession == visit.chargingSession }
-    val fahrenheit = if (chargingTab) graph.settings.flow(Settings.batteryFahrenheit)
-        .collectAsStateWithLifecycle(Settings.batteryFahrenheit.default).value else false
+    val charge = chargeView?.charging?.takeIf { !liveCharge || it.charging }
+    val fahrenheit by graph.settings.flow(Settings.batteryFahrenheit)
+        .collectAsStateWithLifecycle(Settings.batteryFahrenheit.default)
     val scope = rememberCoroutineScope()
     SearchLazyColumn(
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).submenuInsets(),
@@ -357,25 +380,18 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
                 color = searchCardColor(MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                     ExpressiveTabs(
-                        labels = Range.entries.map { it.label } + R.string.charging,
-                        selectedIndex = if (chargingTab) Range.entries.size else range.ordinal.takeIf { visit.session == null },
+                        labels = Range.entries.map { if (it == Range.SESSION && charging) R.string.charging else it.label },
+                        selectedIndex = range.ordinal.takeIf { visit.session == null },
                     ) { index ->
-                        val period = Range.entries.getOrNull(index)
-                        if (period == null) {
-                            BatterySelection.selectCharging()
-                        } else {
-                            BatterySelection.selectRange()
-                            point = null
-                            scope.launch { graph.settings.set(Settings.batteryPeriod, period.name) }
-                        }
+                        BatterySelection.selectRange()
+                        point = null
+                        scope.launch { graph.settings.set(Settings.batteryPeriod, Range.entries[index].name) }
                     }
-                    if (chargingTab) {
-                        ChargingGraph(chargeView, visit.chargingSession, fahrenheit)
-                        if (visit.chargingSession == null || chargeView?.charging?.charging == true) {
-                            LiveChargingSummary(fahrenheit)
-                        }
+                    if (showCharge) {
+                        ChargingGraph(chargeView, charge, visit.chargingSession, fahrenheit)
+                        if (liveCharge || charge?.charging == true) LiveChargingSummary(fahrenheit)
                     } else {
-                        GraphCard(view, visit, point,
+                        GraphCard(view, visit, point, fahrenheit,
                             onPoint = { point = it; if (it != null && visit.period != null) BatterySelection.selectPeriod(null) },
                             onSelect = { BatterySelection.selectPeriod(it); point = null })
                         ScreenTimeSummary(view)
@@ -383,9 +399,9 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
                 }
             }
         }
-        item("metrics") {
-            if (!chargingTab) OverviewMetrics(view)
-            else chargeView?.charging?.let { ChargingMetrics(it, chargeView.data.monitoring, fahrenheit) }
+        item("metrics", contentType = "metrics") {
+            if (!showCharge) OverviewMetrics(view)
+            else if (charge != null) ChargingMetrics(charge, chargeView.data.monitoring, fahrenheit)
         }
         item("destinations") {
             Column {
@@ -837,7 +853,7 @@ private fun sessionDetail(ctx: Context, s: BatteryHistorySession): String = buil
 
 @Composable
 private fun GraphCard(
-    view: BatteryView?, visit: BatteryVisit, point: Long?,
+    view: BatteryView?, visit: BatteryVisit, point: Long?, fahrenheit: Boolean,
     onPoint: (Long?) -> Unit, onSelect: (Pair<Long, Long>?) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -908,7 +924,7 @@ private fun GraphCard(
                 }),
                 stringResource(if (it.screenOn) R.string.screen_on else R.string.screen_off),
                 it.currentMa?.let { ma -> "$ma mA" },
-                it.tempC?.let { temp -> Format.temperature(temp, false) },
+                it.tempC?.let { temp -> Format.temperature(temp, fahrenheit) },
             ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         visit.period?.let { (from, to) ->
@@ -933,9 +949,8 @@ private fun ActivityLegend(label: Int, color: Color) {
 }
 
 @Composable
-private fun ChargingGraph(view: BatteryView?, selectedSession: Long?, fahrenheit: Boolean) {
+private fun ChargingGraph(view: BatteryView?, charge: ChargingHistory?, selectedSession: Long?, fahrenheit: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val charge = view?.charging
     if (charge == null) {
         val data = view?.data
         val message = when {
@@ -946,16 +961,15 @@ private fun ChargingGraph(view: BatteryView?, selectedSession: Long?, fahrenheit
             !data.monitoring && data.history.isEmpty() -> R.string.battery_history_unavailable_basic
             else -> R.string.charging_history_empty
         }
+        if (selectedSession == null && data?.battery?.charging == true) {
+            Text(Format.percent(data.battery.level), style = MaterialTheme.typography.displaySmall, color = colors.primary)
+        }
         Text(stringResource(message), Modifier.padding(vertical = Space.s), color = colors.onSurfaceVariant)
         return
     }
     val ctx = LocalContext.current
     val start = charge.samples.first()
     val end = charge.samples.last()
-    var point by rememberSaveable(start.wall) { mutableStateOf<Long?>(null) }
-    val selected = remember(point, charge.samples) {
-        point?.let { BatteryHistoryAnalysis.nearest(charge.samples, it) }
-    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         Column(Modifier.weight(1f)) {
@@ -971,6 +985,10 @@ private fun ChargingGraph(view: BatteryView?, selectedSession: Long?, fahrenheit
         }
         Text(stringResource(R.string.battery_charge_level_range, Format.percent(start.level), Format.percent(end.level)),
             style = MaterialTheme.typography.titleLargeEmphasized, color = colors.primary)
+    }
+    var point by rememberSaveable(start.wall) { mutableStateOf<Long?>(null) }
+    val selected = remember(point, charge.samples) {
+        point?.let { BatteryHistoryAnalysis.nearest(charge.samples, it) }
     }
     BatteryHistoryChart(charge.segments, charge.samples, Window(start.wall, end.wall), null, selected?.wall,
         onPoint = { point = it })
@@ -997,28 +1015,18 @@ private fun LiveChargingSummary(fahrenheit: Boolean) {
         }.flowOn(Dispatchers.IO)
     }
     val battery by readings.collectAsStateWithLifecycle(null)
-    val reading = battery ?: return
-    val status = when {
-        reading.charging -> R.string.charging
-        reading.full -> R.string.battery_fully_charged
-        reading.powered -> R.string.battery_plugged_in
-        else -> R.string.battery_unplugged
+    val reading = battery?.takeIf { it.charging }
+    MetricPair {
+        Metric(R.string.charging_power_now, reading?.notificationWatts?.let { "%.2f W".format(it) } ?: "—",
+            Modifier.weight(1f), waiting = battery == null)
+        Metric(R.string.charging_current_now, reading?.currentMa?.let { "$it mA" } ?: "—",
+            Modifier.weight(1f), waiting = battery == null)
     }
     MetricPair {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            Icon(Icons.Rounded.BatteryChargingFull, null, Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.primary)
-            val watts = reading.notificationWatts?.takeIf { reading.charging }
-            val chargeRate = watts?.let { "%.1f W".format(it) }
-                ?: reading.currentMa?.takeIf { reading.charging }?.let { "$it mA" }
-            if (reading.charging) {
-                Metric(status, chargeRate ?: "—", Modifier.weight(1f))
-            } else {
-                Text(stringResource(status), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        Metric(R.string.battery_temperature, Format.temperature(reading.tempC, fahrenheit), Modifier.weight(1f))
+        Metric(R.string.battery_temperature, Format.temperature(reading?.tempC, fahrenheit),
+            Modifier.weight(1f), waiting = battery == null)
+        Metric(R.string.charging_voltage_now, reading?.voltageMv?.let { "%.3f V".format(it / 1000.0) } ?: "—",
+            Modifier.weight(1f), waiting = battery == null)
     }
 }
 
