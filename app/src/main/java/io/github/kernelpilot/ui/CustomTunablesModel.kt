@@ -81,19 +81,28 @@ internal data class RemovedTunable(
 internal data class CustomTunableNotice(val message: String, val removed: RemovedTunable? = null)
 
 internal class CustomTunablesViewModel : ViewModel() {
+    // Keep previews across navigation entries, but never carry over an imported node's review.
+    val previews = buildMap {
+        val root = graph.priv.isRoot
+        for (item in graph.custom.value.items) {
+            if (!item.imported) recent[item.path]?.takeIf { it.first == root }?.let { put(item.path, it.second) }
+        }
+    }
     private val _nodes = MutableStateFlow<Map<String, CustomNode?>>(emptyMap())
     val nodes = _nodes.asStateFlow()
     private val _notices = Channel<CustomTunableNotice>(Channel.BUFFERED)
     val notices = _notices.receiveAsFlow()
 
     suspend fun refresh() = onLane(Lane.CUSTOM) {
-        val paths = graph.custom.value.items.filterNot { it.imported }.map { it.path }.filter(::validCustomPath)
+        val registry = graph.custom.value.items
+        val paths = registry.filterNot { it.imported }.map { it.path }.filter(::validCustomPath)
+        recent.keys.retainAll(paths.toSet())
         for (chunk in paths.chunked(32)) {
             val resolved = graph.io.canonicalPaths(chunk)
             for (path in chunk) probes.withLock {
-                if (graph.custom.value.items.none { it.path == path && !it.imported }) return@withLock
+                if (graph.custom.value.items !== registry && graph.custom.value.items.none { it.path == path && !it.imported }) return@withLock
                 val node = resolved[path]?.takeIf(::validCustomPath)?.let { inspect(path, it) }
-                if (graph.custom.value.items.any { it.path == path && !it.imported }) cache(path, node)
+                if (graph.custom.value.items === registry || graph.custom.value.items.any { it.path == path && !it.imported }) cache(path, node)
             }
         }
     }
@@ -229,10 +238,15 @@ internal class CustomTunablesViewModel : ViewModel() {
     private fun notice(message: Int) = CustomTunableNotice(graph.app.getString(message))
 
     private fun cache(path: String, node: CustomNode?) {
+        if (node == null) recent.remove(path)
+        else recent[path] = graph.priv.isRoot to node
         if (!_nodes.value.containsKey(path) || _nodes.value[path] != node) _nodes.value += path to node
     }
 
-    private fun forget(path: String) { _nodes.value -= path }
+    private fun forget(path: String) {
+        recent.remove(path)
+        _nodes.value -= path
+    }
 
     private suspend fun resolve(path: String): String? {
         if (!validCustomPath(path)) return null
@@ -286,6 +300,7 @@ internal class CustomTunablesViewModel : ViewModel() {
 
     companion object {
         // Search and Kernel settings can both own a model for the same registry.
+        private val recent = mutableMapOf<String, Pair<Boolean, CustomNode>>()
         private val mutations = Mutex()
         private val probes = Mutex()
     }

@@ -101,7 +101,7 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
                         val selected = visible && pager.settledPage == page
                         if (kernelTabs[page].first == KernelPage.DISPLAY) {
                             DisplayRefreshRateTab(inner, selected, visible && pager.currentPage == page)
-                        } else CustomTab(inner, selected)
+                        } else CustomTab(inner, visible && pager.currentPage == page)
                     }
                 }
             }

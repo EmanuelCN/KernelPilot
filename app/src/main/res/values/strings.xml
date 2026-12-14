@@ -363,6 +363,7 @@
     <string name="custom_display_name">Display name</string>
     <string name="custom_copy_path">Copy file path</string>
     <string name="custom_remove">Remove tunable</string>
+    <string name="custom_remove_prompt">Remove %1$s and any saved boot value? The current kernel value will stay unchanged.</string>
     <string name="custom_removed">Removed %1$s</string>
     <string name="custom_undo">Undo</string>
     <string name="custom_save_failed">Could not save changes to custom tunables</string>

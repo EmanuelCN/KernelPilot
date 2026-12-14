@@ -7,13 +7,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -64,68 +69,89 @@ fun TunableEditorSheet(
     onDismiss: () -> Unit,
     partnerKhz: Long? = null,
     onRead: () -> Unit = {},
+    title: String = t.spec.label,
+) {
+    AppSheet(onDismiss) { close ->
+        TunableEditorContent(t, boot, onBoot, onApply, close, partnerKhz, onRead, title = title)
+    }
+}
+
+@Composable
+internal fun TunableEditorContent(
+    t: Tunable,
+    boot: Boolean,
+    onBoot: (Boolean) -> Unit,
+    onApply: (String) -> Unit,
+    close: (() -> Unit) -> Unit,
+    partnerKhz: Long? = null,
+    onRead: () -> Unit = {},
     initialText: String? = null,
     title: String = t.spec.label,
+    actions: (@Composable () -> Unit)? = null,
 ) {
     val writable = t.availability == Availability.WRITABLE
     val fullHeight = t.spec.id == XiaomiThermalProfiles.tunableId
-    val sheetContent = if (fullHeight) Modifier.fillMaxHeight() else Modifier
-    AppSheet(onDismiss) { close ->
-        // The write starts at once; the sheet slides away while it runs.
-        val onApply: (String) -> Unit = { v -> onApply(v); close {} }
-        Column(sheetContent.fillMaxWidth().navigationBarsPadding().padding(bottom = Space.l)) {
-            Column(Modifier.padding(horizontal = Space.xl)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                    Text(title, Modifier.alignByBaseline(), style = MaterialTheme.typography.headlineSmall)
-                    if (!t.spec.writeOnly) {
-                        Text(stringResource(R.string.current_value, t.display), Modifier.alignByBaseline(),
-                            style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+    val sheetContent = when {
+        fullHeight -> Modifier.fillMaxHeight()
+        actions != null -> Modifier.imePadding().verticalScroll(rememberScrollState())
+        else -> Modifier
+    }
+    // The write starts at once; the sheet slides away while it runs.
+    val applyAndClose: (String) -> Unit = { v -> onApply(v); close {} }
+    Column(sheetContent.fillMaxWidth().navigationBarsPadding().padding(bottom = Space.l)) {
+        Column(Modifier.padding(horizontal = Space.xl)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                Text(title, Modifier.alignByBaseline(), style = MaterialTheme.typography.headlineSmall)
+                if (!t.spec.writeOnly) {
+                    Text(stringResource(R.string.current_value, t.display), Modifier.alignByBaseline(),
+                        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(t.spec.path, style = AppTheme.ext.monoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.xs))
-                t.spec.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = Space.xs)) }
             }
-            if (t.availability == Availability.DEFERRED) {
-                Text(stringResource(R.string.editor_deferred), modifier = Modifier.padding(Space.xl), style = MaterialTheme.typography.bodyMedium)
-                Row(Modifier.fillMaxWidth().padding(horizontal = Space.xl), horizontalArrangement = Arrangement.End) {
-                    Button(onClick = { onRead(); close {} }) { Text(stringResource(R.string.read_value)) }
-                }
-                return@Column
+            Text(t.spec.path, style = AppTheme.ext.monoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.xs))
+            t.spec.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = Space.xs)) }
+        }
+        if (t.availability == Availability.DEFERRED) {
+            Text(stringResource(R.string.editor_deferred), modifier = Modifier.padding(Space.xl), style = MaterialTheme.typography.bodyMedium)
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.xl), horizontalArrangement = Arrangement.End) {
+                Button(onClick = { onRead(); close {} }) { Text(stringResource(R.string.read_value)) }
             }
-            if (!writable) {
-                Text(
-                    stringResource(when (t.availability) {
-                        Availability.NEEDS_ROOT -> R.string.editor_needs_root
-                        Availability.READ_ONLY -> R.string.editor_read_only
-                        else -> R.string.editor_unavailable
-                    }),
-                    modifier = Modifier.padding(Space.xl), style = MaterialTheme.typography.bodyMedium,
-                )
-                return@Column
+            return@Column
+        }
+        if (!writable) {
+            Text(
+                stringResource(when (t.availability) {
+                    Availability.NEEDS_ROOT -> R.string.editor_needs_root
+                    Availability.READ_ONLY -> R.string.editor_read_only
+                    else -> R.string.editor_unavailable
+                }),
+                modifier = Modifier.padding(Space.xl), style = MaterialTheme.typography.bodyMedium,
+            )
+            actions?.invoke()
+            return@Column
+        }
+        val choices = when {
+            t.spec.kind == ValueKind.FREQ && partnerKhz != null -> t.choices.filter { c ->
+                val k = c.toLongOrNull()?.let { t.spec.khz(it) } ?: return@filter true
+                if (t.spec.isMax) k >= partnerKhz else k <= partnerKhz
             }
-            val choices = when {
-                t.spec.kind == ValueKind.FREQ && partnerKhz != null -> t.choices.filter { c ->
-                    val k = c.toLongOrNull()?.let { t.spec.khz(it) } ?: return@filter true
-                    if (t.spec.isMax) k >= partnerKhz else k <= partnerKhz
-                }
-                else -> t.choices
+            else -> t.choices
+        }
+        when {
+            t.spec.kind == ValueKind.BOOL && choices.isEmpty() || t.spec.kind == ValueKind.BOOL && choices == listOf("0", "1") ->
+                BoolEditor(t, applyAndClose)
+            choices.isNotEmpty() -> ChoiceEditor(
+                t, choices, applyAndClose,
+                modifier = if (fullHeight) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp),
+            )
+            else -> TextEditor(t, applyAndClose, initialText, pairedButtons = actions != null)
+        }
+        actions?.invoke()
+        if (t.showsBootControl(boot)) Row(Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.s), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.apply_on_boot), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.apply_on_boot_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            when {
-                t.spec.kind == ValueKind.BOOL && choices.isEmpty() || t.spec.kind == ValueKind.BOOL && choices == listOf("0", "1") ->
-                    BoolEditor(t, onApply)
-                choices.isNotEmpty() -> ChoiceEditor(
-                    t, choices, onApply,
-                    modifier = if (fullHeight) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp),
-                )
-                else -> TextEditor(t, onApply, initialText)
-            }
-            if (t.showsBootControl(boot)) Row(Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.s), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.apply_on_boot), style = MaterialTheme.typography.titleMedium)
-                    Text(stringResource(R.string.apply_on_boot_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                AppSwitch(checked = boot, onCheckedChange = onBoot)
-            }
+            AppSwitch(checked = boot, onCheckedChange = onBoot)
         }
     }
 }
@@ -158,7 +184,7 @@ private fun ChoiceEditor(t: Tunable, choices: List<String>, onApply: (String) ->
 }
 
 @Composable
-private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: String?) {
+private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: String?, pairedButtons: Boolean) {
     val original by produceState<String?>(null, t.spec.id, t.spec.path, t.value) {
         value = graph.originalValue(t.spec, t.value)
     }
@@ -176,19 +202,30 @@ private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: Strin
         OutlinedTextField(
             value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.new_value)) },
-            supportingText = {
+            supportingText = if (pairedButtons && error == null) null else { {
                 Text(error ?: when {
                     t.spec.kind == ValueKind.BYTES -> stringResource(R.string.size_hint)
                     t.spec.range != null -> stringResource(R.string.range_hint, t.spec.range.first, t.spec.range.last)
                     else -> ""
                 })
-            },
+            } },
             isError = error != null && text.isNotEmpty(),
             keyboardOptions = KeyboardOptions(keyboardType = if (numeric && !signed) KeyboardType.Number else KeyboardType.Ascii, imeAction = ImeAction.Done),
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { text = original.orEmpty() }, enabled = original != null) { Text(stringResource(R.string.reset)) }
-            Button(onClick = { onApply(value) }, enabled = error == null) { Text(stringResource(R.string.apply)) }
+        val reset = { text = original.orEmpty() }
+        val apply = { onApply(value) }
+        if (pairedButtons) {
+            Row(Modifier.fillMaxWidth().padding(top = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                FilledTonalButton(onClick = reset, enabled = original != null, modifier = Modifier.weight(1f),
+                    shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.reset)) }
+                Button(onClick = apply, enabled = error == null, modifier = Modifier.weight(1f),
+                    shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.apply)) }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = reset, enabled = original != null) { Text(stringResource(R.string.reset)) }
+                Button(onClick = apply, enabled = error == null) { Text(stringResource(R.string.apply)) }
+            }
         }
     }
 }
