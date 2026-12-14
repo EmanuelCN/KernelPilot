@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -71,6 +73,7 @@ import io.github.kernelpilot.ui.components.IconAction
 import io.github.kernelpilot.ui.components.LocalNav
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalReducedMotion
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.theme.motion
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +83,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.roundToInt
 
 private enum class ExecutionStatus { RUNNING, SUCCEEDED, FAILED }
 
@@ -157,7 +159,7 @@ private fun ExecutionSummary(op: FlashOps.Op, status: ExecutionStatus) {
             ExecutionStatus.SUCCEEDED -> scheme.onTertiaryContainer
             ExecutionStatus.FAILED -> scheme.onErrorContainer
         }
-        val progress = execution?.progress?.coerceIn(0f, 1f)
+        val progress = execution?.overall ?: 0f
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = color, contentColor = onColor) {
             Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
@@ -180,14 +182,12 @@ private fun ExecutionSummary(op: FlashOps.Op, status: ExecutionStatus) {
                             Text(listOfNotNull(target.fileName, targetLabel).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    if (stage == ExecutionStatus.RUNNING && progress != null) {
-                        Text(stringResource(R.string.flash_percent, (progress * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
+                    if (stage == ExecutionStatus.RUNNING) {
+                        Text(stringResource(R.string.flash_percent, (progress * 100).toInt().coerceAtMost(99)), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 when (stage) {
-                    ExecutionStatus.RUNNING -> if (progress != null) {
-                        LinearWavyProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = onColor)
-                    } else LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth(), color = onColor)
+                    ExecutionStatus.RUNNING -> FlashProgress(progress, onColor)
                     ExecutionStatus.SUCCEEDED -> Text(stringResource(if (op.manualTarget?.anyKernel == true)
                         R.string.flash_ak3_finished else R.string.flash_done), style = MaterialTheme.typography.bodySmall)
                     ExecutionStatus.FAILED -> {
@@ -200,6 +200,18 @@ private fun ExecutionSummary(op: FlashOps.Op, status: ExecutionStatus) {
             }
         }
     }
+}
+
+@Composable
+internal fun FlashProgress(progress: Float, color: Color) {
+    val reduced = LocalReducedMotion.current
+    val level = animateFloatAsState(progress, MaterialTheme.motionScheme.fastEffectsSpec(), label = "Flash progress")
+    LinearWavyProgressIndicator(
+        progress = { (if (reduced) progress else level.value).coerceIn(0.04f, 1f) },
+        modifier = Modifier.fillMaxWidth().height(14.dp),
+        color = color,
+        trackColor = color.copy(alpha = 0.24f),
+    )
 }
 
 @Composable

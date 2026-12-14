@@ -11,7 +11,6 @@ import io.github.kernelpilot.flash.AnyKernel
 import io.github.kernelpilot.flash.Check
 import io.github.kernelpilot.flash.FlashException
 import io.github.kernelpilot.flash.FlashOps
-import io.github.kernelpilot.flash.FlashStep
 import io.github.kernelpilot.flash.ImageInfo
 import io.github.kernelpilot.flash.Images
 import io.github.kernelpilot.flash.Partition
@@ -23,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,6 +66,7 @@ internal data class FlashUi(
     val layout: PartitionLayout? = null,
     val layoutError: Boolean = false,
     val inspecting: Boolean = false,
+    val copyProgress: Float? = null,
     val picked: Picked? = null,
     val target: Partition? = null,
     val checking: Boolean = false,
@@ -105,14 +106,39 @@ internal class FlashViewModel : ViewModel() {
         viewModelScope.launch {
             inspect(uri.lastPathSegment ?: "File") {
                 val resolver = graph.app.contentResolver
+                var size = 0L
                 val name = runCatching {
-                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    resolver.query(uri, null, null, null, null)
+                        ?.use { cursor ->
+                            if (!cursor.moveToFirst()) return@use null
+                            val display = cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+                            size = runCatching { cursor.getLong(cursor.getColumnIndexOrThrow(OpenableColumns.SIZE)) }.getOrDefault(0L)
+                            display
+                        }
                 }.getOrNull() ?: uri.lastPathSegment ?: "File"
                 val dest = stagedInput(graph.app.filesDir, name)
                 try {
                     val stream = resolver.openInputStream(uri) ?: error("File could not be opened")
-                    stream.use { input -> dest.outputStream().use { input.copyTo(it) } }
+                    stream.use { input ->
+                        dest.outputStream().use { output ->
+                            val buffer = ByteArray(256 * 1024)
+                            var copied = 0L
+                            var percent = 0
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                copied += count
+                                if (size > 0) {
+                                    val next = (100 * copied / size).coerceAtMost(100).toInt()
+                                    if (next != percent) {
+                                        percent = next
+                                        _ui.update { it.copy(copyProgress = next / 100f) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     check(dest.length() > 0) { "The file is empty" }
                     readPackage(dest, name)
                 } catch (e: Exception) {
@@ -231,23 +257,26 @@ internal class FlashViewModel : ViewModel() {
             manualTarget = FlashOps.ManualTarget(picked.name, target, picked is Picked.Ak3, backup = backupEnabled, rebootAfter = rebootAfter),
             onSuccess = if (rebootAfter) ({ withContext(Dispatchers.IO) { flasher.reboot() } }) else null,
         ) { log ->
-            log.step(FlashStep.INSPECT, s.target?.fullName)
+            val backups = when {
+                !backupEnabled -> emptyList()
+                picked is Picked.Ak3 -> layout.anyKernelBackupTargets()
+                else -> listOfNotNull(s.target)
+            }
+            log.beginManual(s.target?.fullName, backups.size, picked is Picked.Ak3)
             log.add("Inspecting ${picked.name}…")
             // Recheck the selected target before backup/write in case root or storage changed during review.
             val results = checksFor(s, backupEnabled)
             results.forEach { log.add("${it.label}: ${it.detail}") }
             val failures = results.filterNot(Check::ok)
             if (failures.isNotEmpty()) throw FlashException(failures.joinToString("\n") { "${it.label}: ${it.detail}" })
+            if (backupEnabled) backups.forEach { flasher.backup(it, kernel, log) }
+            else log.add("Automatic backup disabled; skipping backup.")
             when (picked) {
                 is Picked.Image -> {
                     val t = requireNotNull(s.target)
-                    if (backupEnabled) flasher.backup(t, kernel, log)
-                    else log.add("Automatic backup disabled; skipping backup.")
                     flasher.flashImage(picked.file, t, log)
                 }
                 is Picked.Ak3 -> {
-                    if (backupEnabled) layout.anyKernelBackupTargets().forEach { flasher.backup(it, kernel, log) }
-                    else log.add("Automatic backup disabled; skipping backup.")
                     if (!flasher.flashAk3(picked.file, log)) throw FlashException("AnyKernel3 installer failed")
                 }
                 else -> throw FlashException("Nothing to flash")

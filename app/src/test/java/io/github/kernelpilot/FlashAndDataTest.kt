@@ -7,6 +7,8 @@ import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.SpecialParams
 import io.github.kernelpilot.flash.Ak3Check
 import io.github.kernelpilot.flash.AnyKernel
+import io.github.kernelpilot.flash.FlashLog
+import io.github.kernelpilot.flash.FlashStep
 import io.github.kernelpilot.flash.ImageKind
 import io.github.kernelpilot.flash.Images
 import io.github.kernelpilot.flash.KernelUpdates
@@ -191,6 +193,26 @@ class FlashAndDataTest {
             assertEquals(old, next.parentFile)
             assertTrue(runCatching { stagedInput(dir, "..") }.isFailure)
         } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun installerProgressSpansAllBackupsAndWaitsForInstaller() {
+        val log = FlashLog(null)
+        log.beginManual(null, backups = 2, installer = true)
+        val levels = mutableListOf(log.execution.value!!.overall)
+        for (target in listOf("boot_a", "dtbo_a")) {
+            for (step in listOf(FlashStep.BACKUP, FlashStep.VERIFY_BACKUP)) {
+                log.step(step, target)
+                levels += log.execution.value!!.overall
+                log.stepProgress(1f)
+                levels += log.execution.value!!.overall
+                log.progress(null)
+                levels += log.execution.value!!.overall
+            }
+        }
+        log.step(FlashStep.INSTALL)
+        levels += log.execution.value!!.overall
+        assertEquals(levels.sorted(), levels)
+        assertEquals(5f / 6f, levels.last(), 0.001f)
     }
 
     @Test fun anyKernelInspection() {

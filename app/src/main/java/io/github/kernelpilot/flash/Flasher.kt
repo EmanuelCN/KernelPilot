@@ -22,7 +22,15 @@ import java.util.UUID
 
 enum class FlashStep { INSPECT, BACKUP, VERIFY_BACKUP, WRITE, VERIFY_WRITE, INSTALL }
 
-data class FlashExecution(val step: FlashStep, val target: String? = null, val progress: Float? = null)
+data class FlashExecution(
+    val step: FlashStep,
+    val target: String? = null,
+    val progress: Float? = null,
+    val completed: Int = 0,
+    val total: Int = 1,
+) {
+    val overall get() = ((completed + (progress ?: 0f)) / total).coerceIn(0f, 1f)
+}
 
 /** Live log + progress of a flashing operation; always persisted to flash_logs. */
 class FlashLog(private val dir: File?) {
@@ -35,15 +43,23 @@ class FlashLog(private val dir: File?) {
     private val stamp = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     fun add(msg: String) = _lines.update { it + "[${stamp.format(Date())}] $msg" }
+    // Inspection, a copy and verification per backup, then installation or write + readback.
+    fun beginManual(target: String?, backups: Int, installer: Boolean) {
+        val total = 1 + 2 * backups + if (installer) 1 else 2
+        _execution.value = FlashExecution(FlashStep.INSPECT, target, total = total)
+    }
+
     fun step(step: FlashStep, target: String? = null) {
-        _execution.value = FlashExecution(step, target)
+        val previous = _execution.value
+        _execution.value = if (previous == null || previous.total == 1) FlashExecution(step, target)
+            else FlashExecution(step, target, completed = previous.completed + 1, total = previous.total)
     }
 
     fun stepProgress(p: Float?) { _execution.update { it?.copy(progress = p) } }
 
     fun progress(p: Float?, updateStep: Boolean = true) {
         _progress.value = p
-        if (updateStep) stepProgress(p)
+        if (updateStep && p != null) stepProgress(p)
     }
 
     fun save(name: String): File? = runCatching {

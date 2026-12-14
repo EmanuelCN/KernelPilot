@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -132,7 +131,7 @@ fun ManualFlasherScreen() {
                     if (picked != null) {
                         FileCard(picked, active?.running != true, launchPicker)
                     } else {
-                        ChooseFile(ui.inspecting, (ui.layout != null || ui.layoutError) && active?.running != true, launchPicker)
+                        ChooseFile(ui.inspecting, ui.copyProgress, (ui.layout != null || ui.layoutError) && active?.running != true, launchPicker)
                     }
                 }
                 if (active?.running == true || ui.busy) FlashNote(Icons.Rounded.Info, stringResource(R.string.flash_busy))
@@ -196,7 +195,7 @@ fun ManualFlasherScreen() {
 }
 
 @Composable
-private fun ChooseFile(inspecting: Boolean, enabled: Boolean, onChoose: () -> Unit) {
+private fun ChooseFile(inspecting: Boolean, progress: Float?, enabled: Boolean, onChoose: () -> Unit) {
     FlashSurface {
         Column(Modifier.fillMaxWidth().padding(vertical = Space.m), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -206,7 +205,7 @@ private fun ChooseFile(inspecting: Boolean, enabled: Boolean, onChoose: () -> Un
             Text(stringResource(R.string.flash_file_formats), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             if (inspecting) {
-                CircularProgressIndicator(Modifier.size(24.dp))
+                FlashProgress(progress ?: 0f, MaterialTheme.colorScheme.primary)
                 Text(stringResource(R.string.flash_inspecting), style = MaterialTheme.typography.bodySmall)
             } else FilledTonalButton(onClick = onChoose, enabled = enabled) {
                 Icon(Icons.Rounded.FolderOpen, null)
