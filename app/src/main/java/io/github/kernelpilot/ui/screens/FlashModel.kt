@@ -12,10 +12,12 @@ import io.github.kernelpilot.flash.Check
 import io.github.kernelpilot.flash.FlashException
 import io.github.kernelpilot.flash.FlashOps
 import io.github.kernelpilot.flash.ImageInfo
+import io.github.kernelpilot.flash.ImageKind
 import io.github.kernelpilot.flash.Images
 import io.github.kernelpilot.flash.Partition
 import io.github.kernelpilot.flash.PartitionLayout
 import io.github.kernelpilot.flash.Partitions
+import io.github.kernelpilot.flash.SlotImageInspector
 import io.github.kernelpilot.graph
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,13 +48,21 @@ internal fun stagedInput(filesDir: File, displayName: String): File {
 
 internal sealed interface Picked {
     val name: String
-    data class Image(val file: File, override val name: String, val info: ImageInfo, val partitions: List<String>) : Picked {
-        fun targets(layout: PartitionLayout?) = layout?.partitions?.filter { it.name in partitions }.orEmpty()
+    data class Image(
+        val file: File,
+        override val name: String,
+        val info: ImageInfo,
+        val partitions: List<String>,
+        val treeTargets: List<Partition> = emptyList(),
+    ) : Picked {
+        fun targets(layout: PartitionLayout?) = layout?.partitions?.filter {
+            if (info.kind == ImageKind.DTB) it in treeTargets else it.name in partitions
+        }.orEmpty()
 
         fun defaultTarget(layout: PartitionLayout?): Partition? {
             // Boot and recovery can share a header. Require deliberate selection in that case.
             val targets = targets(layout)
-            if (targets.any { it.name == "recovery" }) return null
+            if (targets.any { it.name == "recovery" } || targets.map { it.name }.distinct().size > 1) return null
             return targets.firstOrNull { it.slot == layout?.activeSlot }
                 ?: targets.singleOrNull { it.slot.isEmpty() }
         }
@@ -180,7 +190,16 @@ internal class FlashViewModel : ViewModel() {
                 }
             }
         }
-        val info = Images.parseFile(f)
+        val info = if (download == null) Images.manualImage(f, name) else Images.parseFile(f)
+        if (info.kind == ImageKind.DTB && download == null && !Images.isRecoveryName(name)) {
+            val exported = Regex("""dtb-(boot|vendor_boot|vendor_kernel_boot|dtb)(?:_[ab])?\.img""")
+                .matchEntire(name.lowercase())?.groupValues?.get(1)
+            val targets = _ui.value.layout?.partitions.orEmpty().filter {
+                (exported == null || it.name == exported) &&
+                    (it.name == "dtb" || SlotImageInspector.embeddedTree(it) != null)
+            }
+            return Picked.Image(f, name, info, targets.map { it.name }.distinct(), targets)
+        }
         val partitions = if (download == null) Images.manualPartitions(info, name)
             else info.kind.partitions.filter { it == download.partition }
         return when {
@@ -274,7 +293,9 @@ internal class FlashViewModel : ViewModel() {
             when (picked) {
                 is Picked.Image -> {
                     val t = requireNotNull(s.target)
-                    flasher.flashImage(picked.file, t, log)
+                    if (picked.info.kind == ImageKind.DTB && t.name != "dtb") {
+                        flasher.flashEmbeddedTree(picked.file, t, log)
+                    } else flasher.flashImage(picked.file, t, log)
                 }
                 is Picked.Ak3 -> {
                     if (!flasher.flashAk3(picked.file, log)) throw FlashException("AnyKernel3 installer failed")

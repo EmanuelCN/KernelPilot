@@ -31,9 +31,9 @@ data class PartitionLayout(
  * by-name links, never from guesses.
  */
 object Partitions {
-    val KERNEL_PARTS = listOf("boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery")
+    val KERNEL_PARTS = listOf("boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "dtb", "recovery")
     /** Readable for backup, never flashed by this app (verified boot settings). */
-    val BACKUP_ONLY = setOf("vbmeta", "vbmeta_system", "dtb")
+    val BACKUP_ONLY = setOf("vbmeta", "vbmeta_system")
 
     fun prop(name: String): String = runCatching {
         ProcessBuilder("getprop", name).start().inputStream.bufferedReader().readText().trim()

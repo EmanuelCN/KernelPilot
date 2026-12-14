@@ -233,6 +233,7 @@ private fun FileCard(file: Picked, canChange: Boolean, onChange: () -> Unit) {
             ImageKind.BOOT -> R.string.flash_boot_image
             ImageKind.INIT_BOOT -> R.string.flash_init_boot_image
             ImageKind.VENDOR_BOOT -> R.string.flash_vendor_boot_image
+            ImageKind.DTB -> R.string.flash_dtb_image
             ImageKind.DTBO -> R.string.flash_dtbo_image
             else -> R.string.raw_image
         })

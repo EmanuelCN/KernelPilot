@@ -2,6 +2,8 @@ package io.github.kernelpilot
 
 import io.github.kernelpilot.flash.ComponentKind
 import io.github.kernelpilot.flash.CompressionFormat
+import io.github.kernelpilot.flash.DeviceTree
+import io.github.kernelpilot.flash.ImageKind
 import io.github.kernelpilot.flash.Images
 import io.github.kernelpilot.flash.KernelVersionScanner
 import io.github.kernelpilot.flash.Partitions
@@ -284,13 +286,56 @@ class SlotImageInspectorTest {
         assertArrayEquals(ramdiskBytes, entries["ramdisk-vendor_kernel_boot_b.cpio"])
     }
 
-    @Test fun exportsExactDtbAcrossBootGenerationsAndRejectsTruncation() = runTest {
-        val blob = ByteBuffer.allocate(72).apply {
+    private fun treeBlob() = ByteBuffer.allocate(72).apply {
             putInt(0xd00dfeed.toInt()).putInt(72).putInt(56).putInt(72).putInt(40)
             putInt(17).putInt(16).putInt(0).putInt(0).putInt(16)
             position(56)
             putInt(1).putInt(0).putInt(2).putInt(9)
         }.array()
+
+    @Test fun manualTreeReplacesOnlyTheDiscoveredRegion() = runTest {
+        val blob = treeBlob()
+        val tree = File.createTempFile("tree", ".dtb").apply { deleteOnExit() }
+        tree.writeBytes(blob + blob.copyOf(50))
+        assertEquals(ImageKind.UNKNOWN, Images.manualImage(tree, "dtb.img").kind)
+        tree.writeBytes(blob)
+        assertEquals(ImageKind.DTB, Images.manualImage(tree, "dtb").kind)
+        val vendor = buildVendorBoot(4, ByteArray(4097), "")
+        val header = vendor.readBytes()
+        ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).putInt(2100, blob.size * 2)
+        val trailer = ByteArray(4096) { 0x41 }
+        vendor.writeBytes(header + blob + blob + trailer)
+        val part = SlotImageInspector.discoverFileExportables(vendor, "vendor_boot", "vendor_boot_b")
+            .single { it.kind == ComponentKind.DTB }
+        DeviceTree.replace(vendor, tree, part)
+        val expected = header + blob + ByteArray(blob.size) + trailer
+        assertArrayEquals(expected, vendor.readBytes())
+        tree.writeBytes(blob + blob + blob)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { DeviceTree.replace(vendor, tree, part) }
+        assertArrayEquals(expected, vendor.readBytes())
+    }
+
+    @Test fun manualTreeTablesAreDistinctFromOverlaysAndVendorTargetsStayExplicit() {
+        val table = ByteBuffer.allocate(136).apply {
+            putInt(0xd7b7ab1e.toInt()).putInt(136).putInt(32).putInt(32).putInt(1).putInt(32)
+            position(32)
+            putInt(72).putInt(64)
+            position(64)
+            put(treeBlob())
+        }.array()
+        val file = File.createTempFile("table", ".img").apply { writeBytes(table); deleteOnExit() }
+        assertEquals(ImageKind.DTB, Images.manualImage(file, "dtb-vendor_boot_a.img").kind)
+        assertEquals(ImageKind.DTBO, Images.manualImage(file, "dtbo.img").kind)
+        ByteBuffer.wrap(table).putInt(36, 132)
+        file.writeBytes(table)
+        assertEquals(ImageKind.UNKNOWN, Images.manualImage(file, "dtb.img").kind)
+        val info = Images.parseFile(buildVendorBoot(4, ByteArray(128), ""))
+        assertEquals(listOf("vendor_kernel_boot"), Images.manualPartitions(info, "vendor_kernel_boot_b.img"))
+        assertEquals(listOf("vendor_boot"), Images.manualPartitions(info, "vendor_boot.img"))
+    }
+
+    @Test fun exportsExactDtbAcrossBootGenerationsAndRejectsTruncation() = runTest {
+        val blob = treeBlob()
         val trees = blob + blob
         suspend fun check(file: File, name: String) {
             val part = SlotImageInspector.discoverFileExportables(file, name, name + "_b")

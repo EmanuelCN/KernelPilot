@@ -418,7 +418,7 @@
     <string name="app_update_install">Install</string>
     <string name="app_update_install_failed">Couldn’t open the Android package installer.</string>
     <string name="app_update_install_permission">Allow installs from KernelPilot in Android settings, then try again.</string>
-    <string name="manual_flasher_help">Choose an AnyKernel3 zip or an image for boot, recovery, init_boot, vendor_boot, vendor_kernel_boot or dtbo. The file is inspected, checked against the device, and the target partition is backed up and verified before anything is written. Nothing reboots automatically.</string>
+    <string name="manual_flasher_help">Choose an AnyKernel3 ZIP, a DTB, or a boot, recovery, init_boot, vendor_boot, vendor_kernel_boot or dtbo image. A DTB can go to a dedicated dtb partition or replace an existing tree in a boot image if it fits. Use dtb.img or a .dtb extension for DTB tables. Check the partition and slot before flashing.</string>
     <string name="layout_unavailable">The partition layout could not be read. Root is required and the device must expose by-name partition links.</string>
     <string name="ab_device">A/B device</string>
     <string name="yes_virtual_ab">Yes (Virtual A/B)</string>
@@ -558,6 +558,7 @@
     <string name="flash_boot_image">Android boot image</string>
     <string name="flash_init_boot_image">Init boot image</string>
     <string name="flash_vendor_boot_image">Vendor boot image</string>
+    <string name="flash_dtb_image">Device tree blob (DTB)</string>
     <string name="flash_dtbo_image">DTBO image</string>
     <string name="flash_device_info">Device information</string>
     <string name="flash_partition_scheme">Partition scheme</string>

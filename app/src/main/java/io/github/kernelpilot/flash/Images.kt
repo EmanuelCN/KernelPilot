@@ -20,6 +20,7 @@ enum class ImageKind(val partitions: List<String>) {
     RECOVERY_RAMDISK(emptyList()),
     VENDOR_BOOT(listOf("vendor_boot", "vendor_kernel_boot")),
     DTBO(listOf("dtbo")),
+    DTB(emptyList()), // Manual only. The containing partition depends on the device layout.
     VBMETA(emptyList()),
     UNKNOWN(emptyList()),
 }
@@ -67,8 +68,26 @@ object Images {
     internal fun isRecoveryName(name: String): Boolean =
         recoveryName.matches(name.substringBeforeLast('.'))
 
+    private val treeName = Regex("""dtb(?:[_. (\-].*)?""", RegexOption.IGNORE_CASE)
+
+    internal fun manualImage(file: File, name: String): ImageInfo {
+        val info = parseFile(file)
+        // Android uses the same table magic for DTB and DTBO images.
+        val namedTree = treeName.matches(name) || name.endsWith(".dtb", ignoreCase = true)
+        if (info.kind == ImageKind.DTB && (name.endsWith(".dtbo", true) || name.startsWith("dtbo.", true))) {
+            return info.copy(kind = ImageKind.UNKNOWN)
+        }
+        val candidate = info.kind == ImageKind.DTB || (info.kind == ImageKind.DTBO && namedTree)
+        if (!candidate) return info
+        return info.copy(kind = if (DeviceTree.validImage(file)) ImageKind.DTB else ImageKind.UNKNOWN)
+    }
+
     internal fun manualPartitions(info: ImageInfo, name: String): List<String> = when {
         isRecoveryName(name) -> if (info.supportsRecovery) listOf("recovery") else emptyList()
+        info.kind == ImageKind.VENDOR_BOOT -> {
+            val stem = name.substringBeforeLast('.').lowercase().removeSuffix("_a").removeSuffix("_b")
+            if (stem in info.kind.partitions) listOf(stem) else info.kind.partitions
+        }
         info.kind.partitions.any { it.equals(name.substringBeforeLast('.'), ignoreCase = true) } -> info.kind.partitions
         info.supportsRecovery -> info.kind.partitions + "recovery"
         else -> info.kind.partitions
@@ -183,6 +202,7 @@ object Images {
             magic8 == "VNDRBOOT" -> ImageInfo(ImageKind.VENDOR_BOOT, u32(8).toInt(), 0, u32(24), null, avb, totalSize)
             header.size >= 4 && ByteBuffer.wrap(header, 0, 4).order(ByteOrder.BIG_ENDIAN).int == 0xd7b7ab1e.toInt() ->
                 ImageInfo(ImageKind.DTBO, null, 0, 0, null, avb, totalSize)
+            DeviceTree.validHeader(header, totalSize) -> ImageInfo(ImageKind.DTB, null, 0, 0, null, avb, totalSize)
             magic8.startsWith("AVB0") -> ImageInfo(ImageKind.VBMETA, null, 0, 0, null, false, totalSize)
             else -> ImageInfo(ImageKind.UNKNOWN, null, 0, 0, null, avb, totalSize)
         }

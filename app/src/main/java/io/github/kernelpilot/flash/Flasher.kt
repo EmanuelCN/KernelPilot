@@ -314,29 +314,68 @@ class Flasher(private val context: Context, private val priv: Privileged) {
         backupEnabled: Boolean = true,
     ): List<Check> = withContext(Dispatchers.IO) {
         val checks = ArrayList<Check>()
-        checks += if (target.name == "recovery") {
+        val tree = info.kind == ImageKind.DTB
+        val embedded = tree && target.name != "dtb"
+        val section = if (embedded) SlotImageInspector.embeddedTree(target) else null
+        checks += if (tree) {
+            Check("Device tree", (!embedded || section != null) && DeviceTree.validImage(image),
+                if (embedded) "Replace the existing DTB inside ${target.fullName}" else "Dedicated DTB partition")
+        } else if (target.name == "recovery") {
             Check("Image type", info.supportsRecovery, "Recovery requires an Android boot-format image containing a ramdisk")
         } else {
             Check("Image type", target.name in info.kind.partitions,
                 if (info.kind.partitions.isEmpty()) "Unrecognised or unsupported image (${info.kind})" else "${info.kind} image for ${info.kind.partitions.joinToString("/")}")
         }
         checks += Check("Writable partition", target.name !in Partitions.BACKUP_ONLY, if (target.name in Partitions.BACKUP_ONLY) "${target.name} is backup-only" else target.fullName)
-        checks += Check("Fits partition", info.size <= target.size, "${info.size} of ${target.size} bytes")
+        val capacity = section?.size ?: target.size
+        checks += Check(if (embedded) "Fits DTB section" else "Fits partition", info.size <= capacity,
+            "${info.size} of $capacity bytes")
         val resolved = physicalPath(target.path)
         checks += Check("Physical partition", resolved != null, resolved ?: target.path)
+        if (tree) {
+            checks += Check("Verified boot", true,
+                "Use a compatible tree on an unlocked device. Changing the DTB invalidates the original signature.",
+                warning = true)
+        } else {
+            checks += headerCheck(target, info)
+        }
+        val copies = (if (backupEnabled) 1 else 0) + (if (embedded) 1 else 0)
+        if (copies > 0) {
+            checks += Check("Storage space", backupRoot.apply { mkdirs() }.usableSpace > target.size * copies + 64L * 1024 * 1024,
+                "${backupsDir.usableSpace / 1_048_576} MiB free")
+        }
+        checks
+    }
+
+    private fun headerCheck(target: Partition, info: ImageInfo): Check {
         val current = runCatching {
             RootStream.read("dd if=${q(target.path)} bs=16384 count=1") { it.readBytes() }
         }.getOrNull()?.let { Images.parse(it, target.size) }
         val sameVersion = current == null || current.kind == ImageKind.UNKNOWN || current.headerVersion == info.headerVersion
-        checks += Check("Header version", sameVersion,
+        return Check("Header version", sameVersion,
             "Image v${info.headerVersion ?: "-"}, partition v${current?.headerVersion ?: "-"}" +
                 if (current == null || current.kind == ImageKind.UNKNOWN) " (partition header unavailable)" else "",
             warning = info.headerVersion != null && (current == null || current.kind == ImageKind.UNKNOWN))
-        if (backupEnabled) {
-            checks += Check("Backup space", backupRoot.apply { mkdirs() }.usableSpace > target.size + 64L * 1024 * 1024,
-                "${backupsDir.usableSpace / 1_048_576} MiB free")
+    }
+
+    /** Never write a bare DTB over a boot image. Patch a private copy and verify the full write. */
+    internal suspend fun flashEmbeddedTree(tree: File, target: Partition, log: FlashLog) = withContext(Dispatchers.IO) {
+        require(target.name in setOf("boot", "vendor_boot", "vendor_kernel_boot") && isPhysical(target.path))
+        val image = File(jobDir, "repacked.img")
+        try {
+            log.add("Preparing ${target.fullName} with the selected DTB…")
+            RootStream.read("dd if=${q(target.path)} bs=1048576") { input ->
+                image.outputStream().use { output ->
+                    check(input.copyTo(output, 1 shl 20) == target.size) { "Incomplete boot image" }
+                }
+            }
+            val component = SlotImageInspector.discoverFileExportables(image, target.name, target.fullName)
+                .singleOrNull { it.kind == ComponentKind.DTB } ?: throw FlashException("DTB section unavailable")
+            DeviceTree.replace(image, tree, component)
+            flashImage(image, target, log)
+        } finally {
+            image.delete()
         }
-        checks
     }
 
     /**

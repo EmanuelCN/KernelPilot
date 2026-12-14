@@ -96,6 +96,11 @@ object SlotImageInspector {
             exportables(Partition(partitionName, fullName.removePrefix(partitionName), file.path, file.length()), file)
         }
 
+    internal fun embeddedTree(source: Partition): ExportableComponent? {
+        if (source.name !in setOf("boot", "vendor_boot", "vendor_kernel_boot")) return null
+        return exportables(source).singleOrNull { it.kind == ComponentKind.DTB }
+    }
+
     /** Use the same section boundaries for live partitions and saved images. */
     private fun exportables(source: Partition, file: File? = null): List<ExportableComponent> = runCatching {
         fun read(offset: Long, length: Int): ByteArray =
