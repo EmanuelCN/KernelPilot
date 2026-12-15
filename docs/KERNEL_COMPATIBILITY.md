@@ -229,6 +229,14 @@ periodically during monitoring. Restarting keeps saved totals and starts
 a fresh interval. Time and drain while the service was stopped are
 excluded.
 
+With the monitor enabled, open Battery monitor → Detailed stats →
+Charge counter to see the live source, the kernel path when applicable,
+and whether drain tracking is continuous or based on battery level.
+The smallest observed drop and the count of drops between level changes
+come from regular unplugged samples. These observations restart with the
+service, a stats reset or a confirmed source change. They show how finely the
+counter updates. Absolute accuracy requires an independent reference.
+
 If the notification disappears, capture the monitor state before
 reopening the app. The service dump includes poll and publish times,
 notification permission, channel importance, and whether Android lists

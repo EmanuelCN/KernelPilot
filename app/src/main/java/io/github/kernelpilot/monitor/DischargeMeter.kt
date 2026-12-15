@@ -44,7 +44,10 @@ internal class DischargeMeter {
     private var alternate: ChargeReading? = null
     private var heldLevel: RoundedBatch? = null
     private var awaitingSource = false
+    var rejected = false
+        private set
     val measuring get() = !awaitingSource && counters[FINE] != 0.0 && counters[PENDING] == 0.0 && measured
+    val capacityUah get() = counters[FULL].takeIf { !awaitingSource && it > 0 }
 
     fun reset(session: BatterySession, reading: ChargeReading?): BatterySession {
         measured = false
@@ -57,6 +60,7 @@ internal class DischargeMeter {
         heldLevel = null
         alternate = null
         awaitingSource = false
+        rejected = false
         source = null
         counters.fill(0.0)
         if (session.lastDischarging == true && session.lastPowered == false && reading?.uah != null) {
@@ -139,6 +143,7 @@ internal class DischargeMeter {
 
     fun checkpoint(previous: BatterySession, elapsed: Long, uptime: Long, level: Float, screenOn: Boolean,
         powered: Boolean, discharging: Boolean?, reading: ChargeReading?): BatterySession {
+        rejected = false
         val continuing = previous.lastElapsed > 0 && elapsed >= previous.lastElapsed &&
             previous.lastPowered == false && previous.lastDischarging == true
         // Keep both possible baselines for a level and source change
@@ -311,7 +316,7 @@ internal class DischargeMeter {
             changedSource || switchedWhilePending || counters[FULL] == 0.0 || !active && !powered ||
                 charge == null -> -1
             else -> advance(previous, next, charge, reading.calibratedUa,
-                if (!delayed) -1.0 else if (ownerOn) 1.0 else 0.0)
+                if (!delayed) -1.0 else if (ownerOn) 1.0 else 0.0).also { rejected = it < 0 }
         }
         if (edge && !simultaneous || result < 0 || batch?.remaining == 0.0) batch = null
         if (moved && result >= 0) lastMovement = elapsed

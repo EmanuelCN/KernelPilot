@@ -236,6 +236,11 @@ internal class BatteryTracker(
     private var tracking = false
     private val meter = DischargeMeter()
     val measuring get() = meter.measuring
+    private val observations = ChargeCounterObservations()
+
+    fun counterStats(gauge: BatteryGauge?, now: Long) =
+        observations.snapshot(gauge, store.value.lastPowered, now)
+
     /** Does nothing unless the battery monitor is on: the temperature notification alone keeps no session. */
     suspend fun onTick(batteryEnabled: Boolean, level: Float, screenOn: Boolean, charging: Boolean,
         boundary: Boolean = false, discharging: Boolean? = !charging, time: Pair<Long, Long> = clock(),
@@ -243,6 +248,7 @@ internal class BatteryTracker(
         if (!batteryEnabled) {
             if (tracking) requestSave()
             tracking = false
+            observations.reset()
             return
         }
         val (elapsed, uptime) = time
@@ -250,10 +256,11 @@ internal class BatteryTracker(
         val persist = !tracking || boundary || elapsed - lastPersist >= PERSIST_MS ||
             previous.lastScreenOn != screenOn || previous.lastPowered != charging ||
             (!charging && previous.lastLevel.toInt() != level.toInt())
-        store.update(persist = false) {
+        val session = store.update(persist = false) {
             val baseline = if (tracking) it else it.copy(lastElapsed = 0)
             meter.checkpoint(baseline, elapsed, uptime, level, screenOn, charging, discharging, reading)
         }
+        observations.observe(session, reading, meter.measuring, meter.capacityUah, meter.rejected)
         tracking = true
         if (persist) {
             requestSave()
@@ -264,10 +271,12 @@ internal class BatteryTracker(
     suspend fun reset(level: Float?, screenOn: Boolean, boot: Int, powered: Boolean?, discharging: Boolean? = powered?.not(),
         time: Pair<Long, Long> = clock(), wall: Long = System.currentTimeMillis(), reading: ChargeReading? = null) {
         val (elapsed, uptime) = time
-        store.update(persist = false) {
+        val session = store.update(persist = false) {
             meter.reset(BatteryAccounting.reset(elapsed, uptime, level, screenOn, boot, powered, discharging,
                 wall, reading?.uah), reading)
         }
+        observations.reset()
+        observations.observe(session, reading, meter.measuring, meter.capacityUah)
         requestSave()
         tracking = level != null
         lastPersist = elapsed

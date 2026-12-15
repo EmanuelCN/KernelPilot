@@ -50,6 +50,7 @@ import io.github.kernelpilot.graph
 import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.monitor.BatteryAccounting
 import io.github.kernelpilot.monitor.BatterySessionIpc
+import io.github.kernelpilot.monitor.ChargeCounterStats
 import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.BatteryStatsAccess
 import androidx.compose.foundation.rememberScrollState
@@ -82,7 +83,8 @@ fun BatteryDetailsDestination() {
     val ctx = LocalContext.current
     val view = rememberBatteryView()
     val sessions = remember(ctx) { BatterySessionIpc.observe(ctx) }
-    val session by sessions.collectAsStateWithLifecycle(null)
+    val snapshot by sessions.collectAsStateWithLifecycle(null)
+    val session = snapshot?.session
     val service by graph.settings.flow(Settings.batteryService).collectAsStateWithLifecycle(null)
     val refreshRate = remember(ctx) { displayRefreshRate(ctx) }
     val boot = remember(ctx) {
@@ -109,6 +111,10 @@ fun BatteryDetailsDestination() {
                 Modifier.padding(horizontal = Space.gutter, vertical = Space.s), style = MaterialTheme.typography.bodyMedium)
         }
         monitorSessionRows(session?.takeIf { start != null })
+        if (service == true) {
+            section(R.string.battery_charge_counter, topPadding = Space.m)
+            item("counter") { ChargeCounterRows(snapshot?.counter) }
+        }
         val load = view?.data?.live
         when (load) {
             is BatteryUsage.Load.Failed -> item("raw-failed") {
@@ -147,6 +153,57 @@ private fun LazyListScope.monitorSessionRows(session: BatterySession?) {
     )
     itemsIndexed(offRows, key = { i, _ -> "off_$i" }) { i, (label, value) ->
         BatteryStatRow(i, offRows.size, stringResource(label), value)
+    }
+}
+
+@Composable
+private fun ChargeCounterRows(stats: ChargeCounterStats?) {
+    if (stats == null) {
+        Text(stringResource(R.string.counter_waiting), Modifier.padding(horizontal = Space.gutter),
+            style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+    val path = stats.path
+    val source = when {
+        path == null -> R.string.counter_android
+        stats.source.startsWith("root/") -> R.string.counter_kernel_root
+        else -> R.string.counter_kernel_direct
+    }
+    val mode = when {
+        stats.powered -> R.string.counter_paused
+        stats.continuous -> R.string.counter_continuous
+        else -> R.string.counter_level_based
+    }
+    val step = stats.smallestUah?.let { stringResource(R.string.counter_uah, it) }
+    val percent = stats.smallestPercent?.let { value ->
+        remember(value) {
+            java.text.NumberFormat.getPercentInstance().apply {
+                maximumFractionDigits = if (value < 0.001) 6 else 3
+            }.format(value / 100)
+        }
+    }
+    val detail = when {
+        stats.chargeUah == null -> stringResource(R.string.counter_unavailable)
+        stats.drops == 0 && stats.powered -> stringResource(R.string.counter_unplug)
+        stats.drops == 0 -> stringResource(R.string.counter_collecting)
+        stats.betweenLevels == 0 -> stringResource(R.string.counter_level_only, stats.drops)
+        stats.drops == 1 -> stringResource(R.string.counter_only_drop)
+        else -> stringResource(R.string.counter_between_levels, stats.betweenLevels, stats.drops)
+    }
+    Column {
+        Segment(0, 4, stringResource(source), overline = stringResource(R.string.counter_source),
+            supporting = path?.path, supportingMono = true)
+        BatteryStatRow(1, 4, stringResource(R.string.counter_reading),
+            stats.chargeUah?.let { stringResource(R.string.counter_uah, it) } ?: stringResource(R.string.unavailable))
+        BatteryStatRow(2, 4, stringResource(R.string.counter_tracking), stringResource(mode))
+        BatteryStatRow(3, 4, stringResource(R.string.counter_smallest_drop), when {
+            step == null -> "—"
+            percent == null -> step
+            else -> stringResource(R.string.counter_step_percent, step, percent)
+        }, stacked = true)
+        Text(if (step == null) detail else stringResource(R.string.counter_resolution_note, detail),
+            Modifier.padding(horizontal = Space.gutter + Space.xs, vertical = Space.s),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

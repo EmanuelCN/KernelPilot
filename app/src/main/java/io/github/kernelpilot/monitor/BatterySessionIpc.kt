@@ -22,7 +22,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import java.io.File
+
+@Serializable
+internal data class BatteryMonitorSnapshot(val session: BatterySession, val counter: ChargeCounterStats? = null)
 
 /** The foreground service owns the session. The visible Stats screen requests a copy. */
 internal object BatterySessionIpc {
@@ -31,11 +35,11 @@ internal object BatterySessionIpc {
     private const val RESPONSE = 2
     private const val SNAPSHOT = "snapshot"
 
-    fun responder(read: () -> BatterySession): Messenger = Messenger(Handler(Looper.getMainLooper()) { request ->
+    fun responder(read: () -> BatteryMonitorSnapshot): Messenger = Messenger(Handler(Looper.getMainLooper()) { request ->
         if (request.what != REQUEST) return@Handler false
         request.replyTo?.let { client ->
             val response = Message.obtain(null, RESPONSE).apply {
-                data.putString(SNAPSHOT, AppJson.encodeToString(BatterySession.serializer(), read()))
+                data.putString(SNAPSHOT, AppJson.encodeToString(BatteryMonitorSnapshot.serializer(), read()))
             }
             try {
                 client.send(response)
@@ -46,7 +50,7 @@ internal object BatterySessionIpc {
         true
     })
 
-    fun observe(ctx: Context): Flow<BatterySession> = callbackFlow {
+    fun observe(ctx: Context): Flow<BatteryMonitorSnapshot> = callbackFlow {
         val app = ctx.applicationContext
         suspend fun saved() = withContext(Dispatchers.IO) {
             runCatching {
@@ -55,12 +59,17 @@ internal object BatterySessionIpc {
                 AppJson.decodeFromString(BatterySession.serializer(), json)
             }.getOrDefault(BatterySession())
         }
-        trySend(saved())
+        var lastSession = saved()
+        trySend(BatteryMonitorSnapshot(lastSession))
         val service = MutableStateFlow<Messenger?>(null)
         val replies = Messenger(Handler(Looper.getMainLooper()) { message ->
             if (message.what != RESPONSE) return@Handler false
             val json = message.data.getString(SNAPSHOT) ?: return@Handler true
-            runCatching { AppJson.decodeFromString(BatterySession.serializer(), json) }.getOrNull()?.let { trySend(it) }
+            if (service.value == null) return@Handler true
+            runCatching { AppJson.decodeFromString(BatteryMonitorSnapshot.serializer(), json) }.getOrNull()?.let {
+                lastSession = it.session
+                trySend(it)
+            }
             true
         })
         val connection = object : ServiceConnection {
@@ -69,10 +78,9 @@ internal object BatterySessionIpc {
             }
             override fun onServiceDisconnected(name: ComponentName) {
                 service.value = null
+                trySend(BatteryMonitorSnapshot(lastSession))
             }
-            override fun onBindingDied(name: ComponentName) {
-                service.value = null
-            }
+            override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
         }
         // Observe a running monitor without starting one or keeping it alive after it is disabled.
         app.bindService(Intent(app, MonitorService::class.java), connection, 0)
@@ -84,6 +92,7 @@ internal object BatterySessionIpc {
                     try {
                         target.send(request)
                     } catch (_: RemoteException) {
+                        trySend(BatteryMonitorSnapshot(lastSession))
                         return@collectLatest
                     }
                     delay(BatteryMonitorEvents.intervalMs(interactive = true))

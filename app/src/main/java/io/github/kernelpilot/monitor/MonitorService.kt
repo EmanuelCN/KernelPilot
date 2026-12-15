@@ -355,7 +355,13 @@ class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val settings by lazy { Settings(this) }
     private val batterySession by lazy { sessionStore(this) }
-    private val sessionMessenger by lazy { BatterySessionIpc.responder { batterySession.value } }
+    private val sessionMessenger by lazy {
+        BatterySessionIpc.responder {
+            val counter = if (activeFlags.value?.battery == true)
+                tracker.counterStats(lastGauge, SystemClock.elapsedRealtime()) else null
+            BatteryMonitorSnapshot(batterySession.value, counter)
+        }
+    }
     private val temperatureRoot by lazy { LibsuPrivileged() }
     private val temperatureReader by lazy { CpuTemperatureReader(KernelIo(temperatureRoot)) }
     private val events = BatteryMonitorEvents()
@@ -387,6 +393,7 @@ class MonitorService : Service() {
     /** The next history point starts a new segment: nothing is known about the time before it. */
     @Volatile private var historyStart = true
     private var historySource: String? = null
+    @Volatile private var lastGauge: BatteryGauge? = null
     @Volatile private var gaugeSource: String? = null
     private val statsReader by lazy { BatteryUsage(temperatureRoot, adb = { BatteryStatsAccess.adbGranted(this) }) }
     private val snapshots by lazy { StatsSnapshotStore(File(filesDir, StatsSnapshotStore.FILE)) }
@@ -448,6 +455,7 @@ class MonitorService : Service() {
                 activeFlags.value = it
                 if (!it.battery) {
                     lastCurrent = null
+                    lastGauge = null
                     batteryReads.trySend(null)
                 }
                 events.offer(null)
@@ -491,6 +499,7 @@ class MonitorService : Service() {
                             if (activeFlags.value?.battery != true) return@attempt
                             val gauge = BatteryGauge(state, SystemClock.elapsedRealtime(), reading, null)
                             gaugeSource = reading.source
+                            lastGauge = gauge
                             val read = BatteryRead(gauge)
                             request?.complete(read)
                             currentReads.trySend(read)
