@@ -208,7 +208,7 @@ class BatteryMonitorTest {
             tracker.onTick(true, 80f, true, false, boundary = true)
             now += 5_000
             tracker.onTick(true, 79f, true, false)
-            assertEquals(2, requested)
+            assertEquals(3, requested)
             assertEquals(0, store.writes)
             assertEquals(10_000L, store.value.screenOnDrainMs)
             assertEquals(2f, store.value.screenOnDrain, 0f)
@@ -274,7 +274,7 @@ class BatteryMonitorTest {
             assertEquals(1f, store.value.screenOnDrain, 0f)
 
             tracker.reset(79f, screenOn = false, boot = 4, powered = false)
-            assertEquals(2, store.writes)
+            assertEquals(3, store.writes)
             assertEquals(0f, store.value.screenOnDrain, 0f)
             assertEquals(0L, store.value.screenOnMs)
             assertEquals(0L, store.value.screenOffMs)
@@ -285,7 +285,7 @@ class BatteryMonitorTest {
             tracker.onTick(true, 78f, false, false)
             assertEquals(1f, store.value.screenOffDrain, 0f)
             assertEquals(3_000L, store.value.screenOffMs)
-            assertEquals(2, store.writes)
+            assertEquals(4, store.writes)
 
             tracker.reset(level = null, screenOn = false, boot = 4, powered = null)
             now += 5_000
@@ -349,18 +349,20 @@ class BatteryMonitorTest {
         assertEquals(10f, BatteryAccounting.perHour(later.screenOnDrain, later.screenOnDrainMs)!!, 0.001f)
     }
 
-    @Test fun pluggedInAndDrawingBatteryPowerStillCountsAsDischarging() {
-        val ac = BatteryManager.BATTERY_PLUGGED_AC
-        val b = BatteryNow(40f, BatteryManager.BATTERY_STATUS_NOT_CHARGING, ac, null, 4000, -325_000)
-        assertTrue(b.powered)
-        assertEquals(true, b.discharging())
-        assertNull(b.copy(currentUa = null).discharging())
-        assertEquals(false, b.copy(status = BatteryManager.BATTERY_STATUS_CHARGING, currentUa = 325_000).discharging())
-        val start = BatteryAccounting.checkpoint(BatterySession(), 1_000, 1_000, 40f, true, b.powered, b.discharging())
-        val later = BatteryAccounting.checkpoint(start, 361_000, 361_000, 39f, true, b.powered, b.discharging())
-        assertEquals(360_000L, later.screenOnDrainMs)
-        assertEquals(1f, later.screenOnDrain, 0f)
-        assertEquals(10f, BatteryAccounting.perHour(later.screenOnDrain, later.screenOnDrainMs)!!, 0.001f)
+    @Test fun pluggedInDischargeShowsLivePowerButNeverCountsTowardTheSession() {
+        for (status in listOf(BatteryManager.BATTERY_STATUS_NOT_CHARGING, BatteryManager.BATTERY_STATUS_DISCHARGING)) {
+            val b = BatteryNow(40f, status, BatteryManager.BATTERY_PLUGGED_AC, null, 4000, -325_000)
+            assertTrue(b.powered)
+            assertEquals(1.3, b.notificationWatts!!, 0.0001)
+            assertEquals(false, b.discharging())
+            assertEquals(false, b.copy(currentUa = null).discharging())
+            val start = BatteryAccounting.checkpoint(BatterySession(), 1_000, 1_000, 40f, true, b.powered, b.discharging())
+            val idle = BatteryAccounting.checkpoint(start, 361_000, 361_000, 39f, false, b.powered, b.discharging())
+            val unplug = BatteryAccounting.checkpoint(idle, 721_000, 365_000, 38f, true, false)
+            assertEquals(0L, unplug.screenOnDrainMs + unplug.screenOffDrainMs)
+            assertEquals(0L, unplug.deepSleepMs)
+            assertEquals(0f, unplug.screenOnDrain + unplug.screenOffDrain, 0f)
+        }
     }
 
     @Test fun existingSessionDurationsSeedTheDischargeRateDenominators() {
@@ -383,7 +385,7 @@ class BatteryMonitorTest {
         assertEquals(2f, updated.screenOnDrain, 0f)
     }
 
-    @Test fun elapsedTimeIncludesSuspendAndPowerTransitionsDoNotCountAsDischarge() {
+    @Test fun elapsedTimeIncludesSuspendAndStopsAtThePlugEvent() {
         val start = BatterySession(startElapsed = 1_000, lastElapsed = 1_000,
             lastUptime = 1_000, lastLevel = 51f, lastScreenOn = false, lastPowered = false)
         val wake = BatteryAccounting.checkpoint(start, 61_000, 2_000, 50f, true, false)
@@ -392,12 +394,12 @@ class BatteryMonitorTest {
         assertEquals(1f, wake.screenOffDrain, 0f)
         val plug = BatteryAccounting.checkpoint(wake, 65_000, 6_000, 53f, true, true)
         val unplug = BatteryAccounting.checkpoint(plug, 75_000, 16_000, 50f, true, false)
-        assertEquals(0L, unplug.screenOnMs)
-        assertEquals(0L, unplug.screenOnDrainMs)
+        assertEquals(4_000L, unplug.screenOnMs)
+        assertEquals(4_000L, unplug.screenOnDrainMs)
         assertEquals(0f, unplug.screenOnDrain, 0f)
         val later = BatteryAccounting.checkpoint(unplug, 76_000, 17_000, 49f, true, false)
-        assertEquals(1_000L, later.screenOnMs)
-        assertEquals(1_000L, later.screenOnDrainMs)
+        assertEquals(5_000L, later.screenOnMs)
+        assertEquals(5_000L, later.screenOnDrainMs)
         assertEquals(1f, later.screenOnDrain, 0f)
     }
 }

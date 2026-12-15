@@ -128,8 +128,8 @@ private fun LazyListScope.monitorSessionRows(session: BatterySession?) {
     section(R.string.screen_on, topPadding = Space.m)
     val onRows = listOf(
         R.string.duration to Format.duration(session?.screenOnDrainMs),
-        R.string.battery_drained to Format.percent(session?.screenOnDrain),
-        R.string.active_drain to rate(session?.let { BatteryAccounting.perHour(it.screenOnDrain, it.screenOnDrainMs) }),
+        R.string.battery_drained to Format.percent(session?.screenOnDrain, 1),
+        R.string.active_drain to rate(session?.let { BatteryAccounting.sessionRate(it.screenOnDrain, it.screenOnDrainMs) }),
     )
     itemsIndexed(onRows, key = { i, _ -> "on_$i" }) { i, (label, value) ->
         BatteryStatRow(i, onRows.size, stringResource(label), value)
@@ -140,10 +140,10 @@ private fun LazyListScope.monitorSessionRows(session: BatterySession?) {
     val awake = if (off != null && deepSleep != null) off - deepSleep else null
     val offRows = listOf(
         R.string.duration to Format.duration(off),
-        R.string.battery_drained to Format.percent(session?.screenOffDrain),
+        R.string.battery_drained to Format.percent(session?.screenOffDrain, 1),
         R.string.deep_sleep to (deepSleep?.let { Format.duration(it) + " (" + pct(it, off) + ")" } ?: "—"),
         R.string.awake to (awake?.let { Format.duration(it) + " (" + pct(it, off) + ")" } ?: "—"),
-        R.string.idle_drain to rate(session?.let { BatteryAccounting.perHour(it.screenOffDrain, it.screenOffDrainMs) }),
+        R.string.idle_drain to rate(session?.let { BatteryAccounting.sessionRate(it.screenOffDrain, it.screenOffDrainMs) }),
     )
     itemsIndexed(offRows, key = { i, _ -> "off_$i" }) { i, (label, value) ->
         BatteryStatRow(i, offRows.size, stringResource(label), value)

@@ -254,6 +254,20 @@ data class KernelSourceConfig(
     val configUrl: String? = null,
 )
 
+/** Baseline for one uninterrupted discharge and gauge deltas since the last level change. */
+@Serializable
+data class DischargeWindow(
+    val startLevel: Float,
+    val initialOn: Float,
+    val initialOff: Float,
+    val levelSince: Long,
+    val lastChargeUah: Long?,
+    val onUah: Long = 0,
+    val offUah: Long = 0,
+    val screenEdge: Long? = null,
+    val lastOnShare: Float = 0f,
+)
+
 /** Battery monitor accumulation since the last reset. */
 @Serializable
 data class BatterySession(
@@ -275,6 +289,7 @@ data class BatterySession(
     val screenOnDrainMs: Long = screenOnMs,
     val screenOffDrainMs: Long = screenOffMs,
     val lastDischarging: Boolean? = lastPowered?.not(),
+    val discharge: DischargeWindow? = null,
 ) {
     // One release included plugged-in time in screenOffMs and deepSleepMs.
     // Exclude all potentially powered sleep when importing its old totals.

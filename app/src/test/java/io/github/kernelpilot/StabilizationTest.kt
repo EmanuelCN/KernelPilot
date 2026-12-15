@@ -458,7 +458,7 @@ class StabilizationTest {
         repeat(100) { now += 5_000; t.onTick(batteryEnabled = false, level = 80f, screenOn = true, charging = false) }
         assertEquals(0, store.writes); assertFalse(f.exists())
         // Battery monitor on: accounting every tick, disk at most once a minute plus boundaries.
-        repeat(11) { now += 5_000; t.onTick(true, 80f - it * 0.1f, screenOn = true, charging = false) }
+        repeat(11) { now += 5_000; t.onTick(true, 80.9f - it * 0.08f, screenOn = true, charging = false) }
         assertEquals(1, store.writes)
         t.onTick(true, 78f, screenOn = false, charging = false, boundary = true)
         assertEquals(2, store.writes)

@@ -136,13 +136,22 @@ readings. The app can calibrate current against the charge counter
 when it has enough consistent readings. Android's battery history
 can extend the local view.
 
-In the live session and notification, active and idle drain are drops in
-Android's reported battery percentage during screen-on and screen-off
-discharge. Idle includes screen-off time when the CPU is awake. The
-monitor records level and screen changes in delivery order. If the gauge
-first reports a drop after unlock, its exact split across unlock is
-unknown. Restarting the process starts a fresh measurement interval and
-preserves the saved totals. The gap while the monitor was stopped is
+The live session and notification count only unplugged time and net
+percentage loss. Gauge rebounds correct the current unplugged interval.
+While connected, live current and power can still show battery discharge.
+Idle includes both screen-off awake time and deep sleep. Each hourly
+rate appears after five minutes in that screen state.
+
+When a percentage drop spans screen changes, the monitor uses consistent
+charge-counter readings to estimate the split. Without usable readings,
+a level update within five seconds of a single screen change after at
+least a minute at the same level is attributed to the preceding state.
+Otherwise the state before the level update receives the drop. The exact
+split cannot be recovered from whole percentages alone.
+
+The service saves at screen, power and whole-percentage boundaries and
+periodically during monitoring. Restarting keeps saved totals and starts
+a fresh interval. Time and drain while the service was stopped are
 excluded.
 
 If the notification disappears, capture the monitor state before
