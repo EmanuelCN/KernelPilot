@@ -32,6 +32,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.boot.Channels
 import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.parse.Format
+import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.LibsuPrivileged
 import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.data.JsonStore
@@ -194,11 +195,25 @@ internal data class BatteryCurrentSample(val battery: BatteryNow, val readStarte
 }
 
 /** Only a prompt, matching read can describe the charge at a queued transition. */
-internal data class BatteryGauge(val state: BatteryNow, val at: Long, val chargeUah: Long?, val currentUa: Int?) {
+internal data class BatteryGauge(val state: BatteryNow, val at: Long, val reading: ChargeReading, val currentUa: Int?) {
     fun matches(event: MonitorObservation): Boolean {
         val b = event.battery ?: return false
         return at - event.elapsed in 0..1_000L && b.level == state.level &&
             b.status == state.status && b.plugged == state.plugged
+    }
+}
+
+/** Current improves coarse splits only when sampled promptly with this charge. */
+internal class BatteryRead(val gauge: BatteryGauge) {
+    val withCurrent = CompletableDeferred<BatteryGauge>()
+    suspend fun sample() = withTimeoutOrNull(200L) { withCurrent.await() } ?: gauge
+
+    suspend fun provideCurrent(block: suspend (BatteryGauge) -> Unit) {
+        try {
+            block(gauge)
+        } finally {
+            withCurrent.complete(gauge)
+        }
     }
 }
 
@@ -345,7 +360,7 @@ class MonitorService : Service() {
     private val temperatureReader by lazy { CpuTemperatureReader(KernelIo(temperatureRoot)) }
     private val events = BatteryMonitorEvents()
     private val sampleCpu = MutableStateFlow(false)
-    private val batteryReads = Channel<CompletableDeferred<BatteryGauge?>?>(Channel.CONFLATED)
+    private val batteryReads = Channel<CompletableDeferred<BatteryRead?>?>(Channel.CONFLATED)
     private val screenReads = Channel<Unit>(Channel.CONFLATED)
     private val notifications = Channel<Boolean>(Channel.CONFLATED)
     private val saves = Channel<Unit>(Channel.CONFLATED)
@@ -371,7 +386,8 @@ class MonitorService : Service() {
     private val history by lazy { BatteryHistoryStore(File(filesDir, BatteryHistoryStore.FILE)) }
     /** The next history point starts a new segment: nothing is known about the time before it. */
     @Volatile private var historyStart = true
-    private val calibrator = CurrentCalibrator()
+    private var historySource: String? = null
+    @Volatile private var gaugeSource: String? = null
     private val statsReader by lazy { BatteryUsage(temperatureRoot, adb = { BatteryStatsAccess.adbGranted(this) }) }
     private val snapshots by lazy { StatsSnapshotStore(File(filesDir, StatsSnapshotStore.FILE)) }
     private val snapshotRequests = Channel<Unit>(Channel.CONFLATED)
@@ -429,8 +445,11 @@ class MonitorService : Service() {
                     value(Settings.resetOnReboot), value(Settings.resetOnPlug), value(Settings.resetAtLevelEnabled),
                     value(Settings.resetLevel), value(Settings.idleDrainAlert), value(Settings.idleDrainThreshold))
             }.distinctUntilChanged().collect {
-                if (!it.battery) lastCurrent = null
                 activeFlags.value = it
+                if (!it.battery) {
+                    lastCurrent = null
+                    batteryReads.trySend(null)
+                }
                 events.offer(null)
             }
         }
@@ -446,20 +465,59 @@ class MonitorService : Service() {
                 }
             }
         }
+        val currentReads = Channel<BatteryRead>(Channel.CONFLATED, onUndeliveredElement = {
+            it.withCurrent.complete(it.gauge)
+        })
         scope.launch(Dispatchers.IO) {
-            // Only one Binder read at a time. A stuck Health HAL cannot hold up the session clock.
-            val cache by lazy { getSharedPreferences("battery_notification_power", MODE_PRIVATE) }
+            val reader = lazy { BatteryGaugeReader.device(this@MonitorService, temperatureRoot) }
+            suspend fun closeGauge() {
+                if (!reader.isInitialized()) return
+                reader.value.close()
+                temperatureRoot.closeLane(Lane.BATTERY)
+            }
+            try {
+                for (request in batteryReads) {
+                    if (activeFlags.value?.battery != true) {
+                        closeGauge()
+                        request?.complete(null)
+                        continue
+                    }
+                    sensorStartedAt = SystemClock.elapsedRealtime()
+                    try {
+                        attempt("refresh battery readings") {
+                            events.refreshBattery { BatteryReader.batteryIntent(this@MonitorService)?.let(BatteryReader::state) }
+                            val state = events.battery ?: return@attempt
+                            val reading = reader.value.read(state.level)
+                            if (activeFlags.value?.battery != true) return@attempt
+                            val gauge = BatteryGauge(state, SystemClock.elapsedRealtime(), reading, null)
+                            gaugeSource = reading.source
+                            val read = BatteryRead(gauge)
+                            request?.complete(read)
+                            currentReads.trySend(read)
+                        }
+                    } finally {
+                        request?.complete(null)
+                        sensorStartedAt = null
+                    }
+                }
+            } finally {
+                currentReads.cancel()
+                closeGauge()
+            }
+        }
+        // Keep one current query in flight, independent of charge sampling.
+        // A blocked Health HAL cannot stall subsequent sysfs measurements.
+        scope.launch(Dispatchers.IO) {
+            val calibration = BatteryCurrentCalibration()
+            val cache by lazy { getSharedPreferences("battery_notification_power_android", MODE_PRIVATE) }
             val boot by lazy { bootCount() }
             var restorePending = true
             var persisted: BatteryNotificationPower? = null
-            for (request in batteryReads) {
-                if (activeFlags.value?.battery != true) {
-                    request?.complete(null)
-                    continue
-                }
-                val started = SystemClock.elapsedRealtime()
-                sensorStartedAt = started
-                try {
+            for (read in currentReads) {
+                read.provideCurrent { gauge ->
+                    val state = gauge.state
+                    val started = gauge.at
+                    if (activeFlags.value?.battery != true || SystemClock.elapsedRealtime() - started > 1_000) return@provideCurrent
                     if (restorePending) {
                         restorePending = false
                         persisted = attempt("restore battery notification power") {
@@ -468,38 +526,26 @@ class MonitorService : Service() {
                         notificationPower = persisted
                         if (persisted != null) queueNotification(heartbeat = false)
                     }
-                    attempt("refresh battery readings") {
-                        events.refreshBattery { BatteryReader.batteryIntent(this@MonitorService)?.let(BatteryReader::state) }
-                        val state = events.battery ?: return@attempt
+                    attempt("refresh battery current") {
                         val raw = BatteryReader.rawCurrent(this@MonitorService)
-                        val counter = BatteryReader.chargeCounterUah(this@MonitorService)
-                        // The same samples teach the current's unit from the gauge's own charge counter.
-                        calibrator.offer(started, raw, counter, state.status, state.plugged)?.let { factor ->
-                            if (CurrentScale.learned(this@MonitorService) != factor) {
-                                Log.i(TAG, "Battery current scale learned from the charge counter: x$factor")
-                                CurrentScale.save(this@MonitorService, factor)
-                            }
+                        if (activeFlags.value?.battery != true || SystemClock.elapsedRealtime() - started > 1_000) return@attempt
+                        val sample = calibration.sample(gauge, raw, CurrentScale.learned(this@MonitorService),
+                            { BatteryReader.chargeCounterUah(this@MonitorService) }) { factor ->
+                            CurrentScale.save(this@MonitorService, factor)
                         }
-                        val current = raw?.let {
-                            val factor = CurrentScale.learned(this@MonitorService) ?: CurrentScale.provisional(it, state.status, state.plugged)
-                            BatteryReader.currentUa(CurrentScale.apply(it, factor), state.status, state.plugged)
-                        }
+                        val current = sample.currentUa
                         lastCurrent = BatteryCurrentSample.afterRead(lastCurrent, state, started, current)
-                        val sampledAt = SystemClock.elapsedRealtime()
-                        request?.complete(BatteryGauge(state, sampledAt, counter, current))
                         val power = current?.let {
                             BatteryNotificationPower(state.status, state.plugged, it, state.voltageMv, started)
                         }
                         if (power != null) notificationPower = power
+                        read.withCurrent.complete(sample)
                         queueNotification(heartbeat = false)
                         if (power != null && boot >= 0 && power.shouldPersist(persisted)) {
                             power.persist(cache, boot)
                             persisted = power
                         }
                     }
-                } finally {
-                    request?.complete(null)
-                    sensorStartedAt = null
                 }
             }
         }
@@ -660,18 +706,24 @@ class MonitorService : Service() {
         val plugReset = powered && (s.lastPowered == false || connected == true && s.lastPowered == null) &&
             flags.resetOnPlug
         // Never attach a cached pre-transition charge to a queued boundary.
-        val chargeUah = gauge?.chargeUah
+        val reading = gauge?.reading
+        // Never subtract counters from different pack or cell reporting domains.
+        val changedSource = reading?.uah != null && historySource != null && historySource != reading.source
         val sample = BatterySample(event.wall, elapsed, event.uptime, boot, b.level, interactive,
-            powered, b.charging, chargeUah, b.currentMa, b.voltageMv, b.tempC, segmentStart = historyStart)
-        if (history.offer(sample)) historyStart = false
+            powered, b.charging, reading?.uah, b.currentMa, b.voltageMv, b.tempC, segmentStart = historyStart,
+            counterStart = changedSource)
+        if (history.offer(sample)) {
+            historyStart = false
+            if (reading?.uah != null) historySource = reading.source
+        }
         if (s.startElapsed == 0L || bootReset || plugReset || levelReset) {
-            tracker.reset(b.level, interactive, boot, powered, discharging, time, event.wall, gauge?.chargeUah)
+            tracker.reset(b.level, interactive, boot, powered, discharging, time, event.wall, gauge?.reading)
         } else {
             if (s.bootCount != boot) {
                 batterySession.update(persist = false) { it.copy(bootCount = boot) }
                 saves.trySend(Unit)
             }
-            tracker.onTick(true, b.level, interactive, powered, connected != null, discharging, time, gauge?.chargeUah)
+            tracker.onTick(true, b.level, interactive, powered, connected != null, discharging, time, gauge?.reading)
         }
         val since = lastSnapshot?.let { elapsed - it }
         if (since == null || since >= SNAPSHOT_MS || (connected != null && since >= SNAPSHOT_MIN_MS)) {
@@ -703,12 +755,18 @@ class MonitorService : Service() {
     // if the HAL stops responding. The event retains its original timestamps.
     private suspend fun requestGauge(event: MonitorObservation, needSample: Boolean): BatteryGauge? {
         val now = SystemClock.elapsedRealtime()
-        val stalled = sensorStartedAt?.let { now - it >= 200L } == true
+        val stalled = sensorStartedAt?.let { now - it >= 500L } == true
         val reply = if (needSample && !stalled && now - event.elapsed in 0..1_000L)
-            CompletableDeferred<BatteryGauge?>() else null
+            CompletableDeferred<BatteryRead?>() else null
         batteryReads.trySend(reply)
         if (reply == null) return null
-        return withTimeoutOrNull(200L) { reply.await() }?.takeIf {
+        val read = withTimeoutOrNull(500L) { reply.await() }
+        if (read == null) {
+            reply.cancel()
+            return null
+        }
+        val gauge = read.sample()
+        return gauge.takeIf {
             events.screenOn == event.screenOn && it.matches(event)
         }
     }
@@ -724,6 +782,7 @@ class MonitorService : Service() {
         if (!active.battery && batteryEnabled) {
             batteryEnabled = false
             historyStart = true
+            historySource = null
             offPeriodStart = null
             powerState = BatteryPowerState()
             tracker.onTick(false, 0f, interactive, false)
@@ -751,7 +810,7 @@ class MonitorService : Service() {
         if (active.battery && action == ACTION_RESET_BATTERY_STATS) {
             attempt("reset battery stats") {
                 tracker.reset(battery?.level, interactive, bootCount(), powered, powered?.let { battery?.discharging(it) },
-                    event.elapsed to event.uptime, event.wall, gauge?.chargeUah)
+                    event.elapsed to event.uptime, event.wall, gauge?.reading)
                 batteryEnabled = true
                 offPeriodStart = battery?.takeIf { !interactive && powered == false && !it.powered }
                     ?.let { batterySession.value.startElapsed to it.level }
@@ -783,6 +842,7 @@ class MonitorService : Service() {
         val restricted = if (Build.VERSION.SDK_INT >= 28) getSystemService(ActivityManager::class.java).isBackgroundRestricted else null
         val exempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         writer.println("BatteryMonitor backgroundRestricted=$restricted batteryOptimizationExempt=$exempt")
+        writer.println("BatteryMonitor chargeSource=$gaugeSource measuringCharge=${flags?.battery == true && tracker.measuring}")
         val manager = getSystemService(NotificationManager::class.java)
         try {
             val importance = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(Channels.MONITOR)?.importance else null

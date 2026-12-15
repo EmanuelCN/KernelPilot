@@ -5,6 +5,7 @@ import android.os.BatteryManager
 import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.monitor.BatteryAccounting
+import io.github.kernelpilot.monitor.ChargeReading
 import io.github.kernelpilot.monitor.BatteryGauge
 import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryPowerState
@@ -147,7 +148,7 @@ class BatteryAccountingTest {
     @Test fun gaugeMustDescribeTheSameBoundary() {
         val b = BatteryNow(80f, BatteryManager.BATTERY_STATUS_DISCHARGING, 0, null, null, null)
         val event = MonitorObservation(Intent.ACTION_SCREEN_ON, true, b, 5_000, 1_000, 0)
-        val gauge = BatteryGauge(b, 5_030, 4_000_000, -300_000)
+        val gauge = BatteryGauge(b, 5_030, ChargeReading(4_000_000, null, "android"), -300_000)
         assertTrue(gauge.matches(event))
         assertFalse(gauge.copy(at = 4_999).matches(event))
         assertFalse(gauge.copy(at = 7_000).matches(event))

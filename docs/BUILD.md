@@ -18,8 +18,8 @@ USB debugging enabled.
 
 ## Battery JNI tests
 
-On Linux with a JDK and a C++17 compiler, include the native gauge
-tests in the host suite with the following commands. Without
+On Linux with a JDK and a C++17 compiler, include the native gauge and
+accounting tests in the host suite with the following commands. Without
 a host library these tests are skipped.
 
 ```sh

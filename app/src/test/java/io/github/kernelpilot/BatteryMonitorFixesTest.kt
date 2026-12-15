@@ -2,7 +2,11 @@ package io.github.kernelpilot
 
 import android.os.BatteryManager
 import io.github.kernelpilot.monitor.AndroidBatteryHistory
+import io.github.kernelpilot.monitor.BatteryCurrentCalibration
+import io.github.kernelpilot.monitor.BatteryGauge
 import io.github.kernelpilot.monitor.BatteryHistoryAnalysis
+import io.github.kernelpilot.monitor.BatteryRead
+import io.github.kernelpilot.monitor.ChargeReading
 import io.github.kernelpilot.monitor.BatteryNow
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.monitor.BatterySample
@@ -10,6 +14,9 @@ import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.CurrentCalibrator
 import io.github.kernelpilot.monitor.CurrentScale
 import io.github.kernelpilot.ui.screens.MonitorPage
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -198,6 +205,44 @@ class BatteryMonitorFixesTest {
         assertEquals(MonitorPage.entries.size, MonitorPage.entries.map { it.preferenceId }.toSet().size)
     }
 
+    @Test fun packAndAndroidCountersCalibrateIndependentlyAcrossHandoffs() {
+        for (unit in listOf(1, 1000)) {
+            val calibration = BatteryCurrentCalibration()
+            val state = BatteryNow(80f, discharging, 0, null, 4000, null)
+            var saved: Double? = null
+            fun sample(i: Int, source: String): BatteryGauge {
+                val pack = 2_000_000L - i * 10_000L
+                val charge = if (source == "android") pack * 2 else pack
+                val gauge = BatteryGauge(state, 1_000L + i * 60_000L, ChargeReading(charge, null, source), null)
+                return calibration.sample(gauge, -600_000 / unit, saved, { pack * 2 }) { saved = it }
+            }
+            sample(0, "root/BMS")
+            sample(1, "root/BMS")
+            val result = sample(2, "root/BMS")
+            assertEquals(2.0 * unit, saved!!, 0.0)
+            assertEquals(-1_200_000, result.currentUa)
+            assertEquals(-600_000, result.reading.calibratedUa)
+            assertEquals(-1_200_000, sample(3, "android").reading.calibratedUa)
+            assertEquals(-600_000, sample(4, "root/BMS").reading.calibratedUa)
+            val switched = sample(5, "app/BATTERY")
+            assertEquals(-1_200_000, switched.currentUa)
+            assertEquals(0, switched.reading.calibratedUa)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun aBlockedCurrentReadCannotWithholdChargeOrLeakIntoTheNextSample() = runTest {
+        val state = BatteryNow(80f, discharging, 0, null, 4000, null)
+        val first = BatteryGauge(state, 1_000, ChargeReading(4_000_000, null, "root/BMS"), null)
+        val read = BatteryRead(first)
+        val start = testScheduler.currentTime
+        assertEquals(first, read.sample())
+        assertEquals(200L, testScheduler.currentTime - start)
+        read.withCurrent.complete(first.copy(currentUa = -500_000))
+        val second = first.copy(at = 6_000, reading = first.reading.copy(uah = 3_999_000))
+        assertEquals(second, BatteryRead(second).sample())
+    }
+
     @Test fun androidHistoryKeepsChargeOnlyBurstsAndResetsAllFieldsAtBoot() {
         val samples = AndroidBatteryHistory.parse(sequenceOf(
             "  11-25 13:20:00.000 080 charge=4000 plug=none",
@@ -215,5 +260,30 @@ class BatteryMonitorFixesTest {
         assertNull(boot.voltageMv)
         assertNull(boot.tempC)
         assertEquals(0L, samples.last().uptime)
+    }
+
+    @Test fun aModerateHalDelayStillDeliversCalibratedCurrentForTheSameCharge() = runTest {
+        val state = BatteryNow(80f, discharging, 0, null, 4000, null)
+        val gauge = BatteryGauge(state, 1_000, ChargeReading(4_000_000, null, "root/BMS"), null)
+        for (latency in listOf(60L, 150L)) {
+            val read = BatteryRead(gauge)
+            launch {
+                delay(latency)
+                read.withCurrent.complete(gauge.copy(reading = gauge.reading.copy(calibratedUa = -600_000)))
+            }
+            assertEquals(-600_000, read.sample().reading.calibratedUa)
+        }
+    }
+
+    @Test fun skippedAndFailedCurrentQueriesReleaseTheChargeImmediately() = runTest {
+        val state = BatteryNow(80f, discharging, 0, null, 4000, null)
+        val gauge = BatteryGauge(state, 1_000, ChargeReading(4_000_000, null, "root/BMS"), null)
+        for (fail in listOf(false, true)) {
+            val read = BatteryRead(gauge)
+            val result = runCatching { read.provideCurrent { if (fail) error("unavailable") } }
+            assertEquals(fail, result.isFailure)
+            assertTrue(read.withCurrent.isCompleted)
+            assertEquals(gauge, read.sample())
+        }
     }
 }

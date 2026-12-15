@@ -25,6 +25,8 @@ internal object NativeBattery {
     external fun openNode(path: String): Int
     external fun readNode(fd: Int): Long
     external fun closeNode(fd: Int)
+    external fun advance(state: DoubleArray, charge: Long, full: Long, level: Float, onShare: Double,
+        elapsedMs: Long, currentUa: Int, awakeMs: Long, lateShare: Double = -1.0): Int
 }
 
 private const val MISSING = -1L

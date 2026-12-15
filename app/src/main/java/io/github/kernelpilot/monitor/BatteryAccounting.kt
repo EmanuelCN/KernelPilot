@@ -13,7 +13,8 @@ internal fun suspendMs(elapsed: Long, uptime: Long, screenOn: Boolean): Long {
 
 object BatteryAccounting {
     fun checkpoint(s: BatterySession, nowElapsed: Long, nowUptime: Long, level: Float, screenOn: Boolean,
-        powered: Boolean, discharging: Boolean? = !powered, chargeUah: Long? = null): BatterySession {
+        powered: Boolean, discharging: Boolean? = !powered, chargeUah: Long? = null,
+        firstPointCorrection: Float = 0f): BatterySession {
         val active = !powered && discharging == true
         val next = s.copy(startElapsed = if (s.startElapsed == 0L) nowElapsed else s.startElapsed,
             screenOnMs = s.screenOnDrainMs, screenOffMs = s.screenOffDrainMs, deepSleepMs = s.dischargeDeepSleepMs,
@@ -39,7 +40,7 @@ object BatteryAccounting {
             return if (active) timed.copy(discharge = timed.startDischarge(chargeUah)) else timed
         }
         if (powered && level >= s.lastLevel) return timed
-        val accounted = s.recordDrain(timed, chargeUah)
+        val accounted = s.recordDrain(timed, chargeUah, firstPointCorrection)
         return if (powered) accounted.copy(discharge = null) else accounted
     }
 
@@ -191,7 +192,7 @@ private fun DischargeWindow.sample(chargeUah: Long?, screenOn: Boolean): Dischar
 private fun BatterySession.startDischarge(chargeUah: Long?) =
     DischargeWindow(lastLevel, screenOnDrain, screenOffDrain, lastElapsed, chargeUah)
 
-private fun BatterySession.recordDrain(next: BatterySession, chargeUah: Long?): BatterySession {
+private fun BatterySession.recordDrain(next: BatterySession, chargeUah: Long?, firstPointCorrection: Float): BatterySession {
     val level = next.lastLevel
     val changed = lastScreenOn != next.lastScreenOn
     val prior = discharge ?: startDischarge(null)
@@ -205,8 +206,11 @@ private fun BatterySession.recordDrain(next: BatterySession, chargeUah: Long?): 
 
     // Undo gauge rebounds only inside this discharge. Earlier sessions and time
     // spent on external power must never affect the net loss of this stretch.
-    val loss = (window.startLevel - level).coerceAtLeast(0f)
-    val delta = loss - (window.startLevel - lastLevel).coerceAtLeast(0f)
+    val loss = (window.startLevel - level - firstPointCorrection).coerceAtLeast(0f)
+    // A measured fraction can survive a missing boundary. Subtract the
+    // drain actually booked since unplug, including both screen states.
+    val previous = (screenOnDrain - window.initialOn) + (screenOffDrain - window.initialOff)
+    val delta = loss - previous
     val share = if (delta > 0) window.onShare(lastScreenOn, next.lastElapsed, lastLevel, delta)
         else window.lastOnShare
     val on = (screenOnDrain - window.initialOn + delta * share).coerceIn(0f, loss)
@@ -223,18 +227,19 @@ private fun BatterySession.recordDrain(next: BatterySession, chargeUah: Long?): 
  * only at meaningful boundaries (screen, power, level, reset, stop) and at most once a
  * minute otherwise, so a 5 s temperature notification never turns into a 5 s fsync.
  */
-class BatteryTracker(
+internal class BatteryTracker(
     private val store: JsonStore<BatterySession>,
     private val clock: () -> Pair<Long, Long>,
 ) {
     internal var requestSave: suspend () -> Unit = store::flush
     private var lastPersist = Long.MIN_VALUE / 2
     private var tracking = false
-
+    private val meter = DischargeMeter()
+    val measuring get() = meter.measuring
     /** Does nothing unless the battery monitor is on: the temperature notification alone keeps no session. */
     suspend fun onTick(batteryEnabled: Boolean, level: Float, screenOn: Boolean, charging: Boolean,
         boundary: Boolean = false, discharging: Boolean? = !charging, time: Pair<Long, Long> = clock(),
-        chargeUah: Long? = null) {
+        reading: ChargeReading? = null) {
         if (!batteryEnabled) {
             if (tracking) requestSave()
             tracking = false
@@ -247,8 +252,7 @@ class BatteryTracker(
             (!charging && previous.lastLevel.toInt() != level.toInt())
         store.update(persist = false) {
             val baseline = if (tracking) it else it.copy(lastElapsed = 0)
-            BatteryAccounting.checkpoint(baseline, elapsed, uptime, level, screenOn,
-                powered = charging, discharging = discharging, chargeUah = chargeUah)
+            meter.checkpoint(baseline, elapsed, uptime, level, screenOn, charging, discharging, reading)
         }
         tracking = true
         if (persist) {
@@ -258,9 +262,12 @@ class BatteryTracker(
     }
 
     suspend fun reset(level: Float?, screenOn: Boolean, boot: Int, powered: Boolean?, discharging: Boolean? = powered?.not(),
-        time: Pair<Long, Long> = clock(), wall: Long = System.currentTimeMillis(), chargeUah: Long? = null) {
+        time: Pair<Long, Long> = clock(), wall: Long = System.currentTimeMillis(), reading: ChargeReading? = null) {
         val (elapsed, uptime) = time
-        store.update(persist = false) { BatteryAccounting.reset(elapsed, uptime, level, screenOn, boot, powered, discharging, wall, chargeUah) }
+        store.update(persist = false) {
+            meter.reset(BatteryAccounting.reset(elapsed, uptime, level, screenOn, boot, powered, discharging,
+                wall, reading?.uah), reading)
+        }
         requestSave()
         tracking = level != null
         lastPersist = elapsed

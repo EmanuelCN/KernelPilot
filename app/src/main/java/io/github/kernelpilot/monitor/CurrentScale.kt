@@ -21,7 +21,9 @@ import kotlin.math.roundToLong
 object CurrentScale {
     /** µA, µA on a two-cell pack, mA, mA on a two-cell pack. */
     val CANDIDATES = doubleArrayOf(1.0, 2.0, 1000.0, 2000.0)
-    private const val FILE = "battery_current_scale"
+    // Earlier versions could persist a kernel pack scale here. Only reuse
+    // factors established against Android's cell/voltage reporting domain.
+    private const val FILE = "battery_current_scale_android"
     private val TOLERANCE = ln(1.35)
 
     @Volatile private var cache: Pair<Long, Double?>? = null
@@ -96,5 +98,48 @@ class CurrentCalibrator(
         val factor = CurrentScale.snap(abs(delta) / (integral / 3_600_000.0))
         startAt = elapsedMs; startCounter = counterUah; integral = 0.0
         return factor
+    }
+}
+
+/** Display current follows Android's voltage domain. Only the coarse
+ * discharge estimator needs current in the selected counter's units. */
+internal class BatteryCurrentCalibration {
+    private val display = CurrentCalibrator()
+    private var source: String? = null
+    private var meter = CurrentCalibrator()
+    private var meterScale: Double? = null
+
+    fun sample(gauge: BatteryGauge, raw: Int?, learned: Double?, androidCharge: () -> Long?,
+        save: (Double) -> Unit): BatteryGauge {
+        val (state, at, reading) = gauge
+        val android = reading.source == BatteryGaugeReader.ANDROID
+        val reference = when {
+            android -> reading.uah
+            learned == null && raw != null -> androidCharge()
+            else -> null
+        }
+        val factor = display.offer(at, raw, reference, state.status, state.plugged)
+        if (factor != null && factor != learned) save(factor)
+        val scale = factor ?: learned
+        if (android) {
+            // Do not integrate across a missing kernel sample. Its learned
+            // factor still belongs to the same node if this was a fallback.
+            if (source != null) meter.offer(at, null, null, state.status, state.plugged)
+        } else {
+            if (source != reading.source) {
+                source = reading.source
+                meter = CurrentCalibrator()
+                meterScale = null
+            }
+            meter.offer(at, raw, reading.uah, state.status, state.plugged)?.let { meterScale = it }
+        }
+        if (raw == null) return gauge
+        fun current(multiplier: Double) =
+            BatteryReader.currentUa(CurrentScale.apply(raw, multiplier), state.status, state.plugged)
+        val live = current(scale ?: CurrentScale.provisional(raw, state.status, state.plugged))
+        val calibrated = if (android) scale else meterScale
+        val discharge = if (!state.powered && calibrated != null) current(calibrated)?.takeIf { it < 0 } else null
+        return gauge.copy(reading = if (discharge != null) reading.copy(calibratedUa = discharge) else reading,
+            currentUa = live)
     }
 }

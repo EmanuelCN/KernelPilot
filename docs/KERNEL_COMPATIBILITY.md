@@ -132,9 +132,10 @@ Module operations can change the set of discoverable interfaces.
 
 The foreground service records up to seven days of local history.
 Android supplies available battery current, charge and temperature
-readings. The app can calibrate current against the charge counter
-when it has enough consistent readings. Android's battery history
-can extend the local view. Historical interval totals
+readings. Live current and watts use calibration against Android's
+charge counter. A kernel gauge can use different units on a series
+pack, so the monitor learns its current scale separately. Android's
+battery history can extend the local view. Historical interval totals
 undo gauge rebounds within each continuous unplugged stretch. Power changes
 and recording gaps separate those stretches. History uses recorded
 battery levels for total drain. It splits each stretch of consistent
@@ -159,12 +160,69 @@ While connected, live current and power can still show battery discharge.
 Idle includes both screen-off awake time and deep sleep. Each hourly
 rate appears after five minutes in that screen state.
 
-When a percentage drop spans screen changes, the monitor uses consistent
-charge-counter readings to estimate the split. Without usable readings,
-a level update within five seconds of a screen change after at
-least a minute at the same level is attributed to the preceding state.
-Otherwise the state before the level update receives the drop. The exact
-split cannot be recovered from whole percentages alone.
+The battery service uses an in-process C++ library with the existing
+screen events and sampling schedule. It tries readable battery and BMS
+charge counters, including protected nodes when root is already granted.
+It reuses the selected file descriptor for direct reads or a separate
+persistent shell for privileged reads. Slow current queries do not
+block kernel charge sampling. Without a usable node it uses Android's
+charge counter. The service remembers the path or Android fallback across
+restarts, separately for each kernel, Android build and access tier.
+Transient failures back off. Discovery near empty is checked again
+at 10%. Counters from different sources are never subtracted.
+If a level drop is still pending during a temporary switch,
+the service uses the level until the original gauge returns or the next
+level starts a fresh measurement on the new source.
+
+Once the counter shows sub-percent movement, the service tracks net
+charge loss in µAh for each screen state before the displayed percentage
+changes. The counter and charge_full must use a consistent scale. This
+works for both cell and pack readings. Near empty the monitor checks
+relative agreement too, since an absolute tolerance can mask a factor
+of two. Without a matching capacity it can estimate one from remaining
+charge at 10% or higher. Otherwise it uses battery level changes.
+Over a long discharge the monitor allows for differences between
+rated and usable capacity while checking individual steps for resets.
+It uses settled level changes to estimate how much charge is still
+outstanding without rescaling the actual charge consumed.
+
+When Android updates the level first, the corresponding drain is
+provisional. Counter updates settle the outstanding loss in its original
+screen state. If measured consumption already explains the rounded
+level within half a point, the monitor keeps that measurement. After a
+long stall, a prompt burst can still settle the outstanding part in the
+preceding screen state. The burst can span several updates. Unchanged
+readings and timeouts do not restart the estimate. It fades after five
+seconds and expires at ten seconds. Ordinary gradual loss stays with
+the new state.
+
+A flat counter can refresh just after a screen change, with or without
+a level update. The monitor checks how much charge could plausibly have
+been used in that interval. Timing estimates use only the uninterrupted
+period before the latest switch. A brief wake does not invalidate a
+later long idle period. These estimates use existing observations.
+
+The original unplug level stays fixed. A confirmed first fraction
+carries over to level-based estimates, including after a source change.
+Crossing an integer alone cannot establish the rounding convention.
+Once a drop is pending, a small step settles only part of it. A long
+first interval may initially show whole percentage points. The monitor
+keeps its charge readings to correct that estimate once the counter
+shows finer movement.
+
+If a counter becomes unavailable, the service keeps the measured split
+and assigns only the remaining loss. If a screen transition sample is
+missing between two valid counter readings, the monitor estimates the
+split by time in each state. Missing an ordinary idle sample preserves
+the calibration window for subsequent screen-on readings.
+
+With a coarse counter, closely spaced calibrated current readings can
+estimate the active share of a drop. The monitor waits up to 200 ms
+for matching current. An Android fallback preserves the kernel gauge's
+learned scale but breaks the integration interval. Current is never
+extrapolated through suspend. When no better split is available, a level drop
+within five seconds of a screen change is attributed to the preceding
+state if that state and level held for at least a minute.
 
 The service saves at screen, power and whole-percentage boundaries and
 periodically during monitoring. Restarting keeps saved totals and starts
@@ -174,7 +232,9 @@ excluded.
 If the notification disappears, capture the monitor state before
 reopening the app. The service dump includes poll and publish times,
 notification permission, channel importance, and whether Android lists
-an active monitor notification. On Android 11 or later, exit history can
+an active monitor notification. The chargeSource and measuringCharge
+fields identify the selected route and whether the counter has shown
+sub-percent movement. On Android 11 or later, exit history can
 show when and why Android last stopped the battery monitor process.
 
 ~~~sh
