@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FilterAltOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
@@ -62,14 +63,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +85,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -129,8 +129,12 @@ internal class KernelLogSession(
     val logcat: Boolean,
     private val pausedState: MutableState<Boolean>,
     private val followingState: MutableState<Boolean>,
+    errorsOnlyState: MutableState<Boolean>,
 ) {
-    val records = mutableStateListOf<Parse.KmsgRecord>()
+    private var history by mutableStateOf(KernelLogHistory())
+    val records get() = history.rows(errorsOnly = false)
+    val visible get() = history.rows(errorsOnly)
+    var errorsOnly by errorsOnlyState
     val selection = SelectionState()
     var paused: Boolean
         get() = pausedState.value
@@ -141,25 +145,16 @@ internal class KernelLogSession(
     var loaded by mutableStateOf(false)
         private set
     var failed by mutableStateOf(false)
-    private var bytes = 0
 
-    fun publish(batch: KernelLogStream.Batch) {
-        if ((!loaded || batch.records.isNotEmpty()) && following && !list.isScrollInProgress &&
-            selection.selectedTexts.isEmpty()) {
+    suspend fun publish(batch: KernelLogStream.Batch) {
+        val previous = history
+        val next = withContext(Dispatchers.Default) { previous.append(batch) }
+        if ((!loaded || previous.rows(errorsOnly) !== next.rows(errorsOnly)) &&
+            following && !list.isScrollInProgress && selection.selectedTexts.isEmpty()) {
             list.requestScrollToItem(0)
         }
-        Snapshot.withMutableSnapshot {
-            if (batch.records.isNotEmpty()) {
-                bytes += batch.bytes
-                records.addAll(batch.records)
-                var expired = 0
-                while (bytes > KernelLogStream.HISTORY_BYTES && expired < records.size) {
-                    bytes -= KernelLogStream.recordSize(records[expired++])
-                }
-                if (expired > 0) records.removeRange(0, expired)
-            }
-            if (batch.initial) loaded = true
-        }
+        history = next
+        if (batch.initial) loaded = true
     }
 }
 
@@ -168,14 +163,17 @@ internal fun rememberKernelLogSession(warm: Boolean, logcat: Boolean = false): K
     val list = rememberLazyListState()
     val paused = rememberSaveable { mutableStateOf(false) }
     val following = rememberSaveable { mutableStateOf(true) }
-    val session = remember(list, logcat, paused, following) { KernelLogSession(list, logcat, paused, following) }
+    val errorsOnly = rememberSaveable { mutableStateOf(false) }
+    val session = remember(list, logcat, paused, following, errorsOnly) {
+        KernelLogSession(list, logcat, paused, following, errorsOnly)
+    }
     val root by graph.priv.state.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(warm, session.paused, root, lifecycle) {
         if (!warm || session.paused || root != RootState.GRANTED) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             session.failed = false
-            val stream = if (logcat) KernelLogStream.logcatBatches(session.records.toList())
+            val stream = if (logcat) KernelLogStream.logcatBatches(session.records)
                 else KernelLogStream.batches(session.records.lastOrNull()?.seq)
             stream.catch { session.failed = true }
                 .collect(session::publish)
@@ -202,6 +200,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
     val resolver = ctx.contentResolver
     val snackbar = LocalSnackbar.current
     val logcat = session.logcat
+    val errorsOnly = session.errorsOnly
     val saveError = stringResource(if (logcat) R.string.logcat_save_failed else R.string.kernel_log_save_failed)
     val saveSuccess = stringResource(if (logcat) R.string.logcat_saved else R.string.kernel_log_saved)
     val saveErrorsSuccess = stringResource(if (logcat) R.string.logcat_errors_saved else R.string.kernel_log_errors_saved)
@@ -214,8 +213,8 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         val pending = pendingSave
         pendingSave = null
         uri ?: return@rememberLauncherForActivityResult
-        val snapshot = pending?.first ?: session.records.toList()
-        val errorsOnly = pending?.second == true
+        val snapshot = pending?.first ?: session.visible
+        val errorsOnly = pending?.second ?: session.errorsOnly
         scope.launch {
             val saved = withContext(Dispatchers.IO) { saveKernelLog(resolver, uri, snapshot) }
             snackbar.showSnackbar(when {
@@ -233,9 +232,8 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         pendingSave = null
         false
     }
-    fun save(errorsOnly: Boolean = false) {
-        val all = session.records.toList()
-        val snapshot = if (errorsOnly) kernelLogErrors(all) else all
+    fun save() {
+        val snapshot = session.visible
         if (errorsOnly && snapshot.isEmpty()) {
             scope.launch { snackbar.showSnackbar(noErrorsMessage) }
             return
@@ -280,11 +278,11 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         return
     }
     val term = query.text.toString().takeIf { it.isNotBlank() }.orEmpty()
-    var selected by rememberSaveable(term) { mutableStateOf<Long?>(null) }
-    var matches by remember(term) { mutableStateOf<List<Long>?>(null) }
+    var selected by rememberSaveable(term, errorsOnly) { mutableStateOf<Long?>(null) }
+    var matches by remember(term, errorsOnly) { mutableStateOf<List<Long>?>(null) }
 
     fun jump(sequence: Long) {
-        val index = logListIndex(session.records.toList(), sequence)
+        val index = logListIndex(session.visible, sequence)
         if (index < 0) return
         session.following = false
         session.selection.clear()
@@ -293,11 +291,11 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         list.requestScrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
     }
 
-    LaunchedEffect(session, term, searching, active, session.loaded) {
+    LaunchedEffect(session, term, searching, active, session.loaded, errorsOnly) {
         if (term.isEmpty() || !searching || !active || !session.loaded) return@LaunchedEffect
         if (selected == null) session.following = false
         var previous: KernelLogMatches? = null
-        snapshotFlow { session.records.toList() }.collectLatest { records ->
+        snapshotFlow { session.visible }.collectLatest { records ->
             val found = withContext(Dispatchers.Default) { findKernelLogMatches(records, term, previous) }
             previous = found
             matches = found.sequences
@@ -336,7 +334,9 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
                     fieldModifier = Modifier.focusRequester(searchFocus),
                 )
             }
-            if (session.loaded) {
+            if (session.loaded && errorsOnly && session.visible.isEmpty()) {
+                EmptyState(Icons.Rounded.ErrorOutline, noErrorsMessage, Modifier.weight(1f))
+            } else if (session.loaded) {
                 val suppressMenu = remember(session) { mutableStateOf(false) }
                 SelectionContainer(
                     state = session.selection,
@@ -363,7 +363,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
                 ) {
                     LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = Space.s, bottom = LocalToolbarClearance.current + 76.dp)) {
-                        items(session.records.toList().asReversed(), key = { it.seq }, contentType = { "log" }) { record ->
+                        items(session.visible.asReversed(), key = { it.seq }, contentType = { "log" }) { record ->
                             KernelLogRow(record, if (searching) term else "", searching && selected == record.seq)
                         }
                     }
@@ -407,7 +407,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             }
             IconButton(onClick = { focus.clearFocus();
                 session.following = false
-                if (session.records.isNotEmpty()) list.requestScrollToItem(session.records.lastIndex)
+                if (session.visible.isNotEmpty()) list.requestScrollToItem(session.visible.lastIndex)
             }, modifier = action, shapes = actionShapes) {
                 Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.scroll_top))
             }
@@ -417,29 +417,30 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
             }, modifier = action, shapes = actionShapes) {
                 Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.scroll_bottom))
             }
-            ActionTooltip(stringResource(R.string.save)) {
-                IconButton(onClick = { focus.clearFocus(); save(errorsOnly = false) }, enabled = session.loaded && !saving, modifier = action, shapes = actionShapes) {
-                    Icon(Icons.Rounded.Save, stringResource(R.string.save))
+            val saveLabel = stringResource(if (errorsOnly) R.string.kernel_log_save_errors else R.string.save)
+            ActionTooltip(saveLabel) {
+                IconButton(onClick = { focus.clearFocus(); save() },
+                    enabled = session.loaded && !saving && (!errorsOnly || session.visible.isNotEmpty()),
+                    modifier = action, shapes = actionShapes) {
+                    Icon(Icons.Rounded.Save, saveLabel)
                 }
             }
-            ActionTooltip(stringResource(R.string.kernel_log_save_errors)) {
-                val canSave = session.loaded && !saving
-                IconButton(onClick = { focus.clearFocus(); save(errorsOnly = true) }, enabled = canSave, modifier = action, shapes = actionShapes) {
-                    Icon(
-                        Icons.Rounded.ErrorOutline,
-                        stringResource(R.string.kernel_log_save_errors),
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = if (canSave) 1f else 0.38f),
-                    )
+            val filterLabel = stringResource(if (errorsOnly) R.string.log_show_all else R.string.log_show_errors)
+            ActionTooltip(filterLabel) {
+                IconButton(onClick = {
+                    focus.clearFocus()
+                    session.selection.clear()
+                    session.errorsOnly = !errorsOnly
+                    session.following = true
+                    list.requestScrollToItem(0)
+                }, modifier = action.semantics { this.selected = errorsOnly }, shapes = actionShapes) {
+                    Icon(if (errorsOnly) Icons.Rounded.FilterAltOff else Icons.Rounded.ErrorOutline,
+                        filterLabel, tint = MaterialTheme.colorScheme.error)
                 }
             }
         }
     }
 }
-
-internal fun isKernelLogError(record: Parse.KmsgRecord): Boolean = record.priority <= 3
-
-internal fun kernelLogErrors(records: List<Parse.KmsgRecord>): List<Parse.KmsgRecord> =
-    records.filter(::isKernelLogError)
 
 internal fun kernelLogFilename(time: Date = Date(), errorsOnly: Boolean = false, logcat: Boolean = false): String {
     val prefix = if (logcat) "LOGCAT" else "DMESG"
