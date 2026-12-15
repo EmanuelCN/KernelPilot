@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -13,7 +14,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +29,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.graph
@@ -33,17 +38,16 @@ import io.github.kernelpilot.kernel.Thermal
 import io.github.kernelpilot.monitor.TemperatureOrder
 import io.github.kernelpilot.monitor.ThermalReading
 import io.github.kernelpilot.ui.components.CompactCards
-import io.github.kernelpilot.ui.components.CompactMetricCard
 import io.github.kernelpilot.ui.components.CompactModeButton
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.FilterMenu
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.ResultTransition
-import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.nav.LocalSearchLanding
 import io.github.kernelpilot.ui.search.RevealSearchPosition
 import io.github.kernelpilot.ui.search.SearchAnchoredCard
+import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.flow.first
 
 private data class SensorView(val compact: Boolean, val category: Thermal.Category?, val order: TemperatureOrder)
@@ -130,12 +134,29 @@ private fun SensorItem(reading: ThermalReading, index: Int, count: Int, compact:
                 else -> it.toString()
             }
         } ?: stringResource(R.string.unavailable)
-    if (compact) {
-        CompactMetricCard(reading.zone.type, value)
-    } else {
-        Segment(index, count, reading.zone.type, trailing = {
-            Text(value, style = MaterialTheme.typography.titleMedium)
-        })
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val card = if (compact) Modifier else Modifier.padding(horizontal = Space.gutter)
+        .padding(bottom = if (index < count - 1) Space.segment else 0.dp)
+    Surface(
+        modifier = card.fillMaxWidth(),
+        shape = if (compact) MaterialTheme.shapes.medium else ListItemDefaults.segmentedShapes(index, count).shape,
+        color = searchCardColor(colors.surfaceContainer),
+    ) {
+        Row(
+            Modifier.heightIn(min = if (compact) 36.dp else 48.dp)
+                .padding(horizontal = if (compact) Space.s else Space.gutter, vertical = if (compact) Space.xs else Space.s),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) Space.xs else Space.m),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(reading.zone.type, Modifier.weight(1f), style = if (compact) type.labelLarge else type.bodyLarge,
+                color = if (compact) colors.onSurfaceVariant else colors.onSurface,
+                maxLines = if (compact) 1 else Int.MAX_VALUE,
+                overflow = if (compact) TextOverflow.MiddleEllipsis else TextOverflow.Clip)
+            Text(value, style = if (compact) type.titleMediumEmphasized else type.titleMedium,
+                color = if (compact) colors.primary else colors.onSurfaceVariant,
+                maxLines = if (compact) 1 else Int.MAX_VALUE, softWrap = !compact)
+        }
     }
 }
 

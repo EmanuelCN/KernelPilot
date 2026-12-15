@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -1258,9 +1259,27 @@ private fun WakelocksTab(compact: Boolean, onToggleCompact: () -> Unit) {
                     val duration = Format.duration(source.totalMs)
                     val activations = stringResource(R.string.activations, source.activeCount)
                     if (grid) CompactMetricCard(source.name, duration, activations, uniform = true)
-                    else Segment(index, sources.size, source.name, supporting = "$duration · $activations")
+                    else WakelockRow(index, sources.size, source.name, "$duration · $activations")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WakelockRow(index: Int, count: Int, name: String, details: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter)
+            .padding(bottom = if (index < count - 1) Space.segment else 0.dp),
+        shape = ListItemDefaults.segmentedShapes(index, count).shape,
+        color = searchCardColor(colors.surfaceContainer),
+    ) {
+        Column(Modifier.padding(horizontal = Space.gutter, vertical = 10.dp)
+            .semantics(mergeDescendants = true) {}) {
+            Text(name, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+            Text(details, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                maxLines = 6, overflow = TextOverflow.Ellipsis)
         }
     }
 }
