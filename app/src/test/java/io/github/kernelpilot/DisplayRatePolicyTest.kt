@@ -291,6 +291,52 @@ class DisplayRatePolicyTest {
         )
     }
 
+    @Test fun xiaomiVendorSwitchRequiresAReadableLevelAndNonDefaultFpsSwitch() {
+        val props = mapOf("hyper" to "OS2.0")
+        for (flag in listOf("", "false", "0")) {
+            val hints = OemDisplayHints.fromProperties(props + ("fpsswitch" to flag))
+            assertEquals(120, hints.dfpsLevel("120"))
+            for (missing in listOf(null, "", "0", "1", "unknown")) assertNull(hints.dfpsLevel(missing))
+        }
+        for (flag in listOf("true", "1")) {
+            assertNull(OemDisplayHints.fromProperties(props + ("fpsswitch" to flag)).dfpsLevel("120"))
+        }
+        assertNull(OemDisplayHints().dfpsLevel("120"))
+        assertEquals(60, OemDisplayHints.fromProperties(mapOf("miui" to "V140")).dfpsLevel("60"))
+    }
+
+    @Test fun xiaomiSettingsReadbackCannotMaskAStale120HzPanel() {
+        val hints = OemDisplayHints.fromProperties(mapOf("hyper" to "OS2.0"))
+        val stock = DisplayRatePolicy("0.0", "120.00001", mapOf(
+            OemSettingKey.USER_SECURE to "60", OemSettingKey.SMART_FPS_SYSTEM to "0",
+            OemSettingKey.MIUI_SECURE to "120",
+        ), dfps = 60)
+        assertEquals(60f, stock.limitAt(120f))
+        assertFalse(stock.forcedAt(120f))
+        val baseline = DisplayRateController.Baseline(stock, "null")
+        assertEquals(baseline, DisplayRateController.Baseline.decode(baseline.encode()) { it })
+        fun panel(rate: String) = DisplayPanelModes.activeRate(listOf(
+            "mPhysicalDisplayId=11",
+            "mActiveSfDisplayMode=DisplayMode{id=0, width=1080, height=2400, peakRefreshRate=60.0}",
+            "mPhysicalDisplayId=22",
+            "mActiveSfDisplayMode=DisplayMode{id=1, width=1080, height=2400, peakRefreshRate=$rate, vsyncRate=$rate}",
+            "mDesiredDisplayModeSpecs={baseModeId=1 primary=physical: (0.0 Infinity) render: (0.0 60.0)}",
+            "mBaseDisplayInfo=DisplayInfo{displayId 0, uniqueId \"local:22\"}",
+        ))
+        for (force in listOf(true, false)) {
+            val target = stock.target(60.000004f, force, 120.00001f, hints)
+            assertEquals(60, target.dfps)
+            val stale = target.copy(dfps = 120)
+            assertFalse(stale.matches(target))
+            assertEquals(120f, stale.limitAt(120f))
+            assertFalse(target.acceptsPanelRate(panel("120.00001")))
+            assertFalse(target.acceptsPanelRate(null))
+            assertTrue(target.acceptsPanelRate(panel("60.000004")))
+            assertEquals(!force, target.acceptsPanelRate(panel("30.0")))
+            assertEquals(120, target.target(120.00001f, force, 120.00001f, hints).dfps)
+        }
+    }
+
     @Test fun xiaomiWriteOrderDisablesSmartFpsBeforeUserRateAndCommitsMiuiRefreshRateLast() {
         val cmd = "settings --user current"
         val before = DisplayRatePolicy("null", "null", mapOf(OemSettingKey.MIUI_SECURE to "120"))

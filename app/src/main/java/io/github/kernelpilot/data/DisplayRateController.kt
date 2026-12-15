@@ -13,6 +13,7 @@ import io.github.kernelpilot.core.shell.q
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withContext
 private const val settingsCommand = "settings --user current"
 private const val minKey = "min_refresh_rate"
 private const val peakKey = "peak_refresh_rate"
+private const val dfpsRead = "printf 'dfps=%s\\n' \"\$(getprop persist.vendor.dfps.level)\""
 
 internal enum class OemSettingKey(val table: String, val key: String, val tag: String) {
     OPLUS_SECURE("secure", "oplus_customize_screen_refresh_rate", "oplus_sec"),
@@ -51,7 +53,14 @@ internal data class OemDisplayHints(
     val isSamsung: Boolean = false,
     val isVivo: Boolean = false,
     val sdkInt: Int = Build.VERSION_CODES.TIRAMISU,
+    val defaultFpsSwitch: Boolean = false,
 ) {
+    // MISettings defaults this switch to false. Only use the vendor path when we
+    // can also snapshot the original level for Restore and temporary profiles.
+    fun dfpsLevel(raw: String?): Int? = if (isXiaomi && !defaultFpsSwitch) {
+        raw?.toIntOrNull()?.takeIf { it >= 24 }
+    } else null
+
     companion object {
         fun fromProperties(props: Map<String, String>, sdkInt: Int = Build.VERSION_CODES.TIRAMISU): OemDisplayHints {
             val isHyperOs = !props["hyper"].isNullOrEmpty() || !props["hypercode"].isNullOrEmpty() ||
@@ -63,6 +72,7 @@ internal data class OemDisplayHints(
                 isSamsung = !props["oneui"].isNullOrEmpty(),
                 isVivo = !props["vivo"].isNullOrEmpty(),
                 sdkInt = sdkInt,
+                defaultFpsSwitch = props["fpsswitch"] in setOf("1", "true", "y", "yes", "on"),
             )
         }
     }
@@ -244,13 +254,26 @@ internal data class DisplayRatePolicy(
     val min: String,
     val peak: String,
     val oem: Map<OemSettingKey, String> = emptyMap(),
+    val dfps: Int? = null,
 ) {
     val minHz get() = min.toFloatOrNull()
     val peakHz get() = peak.toFloatOrNull()
 
     fun matches(other: DisplayRatePolicy): Boolean =
         minHz == other.minHz && peakHz == other.peakHz &&
+            (other.dfps == null || dfps == other.dfps) &&
             other.oem.all { (key, expected) -> (oem[key] ?: "null") == expected }
+
+    fun target(rate: Float, force: Boolean, highest: Float?, hints: OemDisplayHints): DisplayRatePolicy {
+        val overrides = OemDisplayRates.targetOverrides(rate, force, highest, oem, hints)
+        return forRate(rate, force, overrides).copy(dfps = dfps?.let { rate.roundToInt() })
+    }
+
+    fun acceptsPanelRate(active: Float?): Boolean {
+        val level = dfps ?: return true
+        val hz = active?.roundToInt() ?: return false
+        return if (minHz.matchesDisplayRate(peakHz)) hz == level else hz <= level
+    }
 
     private fun Float?.configuredRate(highest: Float): Float? =
         if (this == Float.POSITIVE_INFINITY) highest else this?.takeIf { it.isFinite() && it > 0f }
@@ -258,6 +281,8 @@ internal data class DisplayRatePolicy(
     fun limitAt(highest: Float): Float? {
         val floor = minHz.configuredRate(highest)
         val ceiling = peakHz.configuredRate(highest)
+        // Stock Xiaomi Settings can leave the Android peak at 120 when selecting 60.
+        if (dfps != null) return ceiling?.takeIf { it.roundToInt() == dfps } ?: dfps.toFloat()
         if (floor == null && ceiling == null) return OemDisplayRates.inferredRate(oem)
         val effectiveFloor = floor ?: 0f
         if (ceiling == null) return effectiveFloor.takeIf { it >= highest }
@@ -366,7 +391,8 @@ internal class DisplayRateController(
                     "\"\$(getprop ro.mi.os.version.name)\" " +
                     "\"\$(getprop ro.mi.os.version.code)\" " +
                     "\"\$(getprop ro.build.version.oneui)\" " +
-                    "\"\$(getprop ro.vivo.os.version)\"",
+                    "\"\$(getprop ro.vivo.os.version)\"; " +
+                    "printf 'fpsswitch=%s\\n' \"\$(getprop ro.vendor.fps.switch.default)\"",
                 timeoutMs = 3_000,
             )
             val props = if (result.ok) {
@@ -411,19 +437,19 @@ internal class DisplayRateController(
                 }
                 val system = readSystemPolicy() ?: return@withLock false
                 val hints = oemHints()
-                val oemTarget = OemDisplayRates.targetOverrides(chosen.rate, force, highest, system.policy.oem, hints)
-                val target = DisplayRatePolicy.forRate(chosen.rate, force, oemTarget)
-                if (system.policy.matches(target)) {
+                val target = system.policy.target(chosen.rate, force, highest, hints)
+                if (system.policy.matches(target) && panelMatches(target)) {
                     lastPolicy.value = system.policy
                     return@withLock true
                 }
                 withContext(NonCancellable) {
                     if (original == null) {
-                        val savedOem = oemTarget.keys.associateWith { key -> system.policy.oem[key] ?: "null" }
+                        val savedOem = target.oem.keys.associateWith { key -> system.policy.oem[key] ?: "null" }
                         original = system.copy(policy = system.policy.copy(oem = savedOem))
                     }
-                    if (write(system.command, system.policy, target) && read(system.command)?.matches(target) == true) {
-                        lastPolicy.value = read(system.command) ?: target
+                    val confirmed = writeAndVerify(system.command, system.policy, target)
+                    if (confirmed != null) {
+                        lastPolicy.value = confirmed
                         true
                     } else {
                         restoreLocked()
@@ -453,6 +479,7 @@ internal class DisplayRateController(
             val base = "${policy.min} ${policy.peak}"
             val oem = OemDisplayRates.encode(policy.oem)
             return when {
+                policy.dfps != null -> "$base|${preferredMode.orEmpty()}|$oem|${policy.dfps}"
                 oem.isNotEmpty() -> "$base|${preferredMode.orEmpty()}|$oem"
                 preferredMode != null -> "$base|$preferredMode"
                 else -> base
@@ -462,11 +489,12 @@ internal class DisplayRateController(
         companion object {
             fun decode(saved: String, parseMode: (String) -> String?): Baseline? {
                 if (saved.isEmpty()) return null
-                val parts = saved.split('|', limit = 3)
+                val parts = saved.split('|', limit = 4)
+                val dfps = parts.getOrNull(3)?.let { it.toIntOrNull()?.takeIf { hz -> hz >= 24 } ?: return null }
                 val oem = if (parts.size >= 3) OemDisplayRates.decode(parts[2]) ?: return null else emptyMap()
                 val policy = DisplayRatePolicy.parse(parts[0].split(' '), oem) ?: return null
                 val mode = parts.getOrNull(1)?.takeIf(String::isNotEmpty)?.let(parseMode)
-                return Baseline(policy, mode)
+                return Baseline(policy.copy(dfps = dfps), mode)
             }
         }
     }
@@ -485,15 +513,13 @@ internal class DisplayRateController(
         val target = if (rate == null) {
             baseline?.policy ?: return@withLock null
         } else {
-            val hints = oemHints()
-            val oemTarget = OemDisplayRates.targetOverrides(rate, force, highest, before.oem, hints)
-            DisplayRatePolicy.forRate(rate, force, oemTarget)
+            before.target(rate, force, highest, oemHints())
         }
 
         // On Android 13+, enforcing a same-resolution mode via DisplayManager prevents OEM
         // display directors (such as ColorOS) from overriding min/peak settings at low brightness
         // or per-app allowlists. Resolution-changing modes still require explicit preferMode().
-        val autoPreferredTarget = if (rate != null && force && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val autoPreferredTarget = if (rate != null && force && target.dfps == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             sameResolutionModeFor(rate, display)?.let { "${it.width} ${it.height} ${it.rate}" }
         } else null
 
@@ -509,7 +535,7 @@ internal class DisplayRateController(
             else -> null
         }
 
-        if (rate != null && before.matches(target) && (desiredMode == null || desiredMode == beforeMode)) {
+        if (rate != null && before.matches(target) && (desiredMode == null || desiredMode == beforeMode) && panelMatches(target)) {
             lastPolicy.value = before
             return@withLock before
         }
@@ -520,17 +546,20 @@ internal class DisplayRateController(
                 if (key !in baselineOem) baselineOem[key] = before.oem[key] ?: "null"
             }
         }
-        val nextBaselinePolicy = (baseline?.policy ?: before).copy(oem = baselineOem)
+        val nextBaselinePolicy = (baseline?.policy ?: before).copy(
+            oem = baselineOem, dfps = baseline?.policy?.dfps ?: before.dfps,
+        )
 
         withContext(NonCancellable) {
-            if (baseline == null || baselineOem != baseline.policy.oem) {
+            if (baseline?.policy != nextBaselinePolicy) {
                 settings.set(Settings.displayRateBaseline, Baseline(nextBaselinePolicy, originalMode).encode())
             }
             if (originalMode != null && desiredMode == originalMode && originalMode != beforeMode && !setPreferredMode(originalMode)) {
                 if (beforeMode != null) setPreferredMode(beforeMode)
                 return@withContext null
             }
-            if (!write(system.command, before, target) || read(system.command)?.matches(target) != true) {
+            val verified = writeAndVerify(system.command, before, target, restoring = rate == null)
+            if (verified == null) {
                 val rollback = before.copy(oem = target.oem.keys.associateWith { key -> before.oem[key] ?: "null" })
                 write(system.command, target, rollback)
                 if (beforeMode != null && desiredMode == originalMode && originalMode != beforeMode) setPreferredMode(beforeMode)
@@ -550,7 +579,7 @@ internal class DisplayRateController(
                 } else {
                     settings.set(Settings.displayRateBaseline, Baseline(nextBaselinePolicy, savedPreferredMode).encode())
                 }
-                val confirmed = read(system.command) ?: target
+                val confirmed = if (target.dfps != null) verified else read(system.command) ?: target
                 lastPolicy.value = confirmed
                 confirmed
             }
@@ -610,7 +639,7 @@ internal class DisplayRateController(
             }
             settingsQuery(settingsCommand, table, fields)
         }
-        val result = root.run(script, timeoutMs = 3_500)
+        val result = root.run("$script; $dfpsRead", timeoutMs = 3_500)
         if (!result.ok || result.out.count { it == "__kp_ok" } != tables.size) return@onLane null
         parsePolicy(result.out, missing = "null")
     }
@@ -631,14 +660,14 @@ internal class DisplayRateController(
         }
         val result = root.run(
             "minimum=\$($command get system $minKey) && peak=\$($command get system $peakKey) && " +
-                "printf 'min=%s\\npeak=%s\\n' \"\$minimum\" \"\$peak\" && { $oemReads; true; }",
+                "printf 'min=%s\\npeak=%s\\n' \"\$minimum\" \"\$peak\" && { $oemReads; $dfpsRead; }",
             timeoutMs = 3_500,
         )
         if (!result.ok) return@onLane null
         parsePolicy(result.out)
     }
 
-    private fun parsePolicy(lines: List<String>, missing: String? = null): DisplayRatePolicy? {
+    private suspend fun parsePolicy(lines: List<String>, missing: String? = null): DisplayRatePolicy? {
         val values = lines.mapNotNull { line ->
             val eq = line.indexOf('=')
             if (eq > 0) line.substring(0, eq) to line.substring(eq + 1).trim() else null
@@ -650,11 +679,43 @@ internal class DisplayRateController(
             val raw = values[entry.tag]
             if (!raw.isNullOrEmpty() && raw != "null") oem[entry] = raw
         }
-        return DisplayRatePolicy.parse(listOf(min, peak), oem)
+        val dfps = values["dfps"]?.takeIf { it.isNotEmpty() }?.let { oemHints().dfpsLevel(it) }
+        return DisplayRatePolicy.parse(listOf(min, peak), oem)?.copy(dfps = dfps)
+    }
+
+    private suspend fun panelMatches(target: DisplayRatePolicy): Boolean {
+        if (target.dfps == null) return true
+        val result = onLane(Lane.INTERACTIVE) {
+            root.run(
+                "dumpsys -t 2 display | grep -E 'mBaseDisplayInfo=.*displayId[= ]+0,|mPhysicalDisplayId=|mActiveSfDisplayMode='",
+                timeoutMs = 3_000,
+            )
+        }
+        return result.ok && target.acceptsPanelRate(DisplayPanelModes.activeRate(result.out))
+    }
+
+    private suspend fun writeAndVerify(
+        command: String, before: DisplayRatePolicy, target: DisplayRatePolicy, restoring: Boolean = false,
+    ): DisplayRatePolicy? {
+        if (!write(command, before, target)) return null
+        suspend fun confirmed(): DisplayRatePolicy? {
+            val actual = read(command) ?: return null
+            // An adaptive baseline only specifies the configured level, not an instantaneous mode.
+            return actual.takeIf { it.matches(target) && (restoring || panelMatches(target)) }
+        }
+        confirmed()?.let { return it }
+        if (target.dfps == null) return null
+        // The vendor service updates the property and SurfaceFlinger asynchronously.
+        delay(300)
+        return confirmed()
     }
 
     private suspend fun write(command: String, before: DisplayRatePolicy, target: DisplayRatePolicy): Boolean = onLane(Lane.INTERACTIVE) {
         val commands = OemDisplayRates.buildWriteCommands(command, before, target)
-        root.run(commands.joinToString(" && ")).ok
+        val script = commands.joinToString(" && ")
+        val hz = target.dfps ?: return@onLane root.run(script).ok
+        if (before.dfps == null) return@onLane false
+        val helper = "CLASSPATH=${q(context.packageCodePath)} /system/bin/app_process /system/bin ${XiaomiDisplayFeature::class.java.name} $hz"
+        root.run("$script && $helper").ok
     }
 }

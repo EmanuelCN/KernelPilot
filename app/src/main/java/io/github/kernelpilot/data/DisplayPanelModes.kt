@@ -54,9 +54,24 @@ internal object DisplayPanelModes {
         return DisplayPanelInfo(parse(lines), defaultRate)
     }
 
+    private fun primaryInfo(lines: List<String>) =
+        lines.firstOrNull { it.trimStart().startsWith("mBaseDisplayInfo=") && primary.containsMatchIn(it) }
+
+    fun activeRate(lines: List<String>): Float? {
+        val builtIn = primaryInfo(lines)?.let { localId.find(it)?.groupValues?.get(1) }
+        var physicalId: String? = null
+        val active = lines.mapNotNull { line ->
+            val field = line.trimStart()
+            if (field.startsWith("mPhysicalDisplayId=")) physicalId = field.substringAfter('=').trim()
+            if (field.startsWith("mActiveSfDisplayMode=") && (builtIn == null || physicalId == builtIn)) {
+                parseMode(field)
+            } else null
+        }
+        return active.singleOrNull()?.rate
+    }
+
     fun parse(lines: List<String>): List<DisplayPanelMode> {
-        val info = lines.firstOrNull { it.trimStart().startsWith("mBaseDisplayInfo=") && primary.containsMatchIn(it) }
-            ?: return emptyList()
+        val info = primaryInfo(lines) ?: return emptyList()
         val logicalModes = supported.find(info)?.groupValues?.get(1).orEmpty().split('}').mapNotNull(::parseMode)
         val builtIn = localId.find(info)?.groupValues?.get(1) ?: return logicalModes
         val physicalStart = lines.indexOfFirst { it.trim() == "mPhysicalDisplayId=$builtIn" }
