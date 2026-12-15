@@ -44,6 +44,34 @@ class ParseTest {
         assertEquals(10f / 3f, FpsSource.fpsFromGfxInfo(frames, 10_000_000_000L)!!, 0.001f)
     }
 
+    @Test fun zramAlgorithmsReflectActiveChoicesAcrossDevices() {
+        assertEquals("lz4", Parse.zramAlgorithms(listOf("lzo [lz4] zstd", "lz4")))
+        assertEquals("lz4, zstd", Parse.zramAlgorithms(listOf("[lz4] zstd", "lz4 [zstd]")))
+        assertNull(Parse.zramAlgorithms(listOf("[lz4]", null)))
+        assertNull(Parse.zramAlgorithms(listOf("lz4 zstd")))
+        assertNull(Parse.zramAlgorithms(emptyList()))
+    }
+
+    @Test fun zramCompressionUsesTotalPayloadBytesAndExcludesAllocatorOverhead() {
+        val stats = Parse.zramStats(listOf("  8192 2048 4096 0 0", "24576 12288 16384 0 0"))!!
+        assertEquals(20480L, stats.residentBytes)
+        assertEquals(56.25f, stats.compressionSavingsPercent!!, 0.001f)
+        assertEquals(65f, Parse.zramStats(listOf("1000000000 350000000 360000000"))!!.compressionSavingsPercent)
+        assertEquals(75f, Parse.zramStats(listOf("1000000000 250000000 260000000"))!!.compressionSavingsPercent)
+        assertEquals(0f, Parse.zramStats(listOf("4096 4096 4096"))!!.compressionSavingsPercent)
+        assertEquals(100f, Parse.zramStats(listOf("4096 0 0"))!!.compressionSavingsPercent)
+    }
+
+    @Test fun zramCompressionNeedsCompleteNonemptyCounters() {
+        assertNull(Parse.zramStats(listOf("0 0 0"))!!.compressionSavingsPercent)
+        assertNull(Parse.zramStats(listOf("4096 1024 4096", null)))
+        assertNull(Parse.zramStats(listOf("4096 1024")))
+        assertNull(Parse.zramStats(listOf("4096 8192 8192"))!!.compressionSavingsPercent)
+        val invalid = Parse.zramStats(listOf("4096 - 8192 0"))!!
+        assertEquals(8192L, invalid.residentBytes)
+        assertNull(invalid.compressionSavingsPercent)
+    }
+
     @Test fun swapsSeparateBackingDevicesFromCompressedSwap() {
         val parsed = Parse.swapDevices("""
             Filename Type Size Used Priority

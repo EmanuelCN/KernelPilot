@@ -1068,6 +1068,14 @@ private fun MemoryMonitorTab() {
                 add(GraphDetail(usedLabel, capacity(device.usedKb * 1024)))
                 add(GraphDetail(totalLabel, capacity(device.totalKb * 1024)))
                 device.residentBytes?.let { add(GraphDetail(stringResource(R.string.zram_physical_ram), capacity(it))) }
+                val algorithms = device.compressionAlgorithms
+                if (device.compressionSavingsPercent != null) {
+                    val savings = Format.percent(device.compressionSavingsPercent, decimals = 1)
+                    add(GraphDetail(stringResource(R.string.zram_compression_savings),
+                        if (algorithms == null) savings else stringResource(R.string.zram_savings_with_algorithm, savings, algorithms)))
+                } else if (algorithms != null) {
+                    add(GraphDetail(stringResource(R.string.zram_compression_algorithm), algorithms))
+                }
             }
             MetricChartCard(stringResource(label), Format.percent(device.usedKb * 100f / device.totalKb),
                 listOf(line(usedLabel) { device.history }), ChartUnit.PERCENT, window, details, plotHeight = plotHeight, anchor = device.kind.name)

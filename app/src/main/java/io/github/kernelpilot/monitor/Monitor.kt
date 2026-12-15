@@ -123,7 +123,8 @@ enum class SwapKind { ZRAM, VBSWAP, SWAP }
 
 data class SwapSample(
     val kind: SwapKind, val totalKb: Long, val usedKb: Long,
-    val residentBytes: Long?, val history: Series,
+    val residentBytes: Long?, val history: Series, val compressionSavingsPercent: Float? = null,
+    val compressionAlgorithms: String? = null,
 )
 data class ZswapSample(val poolBytes: Long?, val storedBytes: Long?, val history: Series)
 data class SwapSnapshot(val devices: List<SwapSample>, val zswapEnabled: Boolean)
@@ -434,9 +435,11 @@ class Monitor(
         val details = demand and DETAILS != 0
         val values = reads.read(if (details) SWAPS else SWAPS_ONLY)
         val entries = Parse.swapDevices(values["/proc/swaps"])
-        val zramStats = if (details) entries.filter { it.kind == Parse.SwapDevice.Kind.ZRAM }
-            .associate { it.path to "/sys/block/" + it.path.substringAfterLast('/') + "/mm_stat" } else emptyMap()
-        val compressed = reads.read(zramStats.values)
+        val zramDirs = if (details) entries.filter { it.kind == Parse.SwapDevice.Kind.ZRAM }
+            .map { "/sys/block/" + it.path.substringAfterLast('/') } else emptyList()
+        val statPaths = zramDirs.map { "$it/mm_stat" }
+        val algorithmPaths = if (graph) zramDirs.map { "$it/comp_algorithm" } else emptyList()
+        val compressed = reads.read(statPaths + algorithmPaths)
         val now = SystemClock.elapsedRealtime()
         val devices = SwapKind.entries.mapNotNull { kind ->
             val group = entries.filter { it.kind.name == kind.name }
@@ -447,10 +450,13 @@ class Monitor(
             }
             val size = group.sumOf { it.sizeKb }
             val used = group.sumOf { it.usedKb }
-            val resident = group.mapNotNull { Parse.longs(compressed[zramStats[it.path]]).getOrNull(2) }
-                .takeIf { it.size == group.size }?.sum()
+            val stats = if (kind == SwapKind.ZRAM) Parse.zramStats(statPaths.map(compressed::get)) else null
+            val algorithms = if (kind == SwapKind.ZRAM && algorithmPaths.isNotEmpty()) {
+                Parse.zramAlgorithms(algorithmPaths.map(compressed::get))
+            } else null
             ring.add(now, used * 100f / size, intervalMs.value)
-            SwapSample(kind, size, used, resident, ring.published(graph))
+            SwapSample(kind, size, used, stats?.residentBytes, ring.published(graph),
+                stats?.compressionSavingsPercent, algorithms)
         }
         SwapSnapshot(devices, values["/sys/module/zswap/parameters/enabled"].equals("Y", true))
     }

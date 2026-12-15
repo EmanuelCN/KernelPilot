@@ -10,6 +10,7 @@ import io.github.kernelpilot.monitor.Series
 import io.github.kernelpilot.monitor.nextSamplingDeadline
 import io.github.kernelpilot.monitor.recording.recordingMetrics
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,6 +64,38 @@ class SamplingDemandTest {
             val explicitlyOnline = perCore.cores.single { it.cpu == 2 }
             assertTrue(explicitlyOnline.online)
             assertEquals(null, explicitlyOnline.freqKhz)
+        } finally {
+            fixture.cleanup()
+        }
+    }
+
+    @Test fun zramGraphsPairActiveAlgorithmsWithCombinedSavings() = runTest {
+        val fixture = FakeKernel().file("/proc/swaps", """
+            Filename Type Size Used Priority
+            /dev/block/zram0 partition 4096 4 100
+            /dev/block/zram1 partition 4096 12 100
+        """.trimIndent())
+            .file("/sys/block/zram0/mm_stat", "4096 1024 4096")
+            .file("/sys/block/zram1/mm_stat", "12288 6144 8192")
+            .file("/sys/block/zram0/comp_algorithm", "[lz4] zstd")
+            .file("/sys/block/zram1/comp_algorithm", "lz4 [zstd]")
+        try {
+            val monitor = Monitor(fixture.io(), backgroundScope, { null }, { null }) {
+                error("Swap sampling does not require CPU topology")
+            }
+            assertEquals(null, monitor.swapReadings.first().devices.single().compressionAlgorithms)
+            var initial = true
+            monitor.swaps.take(2).collect { sample ->
+                val live = sample.devices.single()
+                assertEquals(56.25f, live.compressionSavingsPercent!!, 0.001f)
+                if (initial) {
+                    assertEquals("lz4, zstd", live.compressionAlgorithms)
+                    fixture.file("/sys/block/zram0/comp_algorithm", "lz4 [zstd]")
+                    initial = false
+                } else {
+                    assertEquals("zstd", live.compressionAlgorithms)
+                }
+            }
         } finally {
             fixture.cleanup()
         }

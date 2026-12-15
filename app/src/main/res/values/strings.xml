@@ -219,6 +219,9 @@
     <string name="swap_title">Backing swap</string>
     <string name="vbswap_title">VBSwap</string>
     <string name="zram_physical_ram">RAM occupied</string>
+    <string name="zram_compression_savings">Compression savings</string>
+    <string name="zram_savings_with_algorithm">%1$s (%2$s)</string>
+    <string name="zram_compression_algorithm">Compression algorithm</string>
     <string name="zswap_cache_title">Zswap cache</string>
     <string name="zswap_stored">Uncompressed pages</string>
     <string name="memory_cache_stats_unavailable">Cache active · usage unavailable</string>

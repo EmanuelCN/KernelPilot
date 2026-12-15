@@ -222,6 +222,41 @@ object Parse {
         SwapDevice(path, size, used, kind)
     }.distinctBy { it.path }.toList()
 
+    internal fun zramAlgorithms(samples: List<String?>): String? {
+        val active = linkedSetOf<String>()
+        for (sample in samples) {
+            // Don't label aggregate savings with only a subset of the active devices.
+            active += bracketChoice(sample).first?.takeIf { it.isNotBlank() } ?: return null
+        }
+        return active.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
+    internal data class ZramStats(val residentBytes: Long, val compressionSavingsPercent: Float?)
+
+    // mm_stat starts with orig_data_size, compr_data_size and mem_used_total.
+    // Sum bytes before computing savings so small devices don't skew the result.
+    internal fun zramStats(samples: List<String?>): ZramStats? {
+        if (samples.isEmpty()) return null
+        var original = 0L
+        var compressed = 0L
+        var resident = 0L
+        var complete = true
+        for (sample in samples) {
+            val fields = sample?.trim()?.split(diskStatFields, limit = 4) ?: return null
+            resident += fields.getOrNull(2)?.toLongOrNull()?.takeIf { it >= 0 } ?: return null
+            val raw = fields[0].toLongOrNull()
+            val stored = fields[1].toLongOrNull()
+            if (raw == null || stored == null || stored !in 0..raw) {
+                complete = false
+            } else {
+                original += raw
+                compressed += stored
+            }
+        }
+        val savings = if (complete && original > 0) (original - compressed) * 100f / original else null
+        return ZramStats(resident, savings)
+    }
+
     fun swapSpace(raw: String?, device: String): Pair<Long, Long>? =
         raw?.lineSequence()?.map(::words)?.firstNotNullOfOrNull { fields ->
             if (fields.size < 4 || fields[0].substringAfterLast('/') != device) return@firstNotNullOfOrNull null
