@@ -1,9 +1,6 @@
 package io.github.kernelpilot.ui.screens
 
 import android.content.ActivityNotFoundException
-import android.content.ContentResolver
-import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -58,6 +55,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -81,6 +79,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -97,6 +96,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.kernelpilot.ui.nav.LocalToolbarClearance
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Parse
@@ -105,6 +105,7 @@ import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.monitor.KernelLogStream
 import io.github.kernelpilot.ui.components.ActionTooltip
+import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.LocalSnackbar
@@ -195,9 +196,9 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
         if (!active) session.selection.clear()
         onDispose { session.selection.clear() }
     }
-    val ctx = LocalContext.current
+    val resolver = LocalContext.current.contentResolver
+    val resources = LocalResources.current
     val app = graph
-    val resolver = ctx.contentResolver
     val snackbar = LocalSnackbar.current
     val logcat = session.logcat
     val errorsOnly = session.errorsOnly
@@ -207,65 +208,136 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
     val noErrorsMessage = stringResource(if (logcat) R.string.logcat_no_errors else R.string.kernel_log_no_errors)
     val folderError = stringResource(R.string.kernel_log_folder_unavailable)
     val root by app.priv.state.collectAsStateWithLifecycle()
+    val exportModel = viewModel<LogExportModel>(key = "log-export-$logcat")
     var saving by remember { mutableStateOf(false) }
-    var pendingSave by remember { mutableStateOf<Pair<List<Parse.KmsgRecord>, Boolean>?>(null) }
+    var folderIssue by rememberSaveable { mutableStateOf<LogSaveResult?>(null) }
+
+    fun message(result: LogSaveResult, export: LogExport) = when (result) {
+        LogSaveResult.SAVED -> if (export.errorsOnly) saveErrorsSuccess else saveSuccess
+        LogSaveResult.DENIED -> resources.getString(R.string.log_permission_denied)
+        LogSaveResult.CREATE_FAILED -> resources.getString(R.string.log_create_failed)
+        LogSaveResult.WRITE_FAILED -> resources.getString(R.string.log_write_failed)
+        else -> folderError
+    }
+
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val pending = pendingSave
-        pendingSave = null
-        uri ?: return@rememberLauncherForActivityResult
-        val snapshot = pending?.first ?: session.visible
-        val errorsOnly = pending?.second ?: session.errorsOnly
+        val export = exportModel.pending
+        exportModel.pending = null
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val saved = withContext(Dispatchers.IO) { saveKernelLog(resolver, uri, snapshot) }
-            snackbar.showSnackbar(when {
-                !saved -> saveError
-                errorsOnly -> saveErrorsSuccess
-                else -> saveSuccess
-            })
+            if (export == null) {
+                snackbar.showSnackbar(saveError)
+                return@launch
+            }
+            saving = true
+            val result = try {
+                withContext(Dispatchers.IO) { export.write(resolver, uri) }
+            } finally {
+                saving = false
+            }
+            snackbar.showSnackbar(message(result, export))
         }
     }
-    fun chooseFile(name: String, snapshot: List<Parse.KmsgRecord>, errorsOnly: Boolean): Boolean = try {
-        pendingSave = snapshot to errorsOnly
-        saver.launch(name)
-        true
-    } catch (_: ActivityNotFoundException) {
-        pendingSave = null
-        false
+
+    fun chooseFile(export: LogExport) {
+        exportModel.pending = export
+        try {
+            saver.launch(export.name)
+        } catch (_: ActivityNotFoundException) {
+            exportModel.pending = null
+            scope.launch { snackbar.showSnackbar(resources.getString(R.string.log_picker_unavailable)) }
+        }
     }
-    fun save() {
-        val snapshot = session.visible
-        if (errorsOnly && snapshot.isEmpty()) {
-            scope.launch { snackbar.showSnackbar(noErrorsMessage) }
+
+    fun finishFolderSave(export: LogExport, result: LogSaveResult, allowRepair: Boolean) {
+        if (allowRepair && result in setOf(LogSaveResult.MISSING, LogSaveResult.DENIED, LogSaveResult.UNAVAILABLE)) {
+            exportModel.pending = export
+            folderIssue = result
             return
         }
-        val name = kernelLogFilename(errorsOnly = errorsOnly, logcat = logcat)
-        val okMessage = if (errorsOnly) saveErrorsSuccess else saveSuccess
+        if (result != LogSaveResult.SAVED) chooseFile(export)
+        scope.launch { snackbar.showSnackbar(message(result, export)) }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val export = exportModel.pending
+        exportModel.pending = null
+        if (tree == null) return@rememberLauncherForActivityResult
+        if (export == null) {
+            scope.launch { snackbar.showSnackbar(saveError) }
+            return@rememberLauncherForActivityResult
+        }
         saving = true
         scope.launch {
-            val message = try {
+            try {
+                val result = if (app.settings.selectLogFolder(resolver, tree, enable = true)) {
+                    withContext(Dispatchers.IO) { export.saveInFolder(resolver, tree) }
+                } else LogSaveResult.UNAVAILABLE
+                finishFolderSave(export, result, allowRepair = false)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    val pending = exportModel.pending
+    if (folderIssue != null && pending != null) {
+        AppDialog(
+            onDismissRequest = {
+                folderIssue = null
+                exportModel.pending = null
+            },
+            title = { Text(folderError) },
+            text = {
+                Text(stringResource(when (folderIssue) {
+                    LogSaveResult.MISSING -> R.string.log_folder_missing
+                    LogSaveResult.DENIED -> R.string.log_folder_denied
+                    else -> R.string.log_folder_retry
+                }))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    folderIssue = null
+                    try {
+                        folderPicker.launch(null)
+                    } catch (_: ActivityNotFoundException) {
+                        chooseFile(pending)
+                    }
+                }) { Text(stringResource(R.string.kernel_log_choose_folder)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    folderIssue = null
+                    chooseFile(pending)
+                }) { Text(stringResource(R.string.log_save_once)) }
+            },
+        )
+    }
+
+    fun save() {
+        val snapshot = session.visible
+        if (errorsOnly && snapshot.isEmpty()) return
+        val export = LogExport(snapshot, errorsOnly, kernelLogFilename(errorsOnly = errorsOnly, logcat = logcat))
+        saving = true
+        scope.launch {
+            try {
                 val folder = app.settings.observe { prefs ->
                     prefs[Settings.kernelLogFolder.key]?.takeIf {
                         it.isNotBlank() && prefs[Settings.kernelLogUseFolder.key] == true
                     }
                 }.first()
                 if (folder == null) {
-                    if (chooseFile(name, snapshot, errorsOnly)) null else saveError
+                    chooseFile(export)
                 } else {
-                    val saved = withContext(Dispatchers.IO) {
-                        saveKernelLogInFolder(resolver, folder.toUri(), name, snapshot)
-                    }
-                    when {
-                        saved -> okMessage
-                        chooseFile(name, snapshot, errorsOnly) -> folderError
-                        else -> saveError
-                    }
+                    val result = withContext(Dispatchers.IO) { export.saveInFolder(resolver, folder.toUri()) }
+                    finishFolderSave(export, result, allowRepair = true)
                 }
             } catch (_: IOException) {
-                if (chooseFile(name, snapshot, errorsOnly)) folderError else saveError
+                chooseFile(export)
+                snackbar.showSnackbar(folderError)
             } finally {
                 saving = false
             }
-            message?.let { snackbar.showSnackbar(it) }
         }
     }
     if (root != RootState.GRANTED || session.failed) {
@@ -448,44 +520,6 @@ internal fun kernelLogFilename(time: Date = Date(), errorsOnly: Boolean = false,
     return SimpleDateFormat("'$prefix$suffix-'dd-EEE-HH:mm'.txt'", Locale.US).format(time)
 }
 
-private fun saveKernelLog(resolver: ContentResolver, uri: Uri, snapshot: List<Parse.KmsgRecord>): Boolean =
-    try {
-        val output = resolver.openOutputStream(uri) ?: throw IOException("Log destination unavailable")
-        output.bufferedWriter().use { writer -> snapshot.forEach { writer.appendLine(logText(it)) } }
-        true
-    } catch (_: IOException) {
-        false
-    } catch (_: IllegalArgumentException) {
-        false
-    } catch (_: IllegalStateException) {
-        false
-    } catch (_: SecurityException) {
-        false
-    }
-
-private fun saveKernelLogInFolder(
-    resolver: ContentResolver,
-    tree: Uri,
-    name: String,
-    snapshot: List<Parse.KmsgRecord>,
-): Boolean {
-    val uri = try {
-        val directory = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        DocumentsContract.createDocument(resolver, directory, "text/plain", name)
-    } catch (_: IOException) {
-        null
-    } catch (_: IllegalArgumentException) {
-        null
-    } catch (_: IllegalStateException) {
-        null
-    } catch (_: SecurityException) {
-        null
-    } ?: return false
-    if (saveKernelLog(resolver, uri, snapshot)) return true
-    runCatching { DocumentsContract.deleteDocument(resolver, uri) }
-    return false
-}
-
 @Composable
 private fun KernelLogSearchBox(
     query: TextFieldState,
@@ -613,7 +647,7 @@ private fun KernelLogRow(record: Parse.KmsgRecord, term: String, selected: Boole
     }
 }
 
-private fun logText(row: Parse.KmsgRecord): String {
+internal fun logText(row: Parse.KmsgRecord): String {
     if (row.timeUs < 0) return row.message // Logcat includes its wall-clock timestamp.
     val fraction = (row.timeUs % 1_000_000).toString().padStart(6, '0')
     return "[${row.timeUs / 1_000_000}.$fraction] ${row.message}"

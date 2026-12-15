@@ -1060,6 +1060,15 @@
     <string name="kernel_log_saved">Kernel log saved.</string>
     <string name="kernel_log_use_folder">Save to a default folder</string>
     <string name="kernel_log_choose_folder">Choose log folder</string>
+    <string name="log_folder_reselect">Select the folder again</string>
+    <string name="log_folder_missing">The default folder may have been renamed, moved or deleted. Choose a folder to update the default and save this log.</string>
+    <string name="log_folder_denied">KernelPilot no longer has access. Choose a folder to restore access and save this log.</string>
+    <string name="log_folder_retry">Choose a default folder to retry, or save this log once without changing your settings.</string>
+    <string name="log_save_once">Save once</string>
+    <string name="log_picker_unavailable">Could not open the system file picker.</string>
+    <string name="log_create_failed">Could not create a file in the default folder.</string>
+    <string name="log_write_failed">Could not write the log file.</string>
+    <string name="log_permission_denied">Permission to write the log was denied.</string>
     <string name="kernel_log_no_folder">No folder selected</string>
     <string name="kernel_log_folder_unavailable">Could not access the default log folder.</string>
     <string name="close_navigation">Close navigation</string>
