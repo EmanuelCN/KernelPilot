@@ -16,6 +16,19 @@ The debug APK is written to
 Android's package installer or run `adb install -r <path-to-apk>` with
 USB debugging enabled.
 
+## Battery JNI tests
+
+On Linux with a JDK and a C++17 compiler, include the native gauge
+tests in the host suite with the following commands. Without
+a host library these tests are skipped.
+
+```sh
+battery_lib=$(mktemp -d)
+c++ -std=c++17 -O2 -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+  app/src/main/cpp/battery_monitor.cpp -o "$battery_lib/libkernelpilot_battery.so"
+./gradlew -PbatteryHostLibDir="$battery_lib" :app:testDebugUnitTest
+```
+
 ## Release signing
 
 For a signed release, create a local `keystore.properties` at the

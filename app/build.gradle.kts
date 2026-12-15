@@ -122,7 +122,17 @@ dependencies {
     testImplementation(libs.coroutines.test)
 }
 
-abstract class BuildNativePie @Inject constructor(
+// Host JNI tests can load a local build without packaging it for Android.
+providers.gradleProperty("batteryHostLibDir").orNull?.let { dir ->
+    val library = file(dir).resolve(System.mapLibraryName("kernelpilot_battery"))
+    tasks.withType<Test>().configureEach {
+        inputs.file(library)
+        systemProperty("java.library.path", library.parent)
+        systemProperty("kernelpilot.test.batteryJni", "true")
+    }
+}
+
+abstract class BuildNative @Inject constructor(
     private val exec: ExecOperations,
 ) : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -188,9 +198,10 @@ abstract class BuildNativePie @Inject constructor(
             }
             args.addAll(listOf(
                 "--target=$target-linux-android24", "-std=c++17", "-O2",
-                "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie", "-static-libstdc++",
+                "-Wall", "-Wextra", "-Werror", "-static-libstdc++",
                 "-Wl,-z,max-page-size=16384", source.get().asFile,
             ))
+            if ("-shared" !in extras) args.addAll(listOf("-fPIE", "-pie"))
             args.addAll(extras)
             args.addAll(listOf("-o", out))
             exec.exec { commandLine(args) }
@@ -198,7 +209,16 @@ abstract class BuildNativePie @Inject constructor(
     }
 }
 
-val buildMonitorWorker = tasks.register<BuildNativePie>("buildMonitorWorker") {
+val buildBatteryMonitor = tasks.register<BuildNative>("buildBatteryMonitor") {
+    source.set(layout.projectDirectory.file("src/main/cpp/battery_monitor.cpp"))
+    binaryName.set("libkernelpilot_battery.so")
+    extraArgs.set(listOf("-fPIC", "-shared", "-fvisibility=hidden", "-fno-exceptions", "-fno-rtti"))
+    ndk.set(androidComponents.sdkComponents.ndkDirectory)
+    toolchainVersion.set(android.ndkVersion)
+    libraries.set(layout.buildDirectory.dir("generated/batteryMonitor"))
+}
+
+val buildMonitorWorker = tasks.register<BuildNative>("buildMonitorWorker") {
     source.set(layout.projectDirectory.file("src/main/cpp/monitor_worker.cpp"))
     binaryName.set("libkernelpilot_monitor.so")
     extraArgs.set(emptyList())
@@ -207,7 +227,7 @@ val buildMonitorWorker = tasks.register<BuildNativePie>("buildMonitorWorker") {
     libraries.set(layout.buildDirectory.dir("generated/monitorWorker"))
 }
 
-val buildBootctlHelper = tasks.register<BuildNativePie>("buildBootctlHelper") {
+val buildBootctlHelper = tasks.register<BuildNative>("buildBootctlHelper") {
     source.set(layout.projectDirectory.file("src/main/cpp/bootctl_aidl.cpp"))
     binaryName.set("libkernelpilot_bootctl.so")
     extraArgs.set(listOf("-ldl"))
@@ -216,7 +236,7 @@ val buildBootctlHelper = tasks.register<BuildNativePie>("buildBootctlHelper") {
     libraries.set(layout.buildDirectory.dir("generated/bootctlHelper"))
 }
 
-val buildGedHelper = tasks.register<BuildNativePie>("buildGedHelper") {
+val buildGedHelper = tasks.register<BuildNative>("buildGedHelper") {
     source.set(layout.projectDirectory.file("src/main/cpp/ged_ioctl.cpp"))
     binaryName.set("libkernelpilot_ged.so")
     extraArgs.set(emptyList())
@@ -226,7 +246,8 @@ val buildGedHelper = tasks.register<BuildNativePie>("buildGedHelper") {
 }
 
 androidComponents.onVariants { variant ->
-    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildNativePie::libraries)
-    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildBootctlHelper, BuildNativePie::libraries)
-    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildGedHelper, BuildNativePie::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildBatteryMonitor, BuildNative::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildNative::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildBootctlHelper, BuildNative::libraries)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildGedHelper, BuildNative::libraries)
 }

@@ -67,7 +67,7 @@ enum class RootState {
  * Root shell lanes. Each lane has its own persistent shell, so expensive settings discovery can
  * never queue monitoring behind it, and a user's write never waits behind either.
  */
-enum class Lane { MONITOR, DISCOVERY, INTERACTIVE, FPS, CUSTOM }
+enum class Lane { MONITOR, BATTERY, DISCOVERY, INTERACTIVE, FPS, CUSTOM }
 
 /** Selects the [Lane] for root commands issued in this coroutine; [Lane.MONITOR] when absent. */
 class ShellLane(val lane: Lane) : AbstractCoroutineContextElement(Key) {
@@ -214,6 +214,15 @@ class LibsuPrivileged(
     }
     private val lanes = Lane.entries.associateWith { LaneState(it) }
     private val longLane = LaneState(null)
+
+    /** Wait for any cancelled command's cleanup before releasing its private shell. */
+    internal suspend fun closeLane(lane: Lane) = withContext(Dispatchers.IO + NonCancellable) {
+        val worker = lanes.getValue(lane)
+        worker.mutex.withLock {
+            worker.session?.close()
+            worker.session = null
+        }
+    }
 
     override suspend fun ensure(): Boolean = authorize(explicit = false)
     override suspend fun request(): Boolean = authorize(explicit = true)

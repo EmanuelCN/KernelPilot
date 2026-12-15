@@ -7,6 +7,7 @@ import io.github.kernelpilot.core.shell.RootSessions
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.core.shell.onLane
+import io.github.kernelpilot.monitor.DeviceChargeIo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -225,5 +226,27 @@ class PrivilegedTest {
         s.granted = true
         assertTrue(p.request())
         assertTrue(p.run("sleep 1").ok)
+    }
+
+    @Test fun batteryGaugeTimeoutBudgetIsIndependentOfTemperatureReads() = runBlocking {
+        val sessions = FakeSessions(granted = true)
+        val root = LibsuPrivileged(sessions)
+        assertTrue(root.ensure())
+        val io = DeviceChargeIo(root) { null }
+        io.read("/sys/class/power_supply/battery/charge_counter", root = true, keep = true)
+        val worker = sessions.dedicated.single()
+        assertTrue(worker.ran.single().contains("charge_counter"))
+        root.closeLane(Lane.BATTERY)
+        assertTrue(worker.closed)
+        assertTrue(root.run("temperature").ok)
+        io.read("/sys/class/power_supply/battery/charge_counter", root = true, keep = true)
+        assertEquals(2, sessions.dedicated.size)
+        onLane(Lane.BATTERY) {
+            repeat(3) { assertEquals(ShellResult.TIMEOUT, root.run("hang", timeoutMs = 50).code) }
+            assertEquals(ShellResult.BUSY, root.run("gauge").code)
+        }
+        assertTrue(root.run("temperature").ok)
+        assertEquals(listOf("temperature", "temperature"), sessions.main!!.ran)
+        assertEquals(0, sessions.resets)
     }
 }
