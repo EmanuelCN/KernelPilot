@@ -21,7 +21,6 @@
     <string name="nav_dashboard">Dashboard</string>
     <string name="nav_flasher">Flasher</string>
     <string name="nav_backups">Backup Center</string>
-    <string name="nav_cpu_gpu">CPU and GPU</string>
     <string name="nav_kernel">Kernel settings</string>
     <string name="nav_profiles">Per-app profiles</string>
     <string name="nav_scripts">Scripts manager</string>
@@ -58,8 +57,6 @@
     <string name="nav_about">About</string>
     <string name="open_navigation">Open navigation</string>
     <string name="back">Back</string>
-    <string name="left">Left</string>
-    <string name="right">Right</string>
 
     <!-- Common -->
     <string name="apply">Apply</string>
@@ -67,11 +64,9 @@
     <string name="save">Save</string>
     <string name="delete">Delete</string>
     <string name="done">Done</string>
-    <string name="edit">Edit</string>
     <string name="add">Add</string>
     <string name="reset">Reset</string>
     <string name="run">Run</string>
-    <string name="running">Running…</string>
     <string name="copy">Copy</string>
     <string name="export">Export</string>
     <string name="later">Later</string>
@@ -100,7 +95,6 @@
     <string name="save_failed">Could not save</string>
     <string name="settings">Settings</string>
     <string name="status">Status</string>
-    <string name="date">Date</string>
     <string name="size">Size</string>
     <string name="unit">Unit</string>
     <string name="celsius">Celsius (°C)</string>
@@ -108,10 +102,8 @@
     <string name="seconds">%1$d s</string>
     <string name="cleared">Cleared</string>
     <string name="grant">Grant</string>
-    <string name="history_chart">Usage history chart</string>
     <string name="miscellaneous">Miscellaneous</string>
     <string name="tunables">Tunables</string>
-    <string name="device">Device</string>
     <string name="model">Model</string>
     <string name="soc">SoC</string>
     <string name="licenses">Licenses and acknowledgments</string>
@@ -123,7 +115,10 @@
     <string name="kernel_log_match_count">%1$d/%2$d</string>
     <string name="kernel_log_previous_match">Previous match</string>
     <string name="kernel_log_next_match">Next match</string>
-    <string name="kernel_log_match_position">%1$d of %2$d matches</string>
+    <plurals name="kernel_log_match_position">
+        <item quantity="one">%2$d match</item>
+        <item quantity="other">%1$d of %2$d matches</item>
+    </plurals>
     <string name="kernel_log_no_matches">No matches</string>
 
     <!-- Root -->
@@ -165,24 +160,15 @@
     <string name="memory">Memory</string>
     <string name="battery">Battery</string>
     <string name="system">System</string>
-    <string name="cluster_max">%1$s cluster max freq</string>
     <string name="governor">Governor</string>
     <string name="usage">Usage</string>
-    <string name="current_freq">Current freq</string>
     <string name="max_freq">Max freq</string>
     <string name="min_freq">Min freq</string>
     <string name="monitor_clock_current">Current:</string>
     <string name="monitor_clock_min">Min:</string>
     <string name="monitor_clock_max">Max:</string>
-    <string name="vendor">Vendor</string>
-    <string name="renderer">Renderer</string>
-    <string name="version">Version</string>
-    <string name="free">Free</string>
     <string name="used">Used</string>
     <string name="total">Total</string>
-    <string name="capacity">Capacity</string>
-    <string name="charge_level">Charge level</string>
-    <string name="discharged">discharged</string>
     <string name="charging">Charging</string>
     <string name="discharging">Discharging</string>
     <string name="battery_status_full">Full</string>
@@ -190,8 +176,6 @@
     <string name="battery_status_unknown">Battery status unavailable</string>
     <string name="temperature">Temperature</string>
     <string name="health">Health</string>
-    <string name="health_estimate">estimated ~%1$d%%</string>
-    <string name="stats_options">Stats &amp; options</string>
     <string name="uptime">Uptime</string>
     <string name="deep_sleep">Deep sleep</string>
     <string name="kernel">Kernel</string>
@@ -238,8 +222,6 @@
     <string name="logcat_errors_saved">Logcat errors saved.</string>
     <string name="logcat_no_errors">No errors in Logcat</string>
     <string name="tab_kernel_log">Kernel log</string>
-    <string name="perfmon_window">PerfMon floating window</string>
-    <string name="perfmon_window_summary">Live system monitoring in a draggable window on top of other apps</string>
     <string name="perfmon_overlay_title">PerfMon overlay</string>
     <string name="perfmon_overlay_preview">Overlay preview</string>
     <string name="perfmon_components">Components</string>
@@ -258,30 +240,19 @@
     <string name="perfmon_interval_ms">%1$d ms</string>
     <string name="perfmon_power">Battery power</string>
     <string name="battery_temperature">Battery temperature</string>
-    <string name="perfmon_power_hint">Net power at the battery in watts. Positive while charging and negative while discharging.</string>
     <string name="zram_enabling">Enabling…</string>
     <string name="zram_disabling">Disabling…</string>
     <string name="perfmon_running">PerfMon is running</string>
     <string name="refresh_interval">Refresh interval</string>
-    <string name="refresh_interval_value">%1$d ms (shared by all live monitors)</string>
     <string name="appearance">Appearance</string>
-    <string name="appearance_sliders">Opacity and size</string>
     <string name="appearance_collapsed">Collapsed</string>
     <string name="appearance_expanded">Expanded</string>
-    <string name="window_opacity">Window opacity</string>
     <string name="width">Width</string>
     <string name="height">Height</string>
-    <string name="restore_defaults">Restore defaults</string>
-    <string name="components_visibility">Components visibility</string>
     <string name="comp_cpus">CPUs</string>
-    <string name="comp_clusters">Collapse into clusters</string>
-    <string name="comp_freq">Current frequency per core</string>
-    <string name="comp_load">Load per core</string>
     <string name="comp_gpu">GPU</string>
     <string name="comp_ram">RAM</string>
     <string name="comp_fps">FPS</string>
-    <string name="comp_temp">CPU temperature</string>
-    <string name="fps_hint">Needs root. Measures visible frames through SurfaceFlinger, including launcher and app transitions. Uses app or display counters on older systems.</string>
     <string name="processes_need_root">Android hides other processes from apps. Process list needs root.</string>
     <string name="col_cpu">CPU</string>
     <string name="col_ram">RAM</string>
@@ -300,7 +271,6 @@
     <string name="stats_reset_failed">Reset failed: %1$s</string>
     <string name="show_deep_sleep">Show deep sleep</string>
     <string name="show_rare">Show rarely used frequencies</string>
-    <string name="speed">Speed</string>
     <string name="max_speed">Max speed</string>
     <string name="min_speed">Min speed</string>
     <string name="read_speed">Read speed</string>
@@ -308,7 +278,10 @@
     <string name="all_wakelocks">All wakelocks</string>
     <string name="wakelocks_show_list">Switch to wakelock list</string>
     <string name="wakelocks_show_grid">Switch to two-column wakelock grid</string>
-    <string name="activations">%1$d activations</string>
+    <plurals name="activations">
+        <item quantity="one">%1$d activation</item>
+        <item quantity="other">%1$d activations</item>
+    </plurals>
     <string name="no_thermal">No thermal zones are exposed.</string>
     <string name="kernel_log_needs_root">The kernel log needs root.</string>
     <string name="pause">Pause</string>
@@ -325,7 +298,10 @@
     <string name="governor_profiles_note">A governor profile stores the governor and its parameters for every cluster.</string>
     <string name="no_governor_profiles">No governor profiles yet</string>
     <string name="save_current">Save current</string>
-    <string name="n_values">%1$d values</string>
+    <plurals name="n_values">
+        <item quantity="one">%1$d value</item>
+        <item quantity="other">%1$d values</item>
+    </plurals>
     <string name="profile_apply_result">%1$s: %2$d applied, %3$d not applied</string>
     <string name="delete_confirm">Delete %1$s?</string>
     <string name="core_control">Core control</string>
@@ -333,9 +309,7 @@
     <string name="core_control_locked">Core control unavailable</string>
     <string name="hotplug_note">Taking cores offline saves little power. Vendor services may bring them back.</string>
     <string name="no_hotplug">This kernel exposes no CPU hotplug controls.</string>
-    <string name="cgroups_title">Cpusets, Stune &amp; Uclamp</string>
     <string name="no_cgroups">No cpuset, schedtune or uclamp groups were found.</string>
-    <string name="gpu_control">GPU control</string>
     <string name="no_gpu">No supported GPU interface was found.</string>
 
     <!-- Kernel settings -->
@@ -360,8 +334,6 @@
     <string name="custom_duplicate">This node is already registered</string>
     <string name="custom_current_value">Current value</string>
     <string name="custom_writable">Writable</string>
-    <string name="custom_manage">Manage %1$s</string>
-    <string name="custom_edit">Edit value</string>
     <string name="custom_rename">Rename tunable</string>
     <string name="custom_display_name">Display name</string>
     <string name="custom_copy_path">Copy file path</string>
@@ -373,28 +345,15 @@
 
     <!-- Flasher -->
     <string name="manual_flasher">Manual flasher</string>
-    <string name="custom_kernel_configs">Custom kernel configs</string>
-    <string name="import_config">Import a kernel download configuration</string>
-    <string name="import_config_summary">A configuration file from your kernel developer lets you check for, download and flash updates from here</string>
-    <string name="generate_schema">Generate a configuration (for developers)</string>
-    <string name="generate_schema_summary">Create the file to distribute to your users</string>
     <string name="documentation">Documentation</string>
     <string name="flasher_options">Flasher options</string>
-    <string name="download_folder">Download folder</string>
-    <string name="backups_folder">Backups: %1$s</string>
-    <string name="show_logs">Show logs when flashing</string>
-    <string name="show_logs_summary">Live log while flashing. Logs are always saved to %1$s</string>
     <string name="show_help">Show manual flasher help</string>
-    <string name="show_help_summary">Information about how the flasher works</string>
-    <string name="daily_check">Daily kernel version check</string>
-    <string name="daily_check_summary">Checks once a day whether a newer kernel is available (needs an imported configuration)</string>
     <string name="latest_version">Latest version</string>
     <string name="installed_kernel">Installed kernel</string>
     <string name="up_to_date">Up to date</string>
     <string name="update_available">Update available</string>
     <string name="check_now">Check now</string>
     <string name="check_failed">Check failed: %1$s</string>
-    <string name="download_flash">Download and flash</string>
     <string name="download_failed">Download failed: %1$s</string>
     <string name="changelog">Changelog</string>
     <string name="config_imported">Imported %1$s</string>
@@ -424,17 +383,12 @@
     <string name="app_update_install_permission">Allow installs from KernelPilot in Android settings, then try again.</string>
     <string name="manual_flasher_help">Choose an AnyKernel3 ZIP, a DTB, or a boot, recovery, init_boot, vendor_boot, vendor_kernel_boot or dtbo image. A DTB can go to a dedicated dtb partition or replace an existing tree in a boot image if it fits. Use dtb.img or a .dtb extension for DTB tables. Check the partition and slot before flashing.</string>
     <string name="layout_unavailable">The partition layout could not be read. Root is required and the device must expose by-name partition links.</string>
-    <string name="ab_device">A/B device</string>
-    <string name="yes_virtual_ab">Yes (Virtual A/B)</string>
     <string name="active_slot">Active slot</string>
-    <string name="active">active</string>
-    <string name="partitions_dir">Partitions</string>
     <string name="choose_file">Choose file</string>
     <string name="image_type">Image type</string>
     <string name="header_version">Header version</string>
     <string name="kernel_format">Kernel format</string>
     <string name="avb_footer">AVB footer</string>
-    <string name="target">Target</string>
     <string name="no_matching_partition">This device has no partition for this image type.</string>
     <string name="recovery_image_type">Recovery (Android boot format)</string>
     <string name="recovery_target_hint">Choose the partition and slot specified for this image.</string>
@@ -444,28 +398,15 @@
     <string name="android_versions">Android versions</string>
     <string name="ak3_target">Active slot %1$s, partitions chosen by the package</string>
     <string name="ak3_warning">An AnyKernel3 package runs its own installer script as root. Only flash packages from developers you trust.</string>
-    <string name="run_checks">Check before flashing</string>
-    <string name="preflight">Checks</string>
     <string name="confirm_flash">Flash now?</string>
-    <string name="cannot_flash">Cannot flash</string>
     <string name="checks_failed">One or more checks failed. Fix them or choose another file.</string>
-    <string name="confirm_image">%1$s will be written to %2$s (%3$s). The current content is backed up and verified first. Block writes are not atomic: if the write is interrupted, restore the backup before rebooting.</string>
-    <string name="confirm_ak3">%1$s will run its installer for slot %2$s. boot, init_boot, vendor_boot and dtbo of that slot are backed up and verified first.</string>
     <string name="backup_and_flash">Back up and flash</string>
     <string name="flash_done">Flash complete and verified. Reboot when you are ready.</string>
-    <string name="flash_failed">Flashing failed: %1$s</string>
-    <string name="log">Log</string>
     <string name="reboot">Reboot</string>
     <string name="reboot_now">Reboot now?</string>
     <string name="reboot_to_recovery">Reboot to recovery</string>
-    <string name="docs_intro">A kernel download configuration is a small JSON file published by a kernel developer. After importing it, this app shows when a newer build is available and can download and flash it with the same checks as the manual flasher.</string>
-    <string name="docs_fields">Fields</string>
-    <string name="docs_field_version">Both fields are required. An update counts as installed when the running kernel release contains the specified version.</string>
-    <string name="docs_field_download">Use an HTTPS download URL. Choose ak3 for an AnyKernel3 ZIP or image for a raw boot, init_boot, vendor_boot or dtbo image. Set the partition for raw images.</string>
-    <string name="docs_field_integrity">Supply a SHA-256 checksum to verify the download. The optional HTTPS configUrl lets KernelPilot refresh the configuration when it checks for updates.</string>
     <string name="docs_example">Example</string>
     <string name="docs_security">Security</string>
-    <string name="docs_security_body">Only https is accepted. Files over 512 MiB are refused. A checksum mismatch deletes the download. Nothing is flashed without your confirmation.</string>
     <string name="kernel_name">Kernel name</string>
     <string name="kernel_version_field">Version</string>
     <string name="kernel_version_hint">Must appear in the kernel release (uname -r) of this build</string>
@@ -473,7 +414,6 @@
     <string name="raw_image">Raw image</string>
     <string name="changelog_url">Changelog URL (optional)</string>
     <string name="config_url">Configuration URL (optional)</string>
-    <string name="config_url_hint">Where you host this file, for automatic update checks</string>
     <string name="save_json">Save JSON</string>
 
     <string name="flash_title">Kernel flasher</string>
@@ -558,7 +498,10 @@
     <string name="flash_inspecting">Inspecting file…</string>
     <string name="flash_change_file">Change file</string>
     <string name="flash_image_details">Image details</string>
-    <string name="flash_bytes">%1$d bytes</string>
+    <plurals name="flash_bytes">
+        <item quantity="one">%1$d byte</item>
+        <item quantity="other">%1$d bytes</item>
+    </plurals>
     <string name="flash_boot_image">Android boot image</string>
     <string name="flash_init_boot_image">Init boot image</string>
     <string name="flash_vendor_boot_image">Vendor boot image</string>
@@ -591,7 +534,6 @@
     <string name="flash_confirm_ak3">These partitions will be backed up and verified first: %1$s.</string>
     <string name="flash_ak3_no_backups">No supported partition backups are available.</string>
     <string name="flash_action">Flash</string>
-    <string name="flash_partition_action">Flash %1$s</string>
     <string name="flash_step_inspect">Check file and target</string>
     <string name="flash_step_backup">Create backup</string>
     <string name="flash_step_verify_backup">Verify backup</string>
@@ -651,34 +593,17 @@
     <string name="flash_doc_confirmation">Flashing requires explicit confirmation after compatibility checks.</string>
 
     <!-- Backups -->
-    <string name="partitions_to_backup">Partitions available to back up</string>
-    <string name="backups">Backups</string>
-    <string name="backups_saved_to">Backups are saved to %1$s</string>
     <string name="no_backups">No backups yet</string>
-    <string name="slot_x">SLOT %1$s</string>
-    <string name="backup">Back up</string>
-    <string name="backup_partition_q">Back up %1$s?</string>
-    <string name="backup_partition_text">The whole partition (%1$s, %2$d MiB) is copied and verified against the device.</string>
-    <string name="backup_done">%1$s backed up and verified</string>
-    <string name="backup_failed">Backup failed: %1$s</string>
     <string name="restore">Restore</string>
     <string name="restore_q">Restore backup?</string>
-    <string name="restore_text">Backup %1$s will be written to %2$s (%3$s) and verified by readback.</string>
-    <string name="restore_no_target">The partition of this backup does not exist on this device.</string>
-    <string name="restore_done">%1$s restored and verified</string>
-    <string name="restore_failed">Restore failed: %1$s</string>
 
     <!-- Profiles -->
     <string name="tab_new">New</string>
     <string name="tab_apply">Apply</string>
     <string name="tab_editor">Editor</string>
     <string name="tab_options">Options</string>
-    <string name="special_parameters">Special parameters</string>
-    <string name="kernel_parameters">Kernel parameters</string>
     <string name="cpu_cores">CPU cores</string>
-    <string name="cores_hint">Tap a core to cycle: unchanged, offline, online.</string>
     <string name="unchanged">Unchanged</string>
-    <string name="now_x">now %1$s</string>
     <string name="wifi_status">Wi-Fi status</string>
     <string name="battery_saver">Android Battery Saver</string>
     <string name="location_mode">Location mode</string>
@@ -697,14 +622,8 @@
     <string name="reverse_portrait">Reverse portrait</string>
     <string name="reverse_landscape">Reverse landscape</string>
     <string name="profile_name">Profile name</string>
-    <string name="no_profiles_yet">Create a profile in the New tab first</string>
-    <string name="no_profile">No profile</string>
-    <string name="profile_summary">%1$d kernel values · %2$d apps</string>
     <string name="per_app_explanation">With this service on (and the accessibility service enabled), the app is told which app is in the foreground and applies the profile you assigned to it. When you leave that app the previous values are restored. Only the package name is used; nothing is collected, stored or logged.</string>
     <string name="per_app_service">Per-app profile service</string>
-    <string name="a11y_enabled">Accessibility service is enabled</string>
-    <string name="a11y_disabled">Accessibility service is off; enable it in system settings</string>
-    <string name="open_a11y_settings">Open accessibility settings</string>
     <string name="status_messages">Status messages</string>
     <string name="status_messages_summary">A short message when a profile is applied or restored</string>
     <string name="profile_applied">Profile %1$s applied</string>
@@ -712,7 +631,6 @@
     <string name="a11y_description">Detects the foreground app so Kernel Pilot can apply the per-app profile you assigned to it. Only the package name of the foreground window is read; nothing is stored or sent anywhere.</string>
 
     <!-- Scripts -->
-    <string name="quick_tiles">Quick tile shortcuts</string>
     <string name="script_tile_1">Script 1</string>
     <string name="script_tile_2">Script 2</string>
     <string name="script_tile_3">Script 3</string>
@@ -746,14 +664,11 @@
     <string name="script_tile_31">Script 31</string>
     <string name="script_tile_32">Script 32</string>
     <string name="script_tile_number">Script %1$d</string>
-    <string name="not_set">Not set</string>
     <string name="scripts">Scripts</string>
     <string name="new_script">New script</string>
     <string name="no_scripts">No scripts yet</string>
     <string name="import_script">Import script</string>
     <string name="script_imported">Imported %1$s</string>
-    <string name="import_failed">Import failed: %1$s</string>
-    <string name="script">Script</string>
     <string name="script_root_warning">Scripts run as root exactly as written. Only run code you understand.</string>
     <string name="exit_code">Exit code %1$d</string>
     <string name="no_output">(no output)</string>
@@ -793,10 +708,7 @@
     <string name="backup_settings">Back up app settings</string>
     <string name="backup_settings_summary">Save preferences, profiles, apply-on-boot values, scripts and Quick Settings tiles to a file you choose</string>
     <string name="restore_settings">Restore app settings</string>
-    <string name="settings_saved">Saved %1$s</string>
     <string name="settings_restored">Settings restored</string>
-    <string name="restore_settings_failed">Restore failed: %1$s</string>
-    <string name="interface_section">Interface</string>
     <string name="theme">Theme</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
@@ -826,7 +738,6 @@
     <string name="show_notification">Show notification</string>
     <string name="show_notification_summary">Show the CPU temperature in a notification</string>
     <string name="apply_on_boot_enabled">Apply saved settings on boot</string>
-    <string name="boot_saved_count">%1$d settings saved</string>
     <string name="boot_delay">Delay after boot</string>
     <string name="clear_boot_settings">Clear all apply-on-boot settings</string>
     <string name="boot_recovery">Boot-loop protection</string>
@@ -886,7 +797,6 @@
 
     <!-- Battery monitor -->
     <string name="battery_monitor">Battery monitor</string>
-    <string name="tab_stats">Stats</string>
     <string name="app_usage_failed">Could not read battery statistics: %1$s</string>
     <string name="app_usage_estimate_note">Estimated by Android\'s power model from component use (CPU, radios, sensors, wake locks). These are attribution estimates, not measured per-app energy.</string>
     <string name="usage_isolated">Isolated processes</string>
@@ -978,7 +888,10 @@
     <string name="boot_done">Boot settings applied</string>
     <string name="boot_summary">%1$d applied, %2$d limited by the kernel, %3$d failed, %4$d no longer supported</string>
     <string name="boot_script_summary">Scripts · %1$d completed, %2$d failed, %3$d skipped</string>
-    <string name="boot_eem_requests">%1$d EEM requests accepted, %2$d matched the kernel cache.</string>
+    <plurals name="boot_eem_requests">
+        <item quantity="one">%1$d EEM request accepted, %2$d matched the kernel cache.</item>
+        <item quantity="other">%1$d EEM requests accepted, %2$d matched the kernel cache.</item>
+    </plurals>
     <string name="boot_eem_skipped">EEM requests skipped because Android did not report boot completion.</string>
     <string name="boot_cancelled">Cancelled for this boot</string>
     <string name="boot_no_root">Root was not granted; nothing was applied.</string>
@@ -987,11 +900,9 @@
     <string name="boot_restore_reason">Restoring settings turned off Apply saved settings on boot. Tap to review your boot settings.</string>
     <string name="boot_guard_reason">The device restarted %1$d times right after applying saved settings, so apply-on-boot was turned off. Review your boot settings, then turn it back on in Settings.</string>
     <string name="flash_in_progress">Working on partitions. Do not turn the phone off.</string>
-    <string name="flash_interrupted_title">A partition write was interrupted</string>
     <string name="flash_interrupted_text">Writing %1$s started at %2$s but the app stopped before it was verified. Do not reboot until you have verified it or restored the backup.</string>
     <string name="flash_interrupted_rc">The write itself ended with exit code %1$d.</string>
     <string name="verify_partition">Verify partition</string>
-    <string name="verify_ok">%1$s matches the image that was written.</string>
     <string name="verify_bad">%1$s does not match the image. Restore the backup before rebooting.</string>
     <string name="dismiss">Dismiss</string>
     <string name="flash_busy">Another partition operation is still running.</string>
@@ -1000,11 +911,9 @@
     <string name="import_backup">Import to protected storage</string>
     <string name="import_backup_q">Trust this backup?</string>
     <string name="import_backup_text">%1$s was stored in shared storage, where another app could have replaced the image and its hash. Import it only if you made it and trust this device. It is copied and checked against its recorded hash.</string>
-    <string name="import_done">Imported %1$s</string>
     <string name="legacy_scripts">Scripts in shared storage</string>
     <string name="legacy_scripts_note">Saved by an older version where other apps could change them. Review each one before importing it; imported scripts are kept in protected storage.</string>
     <string name="review_import">Review and import</string>
-    <string name="chart_core_load">CPU %1$d load</string>
     <string name="chart_gpu">GPU</string>
     <string name="chart_utilization_history">Utilization history</string>
     <string name="monitor_utilization">Utilization</string>
@@ -1015,17 +924,14 @@
     <string name="dashboard_min">Min</string>
     <string name="dashboard_max">Max</string>
     <string name="dashboard_domain">Domain</string>
-    <string name="dashboard_vote">Vote</string>
     <string name="dashboard_reading">Reading</string>
     <string name="dashboard_maximum">Maximum</string>
-    <string name="dashboard_max_bandwidth">Max bandwidth</string>
     <string name="dashboard_llcc">LLCC</string>
     <string name="dashboard_l3">L3</string>
     <string name="dashboard_l3_secondary">L3 secondary</string>
     <string name="nav_group_overview">Overview</string>
     <string name="nav_group_kernel_tools">Kernel &amp; tools</string>
     <string name="nav_group_utilities">Utilities</string>
-    <string name="dashboard_max_freq">Max frequency</string>
     <string name="dashboard_health">~%1$d%%</string>
     <string name="dashboard_health_description">Estimated %1$d%%</string>
     <string name="dashboard_cluster_max">%1$s max</string>
@@ -1036,10 +942,7 @@
     <string name="reduce_app_motion_summary">Use gentler transitions and keep live charts steady.</string>
     <string name="predictive_back_animations">Predictive back animations</string>
     <string name="predictive_back_animations_summary">Preview the previous screen while swiping back. Regular back animations stay active when off.</string>
-    <string name="chart_ram_used">RAM</string>
-    <string name="chart_swap_used">ZRAM</string>
     <string name="chart_bus_freq">%1$s frequency</string>
-    <string name="chart_bus_bandwidth">%1$s bandwidth vote</string>
     <string name="chart_io">Storage throughput (all disks)</string>
     <string name="access_denied">Access denied</string>
     <string name="metric_unsupported">Unsupported</string>
@@ -1048,11 +951,7 @@
     <string name="wakelocks_unsupported">Per-source wakeup statistics are unsupported on this kernel.</string>
     <string name="wakelocks_unavailable">Wakeup source statistics are currently unavailable.</string>
     <string name="wakelocks_empty">No wakeup sources were reported.</string>
-    <string name="ddr_settings">DDR</string>
     <string name="settings_load_failed">Could not load settings. Tap to retry.</string>
-    <string name="nav_monitor_short">Monitor</string>
-    <string name="nav_menu_short">Menu</string>
-    <string name="chart_gpu_frequency">GPU frequency</string>
     <string name="gpu_hardware_min_freq">Hardware min freq</string>
     <string name="gpu_hardware_max_freq">Hardware max freq</string>
     <string name="gpu_thermal_max_freq">Thermal max freq</string>
@@ -1082,7 +981,6 @@
     <string name="parent_pid">Parent PID</string>
     <string name="process_state">Kernel state</string>
     <string name="process_threads">Threads</string>
-    <string name="apps">Apps</string>
     <string name="battery_percentage">Battery percentage</string>
     <string name="battery_reset_range">Enter a percentage from 0 to 100.</string>
     <string name="cpusets">CPU sets</string>
@@ -1114,10 +1012,8 @@
     <string name="search_settings_summary">Interface, root, apply on boot</string>
     <string name="search_overview">Overview</string>
     <string name="search_overview_summary">Dashboard, device, about</string>
-    <string name="refreshing_value">Reading current value…</string>
     <string name="stack_min_freq">Stack min freq</string>
     <string name="stack_max_freq">Stack max freq</string>
-    <string name="stack_clock">Stack clock</string>
     <string name="dram_transfer_rate">DRAM data rate</string>
     <string name="megatransfers_per_second">%1$d MT/s</string>
     <string name="nav_kernel_modules">Kernel Modules</string>
@@ -1141,7 +1037,10 @@
     <string name="modules_unreadable">The kernel module list is unavailable. File inventory is shown below.</string>
     <string name="modules_read_only">Module changes are unavailable on this kernel.</string>
     <string name="modules_empty">No matching modules</string>
-    <string name="module_refs">%1$d refs</string>
+    <plurals name="module_refs">
+        <item quantity="one">%1$d ref</item>
+        <item quantity="other">%1$d refs</item>
+    </plurals>
     <string name="module_file">Module file</string>
     <string name="module_size">Loaded size</string>
     <string name="module_state">Kernel state</string>
@@ -1157,16 +1056,9 @@
     <string name="module_unload_unavailable">Unloading is unavailable or this module is in use.</string>
     <string name="module_load_unavailable">Loading is unavailable for this module with the current tools and restrictions.</string>
     <string name="backup_create_title">Partition backup</string>
-    <string name="backup_create_summary">Save a verified copy of a partition.</string>
     <string name="backup_active_slot">Active slot %1$s</string>
     <string name="backup_reading_partitions">Reading partition layout…</string>
     <string name="backup_create_action">Create backup</string>
-    <string name="backup_current_partitions">Current partitions</string>
-    <string name="backup_other_partitions">Other slot</string>
-    <string name="backup_partition_image">Partition image</string>
-    <string name="backup_date">Created</string>
-    <string name="backup_image_size">Image size</string>
-    <string name="backup_delete_q">Delete backup of %1$s?</string>
     <string name="modules_refresh">Refresh modules</string>
     <string name="process_kill">Kill process</string>
     <string name="process_kill_title">Kill %1$s?</string>
@@ -1202,13 +1094,9 @@
     <string name="sensor_show_grid">Switch to two-column sensor grid</string>
     <string name="sensor_millivolts">%1$d mV</string>
     <string name="sensor_milliamps">%1$d mA</string>
-    <string name="gpu_usage_percent">GPU usage</string>
     <string name="memory_mif">MIF</string>
     <string name="memory_dram_controller">DRAM controller</string>
     <string name="memory_bandwidth">Memory bandwidth</string>
-    <string name="devfreq_minimum">Devfreq min</string>
-    <string name="devfreq_maximum">Devfreq max</string>
-    <string name="clusters_max_freq">Clusters max freq</string>
     <string name="memory_interconnect">Memory hardware</string>
     <string name="dashboard_ufs">UFS</string>
     <string name="dashboard_ufs_device">UFS (%1$s)</string>
@@ -1222,10 +1110,6 @@
     <string name="l3_secondary_vote">L3 secondary vote</string>
     <string name="internal_bus_clock">INT bus</string>
     <string name="cci_clock">CCI clock</string>
-    <string name="ddr_max_frequency">DDR max freq</string>
-    <string name="llcc_max_frequency">LLCC max freq</string>
-    <string name="l3_max_frequency">L3 max freq</string>
-    <string name="l3_secondary_max_frequency">L3 secondary max freq</string>
     <string name="modules_filters">Filters</string>
     <string name="modules_filter_count">%1$d active</string>
     <string name="modules_unloaded_filter">Unloaded</string>
@@ -1249,7 +1133,6 @@
     <string name="module_unloading">Unloading %1$s…</string>
     <string name="performance_recording">Performance Recording</string>
     <string name="performance_recording_summary">Record and analyze app performance</string>
-    <string name="perfmon_app_performance">App performance</string>
     <string name="recording_display_mode">Display mode</string>
     <string name="recording_background_opacity">Background opacity</string>
     <string name="recording_setup_tab">Setup</string>
@@ -1265,54 +1148,30 @@
     <string name="recording_notification_active">Recording %1$s</string>
     <string name="recording_notification_saving">Saving recording…</string>
     <!-- Battery usage -->
-    <string name="tab_usage">Usage</string>
     <string name="range_since_charge">Since charge</string>
     <string name="range_24h">Last 24 hours</string>
     <string name="range_7d">Last 7 days</string>
-    <string name="range_unplugged_since">Unplugged since %1$s</string>
-    <string name="range_unplugged_since_charging">Since unplugged at %1$s, now charging</string>
     <string name="range_since">Since %1$s</string>
-    <string name="range_charging_since">Charging since %1$s</string>
-    <string name="range_collection_started">Recording started %1$s; earlier use is not shown</string>
-    <string name="battery_history_needs_monitor">Battery history is recorded by the battery monitor. Turn it on in Options to record new history.</string>
-    <string name="battery_history_empty">No battery history yet. Points are recorded while the battery monitor runs.</string>
     <string name="battery_graph_hint">Tap or drag across the graph for details. Long-press and drag to select a period.</string>
-    <string name="battery_period_summary">Period summary</string>
     <string name="clear_selection">Clear</string>
     <string name="battery_discharged">Discharged</string>
-    <string name="battery_measured_counter">fuel gauge</string>
-    <string name="battery_counter_unavailable">Percentage only: the fuel gauge charge counter was not reported throughout</string>
-    <string name="average_short">avg</string>
-    <string name="awake_screen_off">Awake, screen off</string>
-    <string name="deep_sleep_value">Deep sleep %1$s</string>
-    <string name="battery_gap_note">Not recorded for %1$s (monitor stopped or device restarted).</string>
-    <string name="battery_sessions">Charge and discharge sessions</string>
     <string name="session_charge">Charge %1$s</string>
     <string name="session_discharge">Discharge %1$s</string>
     <string name="session_has_gaps">has gaps</string>
-    <string name="selected">Selected</string>
     <string name="now">now</string>
     <string name="app_battery_usage">App battery use</string>
     <string name="app_usage_needs_access">Per-app attribution needs Android\'s battery statistics: root, or the ADB permission in Options.</string>
     <string name="app_usage_empty_period">No app activity was attributed in this period.</string>
     <string name="app_activity_note">Foreground time from usage access. This is screen time, not battery use.</string>
     <string name="attribution_since_reset">No counters were recorded before this period, so these figures run from Android\'s last statistics reset (%1$s).</string>
-    <string name="source_recorded">Android estimates (recorded earlier)</string>
     <string name="attribution_after_reset">Android reset its statistics at %1$s; figures cover only the time since.</string>
     <string name="attribution_partial">Attribution covers %1$s – %2$s, the closest recorded counters.</string>
-    <string name="source_root">Android estimates (root)</string>
-    <string name="source_adb">Android estimates (ADB permission)</string>
-    <string name="estimated_for_apps">attributed to apps</string>
-    <string name="measured_discharge">measured discharge</string>
     <string name="sort_usage">Battery</string>
     <string name="sort_foreground">Foreground</string>
     <string name="sort_wake_locks">Wake locks</string>
     <string name="sort_cpu">CPU time</string>
     <string name="show_all_apps">All %1$d apps</string>
     <string name="metric_foreground">Foreground %1$s</string>
-    <string name="metric_background">Background %1$s</string>
-    <string name="metric_wake_locks">Wake locks %1$s</string>
-    <string name="metric_cpu">CPU %1$s</string>
     <string name="usage_other_user">user %1$d</string>
     <string name="usage_removed_app">Removed app</string>
     <string name="detail_battery">Battery use</string>
@@ -1335,12 +1194,7 @@
     <string name="times_count">%1$d×</string>
     <string name="components_note">Android\'s estimate per hardware component. App shares are already included in the app list above; the rest is system or unattributed use.</string>
     <string name="component_apps_share">%1$s mAh in apps · %2$s mAh system</string>
-    <string name="awake_and_wake_locks">Awake time and wake locks</string>
-    <string name="awake_measured">Screen off %1$s: CPU awake %2$s, deep sleep %3$s (measured).</string>
     <string name="wake_lock_overlap_note">Wake locks can overlap, so their sum can exceed the time the device was awake. Holding one is not proof that an app caused the drain.</string>
-    <string name="wake_locks_need_access">Per-app wake locks need Android\'s battery statistics (root or the ADB permission).</string>
-    <string name="kernel_wakeup_sources">Kernel wakeup sources</string>
-    <string name="wakeup_reasons">Wakeup reasons</string>
     <string name="display_refresh_rate">Display refresh rate: %1$d Hz</string>
     <string name="android_stats_since">Android statistics since</string>
     <string name="android_discharge">Discharge (fuel gauge)</string>
@@ -1397,14 +1251,10 @@
     <string name="charging_graph_hint">Tap or drag across the graph for details.</string>
     <string name="battery_monitor_settings">Battery monitor settings</string>
     <string name="monitor_session">KernelPilot monitoring session</string>
-    <string name="source_android_history_only">From Android\'s battery history. KernelPilot\'s battery monitor is off, so current and power samples are not recorded.</string>
-    <string name="source_android_history">From Android\'s battery history, with current and power from KernelPilot\'s monitor.</string>
     <string name="source_own_history_android_failed">Android\'s battery history could not be read (%1$s); showing KernelPilot\'s own records.</string>
     <string name="battery_history_failed">Android\'s battery history could not be read: %1$s</string>
-    <string name="source_own_history">From KernelPilot\'s own records. Android\'s history needs root or the ADB permission.</string>
     <string name="battery_history_collecting">KernelPilot\'s monitor is recording; the graph fills in as the level changes.</string>
     <string name="battery_history_unavailable_basic">Battery history needs root, the ADB permission (Settings below) or KernelPilot\'s battery monitor.</string>
-    <string name="android_stats_since_label">Android statistics since %1$s</string>
     <string name="battery_sessions_empty">No charge or discharge sessions in the available history yet.</string>
     <string name="measured_power">Measured</string>
     <string name="average_discharge_current">Average discharge current (fuel gauge)</string>
@@ -1542,7 +1392,6 @@
     <string name="flash_confirm_reboot_note">The device will reboot automatically after flashing succeeds.</string>
     <string name="slot_images_heading">Slot %1$s images</string>
     <string name="slot_images_refresh">Refresh slot images</string>
-    <string name="slot_images_loading">Inspecting Slot %1$s images…</string>
     <string name="slot_images_needs_root">Root access is required to inspect slot partition images.</string>
     <string name="slot_images_unavailable">No supported boot images found on Slot %1$s.</string>
     <string name="slot_image_header_short">v%1$d</string>

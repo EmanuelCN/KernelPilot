@@ -239,7 +239,7 @@ fun BackupsScreen() {
     var pendingComponent by remember { mutableStateOf<ExportableComponent?>(null) }
     var exportingComponent by remember { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
-    var selectedIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var selectedIds by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     val selectedSet = remember(selectedIds) { selectedIds.toSet() }
     val selectedBackups = remember(saved, selectedSet) { saved.filter { it.dir.name in selectedSet } }
     val allSavedSelected = saved.isNotEmpty() && selectedBackups.size == saved.size
@@ -819,7 +819,7 @@ private fun RestoreSelection(
             image to target?.takeIf { usable }
         }
     }
-    var selection by rememberSaveable(backup.dir.name) { mutableStateOf(arrayListOf<String>()) }
+    var selection by rememberSaveable(backup.dir.name) { mutableStateOf<List<String>>(arrayListOf()) }
     val selected = targets.mapNotNull { (image, target) -> target?.takeIf { it.fullName in selection }?.let { image to it } }
     AppSheet(onDismiss) { close ->
         LazyColumn(Modifier.navigationBarsPadding(), contentPadding = PaddingValues(bottom = Space.l)) {

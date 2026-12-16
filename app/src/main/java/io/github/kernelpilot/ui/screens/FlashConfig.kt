@@ -1,6 +1,5 @@
 package io.github.kernelpilot.ui.screens
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -44,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -52,6 +52,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import io.github.kernelpilot.R
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.KernelSource
@@ -79,6 +80,7 @@ private data class GeneratedConfig(val config: KernelConfigFile, val json: Strin
 @Composable
 fun SchemaGeneratorScreen() {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     var name by rememberSaveable { mutableStateOf("") }
@@ -124,7 +126,7 @@ fun SchemaGeneratorScreen() {
                     stream.bufferedWriter().use { it.write(snapshot) }
                 }.isSuccess
             }
-            snackbar.showSnackbar(ctx.getString(if (ok) R.string.saved else R.string.save_failed))
+            snackbar.showSnackbar(resources.getString(if (ok) R.string.saved else R.string.save_failed))
         }
     }
     val hashPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -150,7 +152,7 @@ fun SchemaGeneratorScreen() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    hashError = ctx.getString(R.string.flash_hash_failed, e.message ?: "")
+                    hashError = e.message.orEmpty()
                 } finally {
                     hashing = false
                 }
@@ -196,7 +198,10 @@ fun SchemaGeneratorScreen() {
             Text(stringResource(R.string.flash_calculate_sha256))
         }
         if (hashing) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-        hashError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        hashError?.let {
+            Text(stringResource(R.string.flash_hash_failed, it), color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
+        }
         FlashChoices(listOf("ak3", "image"), type, { if (it == "ak3") "AnyKernel3" else stringResource(R.string.raw_image) }) { type = it }
         AnimatedVisibility(type == "image", enter = transition.enterExpand(Alignment.Top), exit = transition.exitCollapse(Alignment.Top)) {
             var menu by remember { mutableStateOf(false) }
@@ -226,16 +231,16 @@ fun SchemaGeneratorScreen() {
 }
 
 private fun isCompleteHttpsUrl(value: String): Boolean =
-    KernelUpdates.isHttps(value) && !Uri.parse(value).host.isNullOrBlank()
+    KernelUpdates.isHttps(value) && !value.toUri().host.isNullOrBlank()
 
 @Composable
-private fun ConfigInput(value: String, onChange: (String) -> Unit, @StringRes label: Int, modifier: Modifier = Modifier.fillMaxWidth(),
+private fun ConfigInput(value: String, onChange: (String) -> Unit, @StringRes label: Int, modifier: Modifier = Modifier,
     @StringRes error: Int? = null, keyboardType: KeyboardType = KeyboardType.Text, mono: Boolean = false, enabled: Boolean = true) {
     var edited by rememberSaveable { mutableStateOf(false) }
     val issue = error.takeIf { edited }
     val colors = MaterialTheme.colorScheme
     TextField(
-        value = value, onValueChange = { edited = true; onChange(it) }, modifier = modifier,
+        value = value, onValueChange = { edited = true; onChange(it) }, modifier = modifier.fillMaxWidth(),
         label = { Text(stringResource(label)) }, singleLine = true, enabled = enabled,
         shape = MaterialTheme.shapes.medium,
         textStyle = if (mono) AppTheme.ext.monoSmall else MaterialTheme.typography.bodyMedium,

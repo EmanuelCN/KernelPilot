@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -221,7 +222,7 @@ fun KernelModulesScreen() {
                 LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(top = Space.s, bottom = padding.calculateBottomPadding() + Space.l)) {
                     itemsIndexed(modules, key = { _, module -> module.name }) { index, module ->
                         val details = module.loaded?.let {
-                            listOfNotNull(it.bytes?.let(Format::bytes), it.refs?.let { count -> stringResource(R.string.module_refs, count) })
+                            listOfNotNull(it.bytes?.let(Format::bytes), it.refs?.let { count -> pluralStringResource(R.plurals.module_refs, count, count) })
                                 .joinToString(" · ")
                         }?.takeIf { it.isNotBlank() } ?: module.file?.substringBeforeLast('/')
                         val canUnload = inventory.canUnload(module)
@@ -317,7 +318,7 @@ fun KernelModulesScreen() {
 
 @Composable
 private fun ModuleActionButton(
-    unload: Boolean, enabled: Boolean, shortLabel: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit,
+    unload: Boolean, enabled: Boolean, modifier: Modifier = Modifier, shortLabel: Boolean = false, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val label = when {

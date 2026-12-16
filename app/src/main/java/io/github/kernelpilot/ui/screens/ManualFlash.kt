@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -261,7 +262,8 @@ private fun FileCard(file: Picked, canChange: Boolean, onChange: () -> Unit) {
             FlashValue(stringResource(R.string.image_type), format)
             FlashValue(stringResource(R.string.header_version), file.info.headerVersion?.toString() ?: "—")
             file.info.kernelFormat?.let { FlashValue(stringResource(R.string.kernel_format), it) }
-            FlashValue(stringResource(R.string.size), stringResource(R.string.flash_bytes, file.info.size))
+            FlashValue(stringResource(R.string.size), pluralStringResource(R.plurals.flash_bytes,
+                file.info.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), file.info.size))
             FlashValue(stringResource(R.string.avb_footer), stringResource(if (file.info.hasAvbFooter) R.string.yes else R.string.no))
         } },
         confirmButton = { TextButton(onClick = { details = false }) { Text(stringResource(R.string.done)) } },

@@ -205,7 +205,7 @@ internal fun ProfileConfigurator(
     val snackbar = LocalSnackbar.current
     var saving by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf<ProfilePicker?>(null) }
-    var expanded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var expanded by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     val conflict = cfg.profiles.any { it.name == name.trim() && it.name != model.original }
     val overrides = kernel.size + SpecialSettings.fields(special).size
     val settings = deviceSettings(special, current, display)

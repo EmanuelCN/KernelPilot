@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -137,7 +138,7 @@ fun ScriptsScreen() {
     val snackbar = LocalSnackbar.current
     val scripts = graph.scripts
     val revision by scripts.revision.collectAsStateWithLifecycle()
-    var legacyRevision by remember { mutableStateOf(0) }
+    var legacyRevision by remember { mutableIntStateOf(0) }
     val library by produceState<Pair<List<File>, List<File>>?>(null, revision, legacyRevision) {
         value = withContext(Dispatchers.IO) { scripts.list() to scripts.legacy() }
     }

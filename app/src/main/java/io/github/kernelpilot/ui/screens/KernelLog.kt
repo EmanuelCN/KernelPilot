@@ -81,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -403,7 +404,7 @@ internal fun KernelLogTab(session: KernelLogSession, active: Boolean) {
                     total = matches?.size,
                     onPrevious = { stepMatch(older = true) },
                     onNext = { stepMatch(older = false) },
-                    fieldModifier = Modifier.focusRequester(searchFocus),
+                    focusRequester = searchFocus,
                 )
             }
             if (session.loaded && errorsOnly && session.visible.isEmpty()) {
@@ -527,7 +528,7 @@ private fun KernelLogSearchBox(
     total: Int?,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    fieldModifier: Modifier = Modifier,
+    focusRequester: FocusRequester,
 ) {
     val colors = MaterialTheme.colorScheme
     val description = stringResource(R.string.search_log)
@@ -539,7 +540,7 @@ private fun KernelLogSearchBox(
             Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             BasicTextField(
                 state = query, lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = fieldModifier.weight(1f).padding(horizontal = Space.s)
+                modifier = Modifier.focusRequester(focusRequester).weight(1f).padding(horizontal = Space.s)
                     .semantics { contentDescription = description },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
@@ -555,7 +556,7 @@ private fun KernelLogSearchBox(
                 SearchBoxAction(Icons.Rounded.Close, stringResource(R.string.kernel_log_clear_search), true) { query.clearText() }
             }
             if (total != null) {
-                val countLabel = if (total > 0) stringResource(R.string.kernel_log_match_position, current, total)
+                val countLabel = if (total > 0) pluralStringResource(R.plurals.kernel_log_match_position, total, current, total)
                     else stringResource(R.string.kernel_log_no_matches)
                 Text(stringResource(R.string.kernel_log_match_count, current, total),
                     modifier = Modifier.clearAndSetSemantics { contentDescription = countLabel },

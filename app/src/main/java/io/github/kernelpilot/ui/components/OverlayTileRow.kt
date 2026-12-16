@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,8 +121,8 @@ internal fun OverlaySettingButton(
 @Composable
 internal fun OverlayTileRow(overlay: OverlayTile, actionWidth: Dp = overlaySettingActionWidth()) {
     val context = LocalContext.current
-    val added by remember(overlay) { overlay.added }
-        .collectAsStateWithLifecycle(initialValue = overlay.isAdded(graph.settingsSnapshot.value))
+    val settings = graph.settingsSnapshot.collectAsStateWithLifecycle()
+    val added by remember(overlay, settings) { derivedStateOf { overlay.isAdded(settings.value) } }
     var requesting by remember(overlay) { mutableStateOf(false) }
     var showManual by remember(overlay) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme

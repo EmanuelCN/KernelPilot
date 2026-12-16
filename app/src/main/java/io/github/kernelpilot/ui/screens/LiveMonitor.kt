@@ -87,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -248,8 +249,8 @@ private fun <T> pref(p: Pref<T>): T {
 
 @Composable
 fun SliderRow(label: String, current: Float, range: ClosedFloatingPointRange<Float>,
-    format: (Float) -> String, onChange: (Float) -> Unit = {},
-    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s, modifier: Modifier = Modifier,
+    format: (Float) -> String, modifier: Modifier = Modifier, onChange: (Float) -> Unit = {},
+    horizontalPadding: Dp = Space.gutter + Space.l, verticalPadding: Dp = Space.s,
     onDone: (Float) -> Unit,
 ) {
     val state = remember(range) { SliderState(current, trackRange = range) }
@@ -1257,7 +1258,8 @@ private fun WakelocksTab(compact: Boolean, onToggleCompact: () -> Unit) {
             CompactCards(grid, list, bottomPadding = 48.dp) {
                 itemsIndexed(sources, key = { _, source -> source.name }, contentType = { _, _ -> grid }) { index, source ->
                     val duration = Format.duration(source.totalMs)
-                    val activations = stringResource(R.string.activations, source.activeCount)
+                    val activations = pluralStringResource(R.plurals.activations,
+                        source.activeCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), source.activeCount)
                     if (grid) CompactMetricCard(source.name, duration, activations, uniform = true)
                     else WakelockRow(index, sources.size, source.name, "$duration · $activations")
                 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -265,6 +266,7 @@ private fun ExecutionSteps(op: FlashOps.Op, status: ExecutionStatus) {
 @Composable
 private fun FlashLogView(log: FlashLog) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val copy = rememberFlashCopy()
@@ -285,7 +287,7 @@ private fun FlashLogView(log: FlashLog) {
                         }
                     }.isSuccess
                 }
-                if (!ok) snackbar.showSnackbar(ctx.getString(R.string.save_failed))
+                if (!ok) snackbar.showSnackbar(resources.getString(R.string.save_failed))
             }
         }
     }
@@ -311,13 +313,13 @@ private fun FlashLogView(log: FlashLog) {
                     FileProvider.getUriForFile(ctx, "${ctx.packageName}.flash-log", file)
                 }.getOrNull()
             }
-            if (shared == null) snackbar.showSnackbar(ctx.getString(R.string.flash_share_failed))
+            if (shared == null) snackbar.showSnackbar(resources.getString(R.string.flash_share_failed))
             else {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_STREAM, shared).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 intent.clipData = ClipData.newRawUri("KernelPilot flash log", shared)
-                if (runCatching { ctx.startActivity(Intent.createChooser(intent, ctx.getString(R.string.flash_share_log))) }.isFailure) {
-                    snackbar.showSnackbar(ctx.getString(R.string.flash_share_failed))
+                if (runCatching { ctx.startActivity(Intent.createChooser(intent, resources.getString(R.string.flash_share_log))) }.isFailure) {
+                    snackbar.showSnackbar(resources.getString(R.string.flash_share_failed))
                 }
             }
         }

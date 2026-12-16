@@ -110,6 +110,7 @@ import io.github.kernelpilot.ui.theme.Space
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -135,14 +136,14 @@ data class SystemFacts(
 data class BatteryFacts(val now: BatteryNow?, val designMah: Int?, val fullMah: Int?)
 
 private suspend fun AppGraph.readFacts(
-    ctx: Context, gl: GlInfo.Strings?, batteryPath: String?, designFallback: Int?, version: String?, wireguard: String?,
+    ctx: Context, gl: GlInfo.Strings?, batteryPath: String?, designFallback: Deferred<Int?>, version: String?, wireguard: String?,
 ): SystemFacts = withContext(Dispatchers.IO) {
     val t = topology()
     val bat = batteryPath
     val v = io.readMany(t.clusters.map { "${it.dir}/scaling_governor" } +
         bat?.let { listOf("$it/charge_full_design", "$it/charge_full") }.orEmpty())
     fun mah(raw: String?) = raw?.toLongOrNull()?.let { if (it > 100_000) (it / 1000).toInt() else it.toInt() }?.takeIf { it > 0 }
-    val design = mah(v["$bat/charge_full_design"]) ?: designFallback
+    val design = mah(v["$bat/charge_full_design"]) ?: designFallback.await()
     val awakeMs = SystemClock.uptimeMillis()
     val uptimeMs = SystemClock.elapsedRealtime()
     SystemFacts(
@@ -170,7 +171,7 @@ internal fun AppGraph.dashboardFacts(): kotlinx.coroutines.flow.StateFlow<System
                 batteryRoot = priv.isRoot
                 battery = PowerSupply.batteryDir(io)
             }
-            emit(readFacts(app, if (graphics.isCompleted) graphics.await() else null, battery, fallback.await(), version.await(), wireguard.await()))
+            emit(readFacts(app, if (graphics.isCompleted) graphics.await() else null, battery, fallback, version.await(), wireguard.await()))
             delay(3000)
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 1500), SystemFacts())
@@ -764,11 +765,11 @@ private fun MemoryReading(use: MemoryUse, pending: Boolean, showPercent: Boolean
 }
 
 @Composable
-private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier.fillMaxWidth()) {
+private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     LinearProgressIndicator(
         progress = { fraction ?: 0f },
-        modifier = modifier.height(DashboardLayout.indicator).clearAndSetSemantics {},
+        modifier = modifier.fillMaxWidth().height(DashboardLayout.indicator).clearAndSetSemantics {},
         color = colors.primary,
         trackColor = colors.surfaceContainerHighest,
         gapSize = 0.dp,

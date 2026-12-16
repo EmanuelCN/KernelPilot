@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.kernelpilot.ui.theme.Space
@@ -143,7 +144,7 @@ fun GovernorProfilesScreen() {
             item { Notice(Icons.Rounded.Info, stringResource(R.string.governor_profiles_note)) }
             if (list.isEmpty()) item { EmptyState(Icons.Rounded.Tune, stringResource(R.string.no_governor_profiles)) }
             itemsIndexed(list, key = { _, e -> e.key }) { i, (n, values) ->
-                Segment(i, list.size, n, supporting = stringResource(R.string.n_values, values.size), onClick = {
+                Segment(i, list.size, n, supporting = pluralStringResource(R.plurals.n_values, values.size, values.size), onClick = {
                     scope.launch {
                         val specs = graph.discoverAll().associateBy { it.id }
                         var ok = 0; var bad = 0

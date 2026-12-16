@@ -8,6 +8,7 @@ import android.provider.Settings.Global
 import android.util.AtomicFile
 import android.util.Log
 import android.os.SystemClock
+import androidx.core.content.edit
 import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.shell.LibsuPrivileged
 import io.github.kernelpilot.data.BootConfig
@@ -231,7 +232,10 @@ class AppGraph(context: Context) {
         app.getSharedPreferences("tunable_originals", Context.MODE_PRIVATE).also {
             val identity = kernelIdentity.replace('\u0000', '\n')
             if (it.getString("kernel", null) != identity)
-                it.edit().clear().putString("kernel", identity).apply()
+                it.edit {
+                    clear()
+                    putString("kernel", identity)
+                }
         }
     }
 
@@ -239,7 +243,7 @@ class AppGraph(context: Context) {
         val key = "${spec.id}:${spec.path}"
         synchronized(originals) {
             originals.getString(key, null) ?: current?.takeIf(::validBackupValue)?.also {
-                originals.edit().putString(key, it).apply()
+                originals.edit { putString(key, it) }
             }
         }
     }

@@ -322,7 +322,8 @@ class BootApplyService : Service() {
         val missing = boot.size - entries.size - eemSpecs.size - skipped
         val summary = buildString {
             append(getString(R.string.boot_summary, applied, overridden, failed, missing))
-            if (requested > 0) append("\n").append(getString(R.string.boot_eem_requests, requested, matching))
+            if (requested > 0) append("\n").append(
+                resources.getQuantityString(R.plurals.boot_eem_requests, requested, requested, matching))
             if (skipped > 0) append("\n").append(getString(R.string.boot_eem_skipped))
             if (scripts.isNotEmpty()) append("\n").append(getString(R.string.boot_script_summary,
                 scriptsRun, scriptsFailed, scripts.size - scriptsRun - scriptsFailed))

@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import androidx.core.content.pm.PackageInfoCompat
 import io.github.kernelpilot.BuildConfig
 import io.github.kernelpilot.MainActivity
@@ -147,7 +148,7 @@ internal class AppUpdates(private val context: Context, private val settings: Se
             .build()
         try {
             notifications.notify(NOTIFICATION_ID, notification)
-            cache.edit().putString("notified_version", release.version).apply()
+            cache.edit { putString("notified_version", release.version) }
         } catch (_: SecurityException) {
             // Notification permission may have been revoked since checking it.
         }

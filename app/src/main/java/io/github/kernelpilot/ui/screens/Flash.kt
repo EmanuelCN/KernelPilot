@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -172,6 +173,7 @@ private enum class KernelAction { IMPORT, CHECK, DOWNLOAD, REMOVE }
 fun FlasherScreen() {
     val navigate = LocalNavigate.current
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val src by graph.kernelSource.state.collectAsStateWithLifecycle()
@@ -188,11 +190,11 @@ fun FlasherScreen() {
             scope.launch {
                 val message = try {
                     val result = KernelUpdates.import(ctx, uri)
-                    ctx.getString(R.string.config_imported, result.kernel.name)
+                    resources.getString(R.string.config_imported, result.kernel.name)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    ctx.getString(R.string.config_invalid, e.message)
+                    resources.getString(R.string.config_invalid, e.message)
                 } finally {
                     action = null
                 }
@@ -224,11 +226,11 @@ fun FlasherScreen() {
                     action = KernelAction.CHECK
                     scope.launch {
                         val message = try {
-                            ctx.getString(if (KernelUpdates.check()) R.string.update_available else R.string.up_to_date)
+                            resources.getString(if (KernelUpdates.check()) R.string.update_available else R.string.up_to_date)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            ctx.getString(R.string.check_failed, e.message)
+                            resources.getString(R.string.check_failed, e.message)
                         } finally {
                             action = null
                         }
@@ -248,7 +250,7 @@ fun FlasherScreen() {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            snackbar.showSnackbar(ctx.getString(R.string.download_failed, e.message))
+                            snackbar.showSnackbar(resources.getString(R.string.download_failed, e.message))
                         } finally {
                             action = null
                             progress = null
@@ -257,7 +259,7 @@ fun FlasherScreen() {
                 },
                 onChangelog = { url -> scope.launch {
                     if (runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }.isFailure) {
-                        snackbar.showSnackbar(ctx.getString(R.string.flash_changelog_unavailable))
+                        snackbar.showSnackbar(resources.getString(R.string.flash_changelog_unavailable))
                     }
                 } },
                 onReplace = importConfig, onRemove = { removeAsk = true })
@@ -304,7 +306,7 @@ fun FlasherScreen() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    snackbar.showSnackbar(ctx.getString(R.string.flash_remove_failed, e.message))
+                    snackbar.showSnackbar(resources.getString(R.string.flash_remove_failed, e.message))
                 } finally {
                     action = null
                 }

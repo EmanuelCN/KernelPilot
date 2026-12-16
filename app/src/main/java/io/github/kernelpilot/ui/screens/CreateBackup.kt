@@ -151,8 +151,8 @@ fun CreateBackupScreen() {
     val visible = remember(all, visibleSlot) { all.filter { it.slot.isEmpty() || it.slot == visibleSlot } }
     val sharedNames = remember(all) { all.filter { it.slot.isEmpty() }.mapTo(mutableSetOf()) { it.name } }
     var name by rememberSaveable { mutableStateOf("") }
-    var selection by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var componentSelection by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var selection by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
+    var componentSelection by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     val selectedNames = remember(selection) { selection.toSet() }
     val selectedComponentKeys = remember(componentSelection) { componentSelection.toSet() }
 

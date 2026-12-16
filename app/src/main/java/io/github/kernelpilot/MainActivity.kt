@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.core.view.WindowCompat
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -247,7 +248,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val background = surface.toArgb()
                     if ((decor.background as? ColorDrawable)?.color != background) {
-                        window.setBackgroundDrawable(ColorDrawable(background))
+                        window.setBackgroundDrawable(background.toDrawable())
                     }
                     firstFrameReady = true
                 }

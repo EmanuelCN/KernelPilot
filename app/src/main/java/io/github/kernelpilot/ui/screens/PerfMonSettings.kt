@@ -40,7 +40,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -196,8 +198,9 @@ internal fun PerfMonTab(onRecording: () -> Unit) {
         item("appearance") { OverlayAppearance(opacity, width, height) }
     }
     if (intervalSheet) {
+        val resources = LocalResources.current
         ChoiceSheet(stringResource(R.string.refresh_interval), refreshIntervals, refresh,
-            { context.getString(R.string.perfmon_interval_ms, it) },
+            { resources.getString(R.string.perfmon_interval_ms, it) },
             { next ->
                 app.scope.launch(start = CoroutineStart.UNDISPATCHED) { app.settings.set(Settings.refreshMs, next) }
                 intervalSheet = false
@@ -405,7 +408,7 @@ private fun OverlayComponentRow(
     components: List<OverlayComponent>, saved: Preferences, onToggle: (Pref<Boolean>) -> Unit,
 ) {
     val style = MaterialTheme.typography.labelMedium
-    val resources = androidx.compose.ui.platform.LocalResources.current
+    val resources = LocalResources.current
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val spacing = ButtonGroupDefaults.ConnectedSpaceBetween
@@ -533,9 +536,10 @@ private fun OverlayAppearance(opacity: SliderState, width: SliderState, height: 
 @Composable
 private fun OverlayDimension(label: String, state: SliderState, horizontal: Boolean, modifier: Modifier) {
     val app = graph
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val pref = if (horizontal) Settings.perfmonWidthDp else Settings.perfmonHeightDp
-    PerfMonSlider(label, state, modifier.searchDetail(if (horizontal) R.string.width else R.string.height), { context.getString(R.string.perfmon_dimension_dp, it.roundToInt()) },
+    PerfMonSlider(label, state, modifier.searchDetail(if (horizontal) R.string.width else R.string.height),
+        format = { resources.getString(R.string.perfmon_dimension_dp, it.roundToInt()) },
         onChange = { PerfMonService.previewSize(horizontal, it.roundToInt()) }) { value ->
         val dp = value.roundToInt()
         app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -577,7 +581,9 @@ private fun PerfMonSlider(
 @Composable
 private fun PerfMonSliderValue(state: SliderState, format: (Float) -> String) {
     val formatter by rememberUpdatedState(format)
-    val value by remember(state) { derivedStateOf(structuralEqualityPolicy()) { formatter(state.value) } }
+    val value by remember(state, LocalConfiguration.current) {
+        derivedStateOf(structuralEqualityPolicy()) { formatter(state.value) }
+    }
     Text(value, softWrap = false, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

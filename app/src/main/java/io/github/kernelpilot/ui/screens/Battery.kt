@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -312,10 +313,12 @@ private fun BatteryOptionsTab(visible: Boolean) {
             supporting = stringResource(R.string.charging_watts_summary)) }
     }
     if (visible && showPowerSettings && showBatteryPowerHelp) {
-        var lastExit by remember(ctx) { mutableStateOf<String?>(null) }
-        LaunchedEffect(ctx) {
-            if (Build.VERSION.SDK_INT >= 30) lastExit = withContext(Dispatchers.IO) {
-                lastMonitorExit(ctx) ?: ctx.getString(R.string.battery_no_monitor_exit)
+        val configuration = LocalConfiguration.current
+        var lastExit by remember(ctx, configuration) { mutableStateOf<String?>(null) }
+        if (Build.VERSION.SDK_INT >= 30) {
+            val noExit = stringResource(R.string.battery_no_monitor_exit)
+            LaunchedEffect(ctx, configuration) {
+                lastExit = withContext(Dispatchers.IO) { lastMonitorExit(ctx) } ?: noExit
             }
         }
         AppDialog(

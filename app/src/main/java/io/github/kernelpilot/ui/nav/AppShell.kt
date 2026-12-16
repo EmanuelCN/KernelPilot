@@ -488,14 +488,15 @@ private fun rememberTransitionInputDecorator(
                 onBack = { currentOnBack.value() },
             )
             val shared = LocalSharedScope.current
-            val moving = transition.isSeeking || transition.isRunning || transition.currentState != transition.targetState
+            // Predictive back can move between visibility states without a running frame clock.
+            val moving = transition.isRunning || transition.currentState != transition.targetState
             val route = entryKey.destination()
             val settled = when (route) {
                 is KernelSection, KernelSettings, CpuGpu, GpuControl, BusControl, DisplayRefreshRate, is TweakTarget -> {
                     remember(transition, entryKey, shared) {
                         derivedStateOf {
                             entryKey == backStack.lastOrNull() && transition.currentState == EnterExitState.Visible &&
-                                transition.targetState == EnterExitState.Visible && !transition.isSeeking && !transition.isRunning &&
+                                transition.targetState == EnterExitState.Visible && !transition.isRunning &&
                                 shared?.isTransitionActive != true && panel.targetValue == NavigationExpansion.Collapsed &&
                                 panel.expansion == 0f
                         }

@@ -142,7 +142,7 @@ internal fun RecordingPlot(
     onTargetFps: (Double?) -> Unit, loading: Boolean,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var hidden by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var hidden by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var pacingScale by rememberSaveable { mutableStateOf(false) }
     var targetDialog by rememberSaveable { mutableStateOf(false) }
     val fullSession = range.first == 0L && range.last == timeline.duration

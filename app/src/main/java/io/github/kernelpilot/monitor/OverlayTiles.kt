@@ -2,7 +2,6 @@ package io.github.kernelpilot.monitor
 
 import android.app.Activity
 import android.app.ForegroundServiceStartNotAllowedException
-import android.app.PendingIntent
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Context
@@ -17,6 +16,8 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.IntentCompat
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import io.github.kernelpilot.MainActivity
@@ -50,7 +51,6 @@ internal enum class OverlayTile(
     // Track SystemUI reports in device-local settings, outside the user's exported preferences.
     private val addedPref = Pref(booleanPreferencesKey(addedKey), false)
     private var removalVersion = 0
-    val added get() = graph.settings.flow(addedPref)
 
     fun isAdded(prefs: Preferences?) = prefs?.get(addedPref.key) ?: addedPref.default
 
@@ -173,12 +173,8 @@ abstract class OverlayTileService internal constructor(private val overlay: Over
     }
 
     private fun launchFromTile(intent: Intent) {
-        if (Build.VERSION.SDK_INT >= 34) {
-            startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
-        }
+        val activity = PendingIntentActivityWrapper(this, 0, intent, 0, false)
+        TileServiceCompat.startActivityAndCollapse(this, activity)
     }
 }
 

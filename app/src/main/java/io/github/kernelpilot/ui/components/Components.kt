@@ -287,8 +287,7 @@ fun AppSwitch(
 @Composable
 fun SwitchSegment(
     index: Int, count: Int, headline: String, checked: Boolean, onChange: (Boolean) -> Unit,
-    supporting: String? = null, enabled: Boolean = true, horizontalPadding: Dp = Space.gutter,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier, supporting: String? = null, enabled: Boolean = true, horizontalPadding: Dp = Space.gutter,
 ) {
     Segment(index, count, headline, modifier = modifier, supporting = supporting,
         enabled = enabled, onClick = { onChange(!checked) }, horizontalPadding = horizontalPadding,

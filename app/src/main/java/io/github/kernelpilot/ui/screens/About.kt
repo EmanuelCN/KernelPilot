@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -112,6 +113,7 @@ private val acknowledgments = listOf(
 @Composable
 fun AboutScreen() {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val clipboard = LocalClipboard.current
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
@@ -123,7 +125,7 @@ fun AboutScreen() {
                 try { context.assets.open("licenses/$asset").bufferedReader().use { it.readText() } }
                 catch (_: java.io.IOException) { null }
             }
-            if (text == null) snackbar.showSnackbar(context.getString(R.string.about_license_unavailable))
+            if (text == null) snackbar.showSnackbar(resources.getString(R.string.about_license_unavailable))
             else legalText = title to text
         }
     }
@@ -146,7 +148,7 @@ fun AboutScreen() {
                             try {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, "https://t.me/KernelPilot".toUri()))
                             } catch (_: ActivityNotFoundException) {
-                                scope.launch { snackbar.showSnackbar(context.getString(R.string.about_link_unavailable)) }
+                                scope.launch { snackbar.showSnackbar(resources.getString(R.string.about_link_unavailable)) }
                             }
                         }
                     })
@@ -162,11 +164,11 @@ fun AboutScreen() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(label, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                         TextButton(onClick = {
-                            val text = context.getString(R.string.about_copy_device, DeviceDetails.model, soc,
+                            val text = resources.getString(R.string.about_copy_device, DeviceDetails.model, soc,
                                 DeviceDetails.android, api, kernel, rootText)
                             scope.launch {
                                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, text)))
-                                if (Build.VERSION.SDK_INT < 33) snackbar.showSnackbar(context.getString(R.string.about_device_copied))
+                                if (Build.VERSION.SDK_INT < 33) snackbar.showSnackbar(resources.getString(R.string.about_device_copied))
                             }
                         }, shapes = ButtonDefaults.shapes()) {
                             Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
