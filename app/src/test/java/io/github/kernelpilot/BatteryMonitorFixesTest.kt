@@ -93,7 +93,9 @@ class BatteryMonitorFixesTest {
         |Battery History [Format: 2] (100% used, 4122KB used of 4096KB, 1111 strings using 65KB):
         |  11-25 13:24:48.459 TIME: 2026-11-25-13-24-48
         |  11-25 13:24:48.459 084 status=discharging health=good plug=none temp=265 volt=4254 charge=3890 +running +wake_lock +screen
-        |  11-25 13:25:34.743 084 charge=3880
+        |  11-25 13:24:53.459 084 charge=3880
+        |  11-25 13:25:00.459 084 charge=3870
+        |  11-25 13:25:34.743 084 charge=3860
         |  11-25 13:30:00.000 083 charge=3850 -screen
         |  11-25 13:30:10.000 083 -running
         |  11-25 13:40:10.000 083 +running
@@ -112,11 +114,12 @@ class BatteryMonitorFixesTest {
         val r = AndroidBatteryHistory.parse(format2.asSequence(), TimeZone.getTimeZone("UTC"))
         assertTrue(r.awakeKnown)
         val s = r.samples
-        assertEquals(listOf(84f, 83f, 83f, 79f, 79f, 78f, 78f, 81f), s.map { it.level })
-        assertTrue(s[0].screenOn); assertFalse(s[1].screenOn)
-        assertTrue(s[3].segmentStart) // the reboot starts a new segment
-        assertFalse(s[3].screenOn); assertTrue(s[4].screenOn) // "wake_lock ...screen" is not a screen change
-        assertTrue(s[6].powered && s[6].charging)
+        assertEquals(listOf(84f, 84f, 83f, 83f, 79f, 79f, 78f, 78f, 81f), s.map { it.level })
+        assertEquals(3_880_000L, s[1].chargeUah)
+        assertTrue(s[0].screenOn); assertFalse(s[2].screenOn)
+        assertTrue(s[4].segmentStart) // the reboot starts a new segment
+        assertFalse(s[4].screenOn); assertTrue(s[5].screenOn) // "wake_lock ...screen" is not a screen change
+        assertTrue(s[7].powered && s[7].charging)
         assertEquals(3_890_000L, s[0].chargeUah)
         assertEquals(4254, s[0].voltageMv)
         // 2026-11-25 13:24:48.459 UTC
@@ -124,13 +127,24 @@ class BatteryMonitorFixesTest {
         val segments = BatteryHistoryAnalysis.segments(s)
         assertEquals(2, segments.size)
         // Screen off 13:30 → shutdown: awake 10 s, then 10 s more, of the 20m45s observed.
-        val stats = BatteryHistoryAnalysis.stats(s, s[0].wall, s[2].wall)
+        val stats = BatteryHistoryAnalysis.stats(s, s[0].wall, s[3].wall)
         assertEquals(20_000L, stats.screenOffAwakeMs)
         assertEquals(5 * 60_000L + 11_541L, stats.screenOnTotalMs)
         // Charging is counted in the totals but not in the discharge figures.
         val all = BatteryHistoryAnalysis.stats(s, s.first().wall, s.last().wall)
         assertEquals(all.screenOnTotalMs + all.screenOffTotalMs, all.observedMs)
         assertTrue(all.chargingMs >= 10 * 60_000L)
+    }
+
+    @Test fun androidHistoryWithoutRunningMarkersKeepsRecordedScreenTime() {
+        val parsed = AndroidBatteryHistory.parse(sequenceOf(
+            "  11-25 13:20:00.000 084 plug=none +screen",
+            "  11-25 13:30:00.000 083 -screen"), TimeZone.getTimeZone("UTC"))
+        assertFalse(parsed.awakeKnown)
+        val samples = parsed.samples
+        val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+        assertEquals(600_000L, stats.screenOnMs)
+        assertEquals(0L, stats.deepSleepMs)
     }
 
     @Test fun androidHistoryOlderRelativeFormatIsAnchoredByTimeLines() {
@@ -182,5 +196,24 @@ class BatteryMonitorFixesTest {
         assertEquals(1, MonitorPage.PROCESSES.preferenceId)
         assertEquals(MonitorPage.PROCESSES, MonitorPage.fromPreference(1))
         assertEquals(MonitorPage.entries.size, MonitorPage.entries.map { it.preferenceId }.toSet().size)
+    }
+
+    @Test fun androidHistoryKeepsChargeOnlyBurstsAndResetsAllFieldsAtBoot() {
+        val samples = AndroidBatteryHistory.parse(sequenceOf(
+            "  11-25 13:20:00.000 080 charge=4000 plug=none",
+            "  11-25 13:21:00.000 079 +screen",
+            "  11-25 13:21:00.063 079 charge=3950",
+            "  11-25 13:21:05.000 079 plug=usb status=charging charge=3960 volt=4032 temp=271",
+            "  11-25 13:21:10.000 START",
+            "  11-25 13:21:12.000 079",
+            "  11-25 13:21:15.000 078")).samples
+        assertEquals(3_950_000L, samples[2].chargeUah)
+        val boot = samples.first { it.boot != samples.first().boot }
+        assertTrue(boot.segmentStart)
+        assertFalse(boot.powered || boot.charging || boot.screenOn)
+        assertNull(boot.chargeUah)
+        assertNull(boot.voltageMv)
+        assertNull(boot.tempC)
+        assertEquals(0L, samples.last().uptime)
     }
 }

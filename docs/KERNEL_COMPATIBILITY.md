@@ -134,7 +134,24 @@ The foreground service records up to seven days of local history.
 Android supplies available battery current, charge and temperature
 readings. The app can calibrate current against the charge counter
 when it has enough consistent readings. Android's battery history
-can extend the local view.
+can extend the local view. Historical interval totals
+undo gauge rebounds within each continuous unplugged stretch. Power changes
+and recording gaps separate those stretches. History uses recorded
+battery levels for total drain. It splits each stretch of consistent
+counter readings by the share of charge used in each screen state.
+A missing reading or source change preserves earlier splits, elapsed
+time and level changes. Measured mAh and energy are unavailable across
+incompatible counters and implausible jumps. History needs a reliable
+capacity estimate to validate a counter. A selection entirely below
+10% can still report time and drain by level.
+
+During discharge the monitor records charge changes for ten seconds
+after a boundary, including screen and level changes. Further charge
+updates do not extend the window. A missing boundary reading stays
+unknown and the next valid reading is kept. A real gap excludes the entire
+unobserved interval. The screen-change estimate uses only time inside
+the selection. Both history and live timing exclude suspend from
+screen-on time when a screen-off event arrives late.
 
 The live session and notification count only unplugged time and net
 percentage loss. Gauge rebounds correct the current unplugged interval.
@@ -144,7 +161,7 @@ rate appears after five minutes in that screen state.
 
 When a percentage drop spans screen changes, the monitor uses consistent
 charge-counter readings to estimate the split. Without usable readings,
-a level update within five seconds of a single screen change after at
+a level update within five seconds of a screen change after at
 least a minute at the same level is attributed to the preceding state.
 Otherwise the state before the level update receives the drop. The exact
 split cannot be recovered from whole percentages alone.

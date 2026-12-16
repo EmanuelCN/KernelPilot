@@ -68,7 +68,7 @@ object AndroidBatteryHistory {
         private var screen = false
         private var powered = false
         private var charging = false
-        private var running = false
+        private var running: Boolean? = null
         private var awake = 0L
         private var lastT = Long.MIN_VALUE
         private var charge: Long? = null
@@ -76,14 +76,18 @@ object AndroidBatteryHistory {
         private var temp: Float? = null
         private var awakeKnown = false
         private var last: BatterySample? = null
+        private var boundary = 0L
 
         private fun emit(t: Long, force: Boolean) {
             if (lvl < 0) return
             if (segmentBase == Long.MIN_VALUE) segmentBase = t
             val level = lvl.toFloat()
             val p = last
-            if (force || p == null || newSegment || p.level != level || p.screenOn != screen || p.powered != powered ||
-                p.charging != charging || t - p.wall >= BatteryHistoryPolicy.HEARTBEAT_MS) {
+            val changed = p == null || newSegment || p.level != level || p.screenOn != screen ||
+                p.powered != powered || p.charging != charging
+            if (changed) boundary = t
+            if (force || changed || BatteryHistoryPolicy.chargeChanged(p, charge?.times(1000), t, boundary) ||
+                t - p.wall >= BatteryHistoryPolicy.HEARTBEAT_MS) {
                 val sample = BatterySample(t, t - segmentBase, awake, boot, level, screen, powered, charging,
                     chargeUah = charge?.times(1000), voltageMv = volt, tempC = temp, segmentStart = newSegment)
                 out += sample; last = sample; newSegment = false
@@ -116,14 +120,29 @@ object AndroidBatteryHistory {
                 val a = anchor ?: return
                 t = a.second + offset - a.first
             }
-            if (lastT != Long.MIN_VALUE && running && t > lastT) awake += t - lastT
+            // Some dumps omit running events. Until the first one, an
+            // explicit screen-on interval is still evidence of awake time.
+            if (lastT != Long.MIN_VALUE && (running ?: screen) && t > lastT) awake += t - lastT
             if (rest.startsWith("SHUTDOWN")) {
                 if (lastT != Long.MIN_VALUE && last?.wall != lastT) emit(lastT, force = true)
                 running = false; lastT = t; return
             }
             if (rest.startsWith("START")) {
                 // A reboot: nothing is known between the shutdown and this point, not even the level.
-                boot++; segmentBase = Long.MIN_VALUE; newSegment = true; running = false; awake = 0; lastT = t; lvl = -1; return
+                boot++
+                segmentBase = Long.MIN_VALUE
+                newSegment = true
+                running = null
+                awake = 0
+                lastT = t
+                lvl = -1
+                screen = false
+                powered = false
+                charging = false
+                charge = null
+                volt = null
+                temp = null
+                return
             }
             if (t < lastT - 60_000) { boot++; segmentBase = Long.MIN_VALUE; newSegment = true; awake = 0 } // clock went back
             lastT = t
@@ -135,7 +154,7 @@ object AndroidBatteryHistory {
                 val token = fields.group(1)!!
                 when (token.substringBefore('=')) {
                     "volt" -> volt = token.substringAfter('=').toIntOrNull()?.takeIf { it in 2_000..20_000 }
-                    "charge" -> charge = token.substringAfter('=').toLongOrNull()?.takeIf { it > 0 }
+                    "charge" -> charge = token.substringAfter('=').toLongOrNull()?.takeIf { it in 1..50_000 }
                     "temp" -> temp = token.substringAfter('=').toIntOrNull()?.div(10f)
                     "plug" -> powered = token != "plug=none"
                     "status" -> charging = token == "status=charging"

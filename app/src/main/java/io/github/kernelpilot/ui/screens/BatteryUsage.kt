@@ -1186,15 +1186,20 @@ private fun BatteryHistoryChart(
                     track(screenTrack, stripTop) { it.screenOn }
                     track(pluggedTrack, stripTop + stripHeight + stripGap) { it.powered }
                 }
-                var previous = pts.first()
+                // Keep the full sample list for activity, selection and
+                // statistics. A flat run needs only its final coordinate.
+                var level = pts.first().level
                 for (i in 1 until pts.size) {
                     val sample = pts[i]
+                    if (level == sample.level && i != pts.lastIndex) continue
                     val right = x(sample.wall)
-                    line.lineTo(right, y(previous.level))
-                    line.lineTo(right, y(sample.level))
-                    area.lineTo(right, y(previous.level))
-                    area.lineTo(right, y(sample.level))
-                    previous = sample
+                    line.lineTo(right, y(level))
+                    area.lineTo(right, y(level))
+                    if (level != sample.level) {
+                        level = sample.level
+                        line.lineTo(right, y(level))
+                        area.lineTo(right, y(level))
+                    }
                 }
                 area.lineTo(x(segment.end), plotBottom)
                 area.close()

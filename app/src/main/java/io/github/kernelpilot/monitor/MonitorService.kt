@@ -371,7 +371,6 @@ class MonitorService : Service() {
     private val history by lazy { BatteryHistoryStore(File(filesDir, BatteryHistoryStore.FILE)) }
     /** The next history point starts a new segment: nothing is known about the time before it. */
     @Volatile private var historyStart = true
-    @Volatile private var chargeReading: Pair<Long, Long>? = null
     private val calibrator = CurrentCalibrator()
     private val statsReader by lazy { BatteryUsage(temperatureRoot, adb = { BatteryStatsAccess.adbGranted(this) }) }
     private val snapshots by lazy { StatsSnapshotStore(File(filesDir, StatsSnapshotStore.FILE)) }
@@ -487,7 +486,6 @@ class MonitorService : Service() {
                         }
                         lastCurrent = BatteryCurrentSample.afterRead(lastCurrent, state, started, current)
                         val sampledAt = SystemClock.elapsedRealtime()
-                        chargeReading = counter?.let { sampledAt to it }
                         request?.complete(BatteryGauge(state, sampledAt, counter, current))
                         val power = current?.let {
                             BatteryNotificationPower(state.status, state.plugged, it, state.voltageMv, started)
@@ -661,8 +659,8 @@ class MonitorService : Service() {
         val bootReset = !batteryEnabled && s.bootCount != boot && flags.resetOnReboot
         val plugReset = powered && (s.lastPowered == false || connected == true && s.lastPowered == null) &&
             flags.resetOnPlug
-        // A queued observation can predate the most recent asynchronous gauge read.
-        val chargeUah = gauge?.chargeUah ?: chargeReading?.takeIf { it.first <= elapsed }?.second
+        // Never attach a cached pre-transition charge to a queued boundary.
+        val chargeUah = gauge?.chargeUah
         val sample = BatterySample(event.wall, elapsed, event.uptime, boot, b.level, interactive,
             powered, b.charging, chargeUah, b.currentMa, b.voltageMv, b.tempC, segmentStart = historyStart)
         if (history.offer(sample)) historyStart = false
@@ -701,7 +699,7 @@ class MonitorService : Service() {
         }
     }
 
-    // Reuse the normal asynchronous read. Wait only at boundaries, bounded even
+    // Reuse the normal asynchronous read. Keep the wait for each reading bounded even
     // if the HAL stops responding. The event retains its original timestamps.
     private suspend fun requestGauge(event: MonitorObservation, needSample: Boolean): BatteryGauge? {
         val now = SystemClock.elapsedRealtime()
@@ -735,9 +733,7 @@ class MonitorService : Service() {
         val powered = state?.let { powerState.resolve(action, it.powered, event.elapsed) }
         val current = state?.let { lastCurrent?.currentFor(it, event.elapsed) }
         val gauge = if (active.battery) {
-            val needSample = state != null && event.screenOn != null &&
-                (!batteryEnabled || screenChanged || action != null)
-            requestGauge(event, needSample)
+            requestGauge(event, state != null && event.screenOn != null)
         } else null
         val battery = state?.copy(currentUa = gauge?.currentUa ?: current)
         val gap = lastPoll?.let { now - it }

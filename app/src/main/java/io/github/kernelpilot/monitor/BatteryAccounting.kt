@@ -4,6 +4,13 @@ import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.data.DischargeWindow
 import io.github.kernelpilot.data.JsonStore
 
+// A delayed screen-off cannot turn suspend into screen time. Ignore
+// small differences between the two clock reads while the screen is on.
+internal fun suspendMs(elapsed: Long, uptime: Long, screenOn: Boolean): Long {
+    val asleep = elapsed - uptime.coerceIn(0, elapsed)
+    return if (screenOn && asleep < 1_000L) 0L else asleep
+}
+
 object BatteryAccounting {
     fun checkpoint(s: BatterySession, nowElapsed: Long, nowUptime: Long, level: Float, screenOn: Boolean,
         powered: Boolean, discharging: Boolean? = !powered, chargeUah: Long? = null): BatterySession {
@@ -20,10 +27,7 @@ object BatteryAccounting {
             return if (active) next.copy(discharge = next.startDischarge(chargeUah)) else next
         }
         val dt = nowElapsed - s.lastElapsed
-        val awake = (nowUptime - s.lastUptime).coerceIn(0, dt)
-        // A late or missed screen-off event cannot turn suspend into screen-on
-        // time. Ignore small clock sampling differences while the display is on.
-        val asleep = (dt - awake).let { if (s.lastScreenOn && it < 1_000L) 0L else it }
+        val asleep = suspendMs(dt, nowUptime - s.lastUptime, s.lastScreenOn)
         val on = if (s.lastScreenOn) dt - asleep else 0L
         val onTotal = next.screenOnMs + on
         val offTotal = next.screenOffMs + (dt - on)
@@ -71,11 +75,109 @@ private fun DischargeWindow.onShare(screenOn: Boolean, elapsed: Long, level: Flo
     }
     // A cached level can refresh just after a screen event. Limit this estimate to
     // one fast poll after a sustained interval, never a series of rapid toggles.
-    val delayed = screenEdge != null && screenEdge - levelSince >= 60_000L &&
-        elapsed - screenEdge in 0..BatteryMonitorEvents.intervalMs(true)
-    val attributedOn = if (delayed) !screenOn else screenOn
+    val attributedOn = if (hasRecentEdge(elapsed)) !screenOn else screenOn
     return if (attributedOn) 1f else 0f
 }
+
+internal fun hasRecentEdge(edge: Long?, since: Long, elapsed: Long): Boolean =
+    edge != null && edge - since >= 60_000L && elapsed - edge in 0..BatteryMonitorEvents.intervalMs(true)
+
+internal fun stalledAtEdge(edge: Long?, lastMovement: Long, elapsed: Long) =
+    edge != null && lastMovement <= edge && elapsed - lastMovement >= 60_000L
+
+// A flat gauge can refresh milliseconds after the display changes,
+// without a level broadcast. Keep normal steps with the new state.
+// Allow 0.05 points of quantization plus the native meter's 3C slope
+// (one point per 12 s) before treating a step as a batch.
+private const val QUANTIZATION = .05
+internal fun plausibleStep(ms: Long) = QUANTIZATION + ms / 12_000.0
+
+internal fun batchedAtEdge(edge: Long?, since: Long, elapsed: Long, points: Double): Boolean =
+    edge != null && hasRecentEdge(edge, since, elapsed) && points > plausibleStep(elapsed - edge)
+
+// Estimate how much charge settles a level only after a plausible
+// capacity error could exceed half a point. This changes attribution
+// of delayed readings, never the measured amount of charge.
+internal fun chargePerLevel(levelLoss: Double, measuredPoints: Double): Double =
+    if (levelLoss * .06 < .5) 1.0 else (measuredPoints / levelLoss).coerceIn(.94, 1.06)
+
+// Screen toggles restart the edge timer, but cannot undo movement since
+// the last level change. Keep that evidence for both live and recorded data.
+internal class LevelCalibration {
+    private var movedWithinLevel = false
+    private var priorRate = 1.0
+
+    fun reset() {
+        movedWithinLevel = false
+        priorRate = 1.0
+    }
+
+    // All amounts are in points before consuming this reading. A new
+    // level with a flat counter closes the preceding interval. Otherwise
+    // a partial update can look like drift, so only remove the shortfall
+    // supported by the preceding levels too.
+    fun observe(levelStep: Double, moved: Boolean, loss: Double, measured: Double,
+        pending: Double, rate: Double): Double {
+        val residual = movedWithinLevel && pending > 0 && pending < .95
+        val previous = priorRate
+        if (levelStep != 0.0) {
+            // A second stale level cannot establish a smaller capacity.
+            priorRate = if (levelStep > 0 && loss > 0 && (pending == 0.0 || residual))
+                measured / loss else rate
+            movedWithinLevel = false
+        } else if (moved) movedWithinLevel = true
+        if (!residual || levelStep < 0) return rate
+        val learned = chargePerLevel(loss, measured)
+        return if (levelStep > 0 && !moved) learned else minOf(rate, maxOf(previous, learned))
+    }
+}
+
+// A rounded level can be complete already. Only move measured charge back
+// across the edge if the flat gauge delivers a prompt burst. Work in
+// percentage points so cell and pack counters use the same thresholds.
+internal class RoundedBatch(private val at: Long, val ownerOn: Boolean, private val gap: Double) {
+    private var seen = 0.0
+    private var credited = 0.0
+    private var uncreditedOn = 0.0
+    var priorOnAdjustment = 0.0
+        private set
+    val remaining get() = (gap - seen).coerceAtLeast(0.0)
+
+    fun expired(now: Long) = now - at >= 2 * BatteryMonitorEvents.intervalMs(true)
+
+    // Return this piece's on-share and a signed correction for older pieces.
+    // Suspend can already have assigned part of a burst to its true owner.
+    fun claim(now: Long, points: Double, normal: Double): Double {
+        priorOnAdjustment = 0.0
+        val age = now - at
+        val poll = BatteryMonitorEvents.intervalMs(true)
+        if (points <= 0 || age < 0 || expired(now)) return normal
+        val earlier = seen - credited
+        val eligible = minOf(points, remaining)
+        seen += eligible
+        // A burst can cover the gap or exceed the short interval's
+        // allowance in several pieces. Ramp within the quantization
+        // allowance so one counter unit cannot flip the entire split.
+        val threshold = minOf(gap, plausibleStep(age))
+        val floor = maxOf(QUANTIZATION, threshold - QUANTIZATION)
+        val evidence = ((seen - floor) / QUANTIZATION).coerceIn(0.0, 1.0)
+        val weight = (2 * poll - age).coerceAtMost(poll).toDouble() / poll
+        val extra = (seen * evidence * weight - credited).coerceAtLeast(0.0)
+        credited += extra
+        val owner = if (ownerOn) 1.0 else 0.0
+        val retroactive = minOf(earlier, extra)
+        if (retroactive > 0) {
+            val wasOn = uncreditedOn * (retroactive / earlier)
+            priorOnAdjustment = retroactive * owner - wasOn
+            uncreditedOn -= wasOn
+        }
+        val current = (extra - retroactive).coerceIn(0.0, eligible)
+        uncreditedOn += (eligible - current) * normal
+        return normal + (owner - normal) * (current / points)
+    }
+}
+
+internal fun DischargeWindow.hasRecentEdge(elapsed: Long) = hasRecentEdge(screenEdge, levelSince, elapsed)
 
 private fun DischargeWindow.sample(chargeUah: Long?, screenOn: Boolean): DischargeWindow {
     if (lastChargeUah == null || chargeUah == null || chargeUah !in 1..lastChargeUah) {
@@ -96,9 +198,9 @@ private fun BatterySession.recordDrain(next: BatterySession, chargeUah: Long?): 
     if (level == lastLevel && !changed) return next.copy(discharge = prior)
     val window = prior.sample(chargeUah, lastScreenOn)
     if (level == lastLevel) {
-        // A second switch breaks the single-edge timing estimate.
-        val edge = if (window.screenEdge == null) next.lastElapsed else 0L
-        return next.copy(discharge = window.copy(screenEdge = edge))
+        // Only the uninterrupted state before the latest switch qualifies.
+        return next.copy(discharge = window.copy(levelSince = window.screenEdge ?: window.levelSince,
+            screenEdge = next.lastElapsed))
     }
 
     // Undo gauge rebounds only inside this discharge. Earlier sessions and time

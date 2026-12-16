@@ -3,6 +3,7 @@ package io.github.kernelpilot
 import io.github.kernelpilot.monitor.Attribution
 import io.github.kernelpilot.monitor.BatteryHistoryAnalysis
 import io.github.kernelpilot.monitor.BatteryHistoryPolicy
+import io.github.kernelpilot.monitor.BatteryHistoryStore
 import io.github.kernelpilot.monitor.BatterySample
 import io.github.kernelpilot.monitor.BatteryStatsAccess
 import io.github.kernelpilot.monitor.BatteryStatsParser
@@ -226,6 +227,31 @@ class BatteryAttributionTest {
         assertTrue(BatteryHistoryPolicy.shouldRecord(a, point(1, 80f, start = true)))
     }
 
+    @Test fun changingCounterKeepsHistoryContinuousWithoutSubtractingDifferentGauges() {
+        val start = point(0, 80f, charge = 4_000_000)
+        val change = point(15, 79f, screen = true, charge = 1_975_000).copy(counterStart = true)
+        val end = point(20, 78f, screen = true, charge = 1_950_000)
+        assertTrue(BatteryHistoryPolicy.shouldRecord(start, start.copy(counterStart = true)))
+        assertEquals(change, BatterySample.decode(change.encode()))
+        val samples = listOf(start, change, end)
+        val stats = BatteryHistoryAnalysis.stats(samples, start.wall, end.wall)
+        assertEquals(0L, stats.gapMs)
+        assertEquals(15 * minute, stats.screenOffMs)
+        assertEquals(5 * minute, stats.screenOnMs)
+        assertEquals(1f, stats.screenOffDrain, .0001f)
+        assertEquals(1f, stats.screenOnDrain, .0001f)
+        assertNull(stats.measuredMah)
+        assertNull(stats.estimatedMwh)
+        val session = BatteryHistoryAnalysis.sessions(samples).single()
+        assertFalse(session.hasGaps)
+        assertNull(session.measuredMah)
+        assertEquals(25.0, BatteryHistoryAnalysis.stats(samples, change.wall, end.wall).measuredMah!!, .0001)
+        val charging = listOf(start, change.copy(powered = true), end.copy(powered = true, chargeUah = 2_000_000))
+        val sessions = BatteryHistoryAnalysis.sessions(charging)
+        assertNull(sessions.first().measuredMah)
+        assertEquals(25.0, sessions.last().measuredMah!!, .0001)
+    }
+
     @Test fun segmentsBreakAtRestartsRebootsAndClockJumps() {
         val samples = listOf(point(0, 90f), point(10, 89f), point(20, 88f, start = true), point(30, 87f),
             point(5, 86f, boot = 2).copy(wall = point(40, 0f).wall), point(50, 85f, boot = 2, wallShift = 3 * 3_600_000L))
@@ -256,6 +282,148 @@ class BatteryAttributionTest {
         assertEquals(8f, s.screenOnRate!!, 1e-4f)
         assertEquals(2f, s.screenOffRate!!, 1e-4f)
         assertEquals(0L, s.gapMs)
+    }
+
+    @Test fun historicalSplitUsesCounterMovementAtScreenChanges() {
+        for (on in listOf(false, true)) for (scale in listOf(1, 2)) {
+            val samples = listOf(point(0, 80f, screen = on, charge = 4_000_000L / scale),
+                point(60, 80f, screen = !on, charge = 3_955_000L / scale),
+                point(62, 79f, screen = !on, charge = 3_950_000L / scale))
+            val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+            assertEquals(if (on) .9f else .1f, stats.screenOnDrain, .0001f)
+            assertEquals(if (on) .1f else .9f, stats.screenOffDrain, .0001f)
+            assertEquals(50.0 / scale, stats.measuredMah!!, .0001)
+            assertEquals(62 * minute, stats.dischargingMs)
+        }
+    }
+
+    @Test fun historyKeepsTheOriginalOwnerOfLateChargeAndUsesLevelsAcrossMissingReadings() {
+        val idle = point(0, 80f, charge = 4_000_000)
+        val wake = point(60, 80f, screen = true, charge = 3_998_500)
+        val late = wake.copy(wall = wake.wall + 1_000, elapsed = wake.elapsed + 1_000,
+            uptime = wake.uptime + 1_000, level = 79f)
+        val end = point(62, 79f, screen = true, charge = 3_950_000)
+        for (edge in listOf(wake, wake.copy(chargeUah = null))) {
+            val result = BatteryHistoryAnalysis.stats(listOf(idle, edge, late, end), idle.wall, end.wall)
+            assertEquals(1f, result.screenOffDrain, .0001f)
+            assertEquals(0f, result.screenOnDrain, .0001f)
+        }
+        // The preceding idle period is outside the selection.
+        val clipped = BatteryHistoryAnalysis.stats(listOf(idle, wake, late, end), wake.wall, end.wall)
+        assertEquals(1f, clipped.screenOnDrain, .0001f)
+        assertEquals(0f, clipped.screenOffDrain, .0001f)
+    }
+
+    @Test fun missingSampleCannotReassignPreviouslyMeasuredDrain() {
+        for (scale in listOf(1, 2)) for (on in listOf(false, true)) {
+            val samples = listOf(point(0, 80f, screen = on, charge = 4_000_000L / scale),
+                point(60, 80f, screen = !on, charge = 3_955_000L / scale),
+                point(62, 79f, screen = !on, charge = 3_950_000L / scale),
+                point(65, 79f, screen = on),
+                point(80, 78f, screen = on, charge = 3_900_000L / scale),
+                point(140, 78f, screen = !on, charge = 3_855_000L / scale),
+                point(142, 77f, screen = !on, charge = 3_850_000L / scale))
+            for (last in listOf(3, 6)) {
+                val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples[last].wall)
+                assertEquals(if (last == 3) .9f else 2.8f, if (on) stats.screenOnDrain else stats.screenOffDrain, .0001f)
+                assertEquals(if (last == 3) .1f else .2f, if (on) stats.screenOffDrain else stats.screenOnDrain, .0001f)
+                assertNull(stats.measuredMah)
+            }
+        }
+    }
+
+    @Test fun historyKeepsSignedReboundsAcrossCounterHoles() {
+        val samples = listOf(point(0, 80f, charge = 4_000_000),
+            point(60, 80f, screen = true, charge = 3_955_000),
+            point(62, 79f, screen = true, charge = 3_950_000),
+            point(65, 80f), point(70, 81f, charge = 4_050_000), point(75, 80f, charge = 4_000_000))
+        for (end in listOf(3, 5)) {
+            val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples[end].wall)
+            assertEquals(0f, stats.drained, .0001f)
+        }
+    }
+
+    @Test fun selectedTimeAloneQualifiesAHistoricalScreenEdge() {
+        for (on in listOf(false, true)) for (q in listOf(3_974_000L, null)) {
+            val start = point(0, 80f, screen = on, charge = 4_000_000)
+            val edge = point(60, 80f, screen = !on, charge = q)
+            val late = edge.copy(wall = edge.wall + 1_000, elapsed = edge.elapsed + 1_000,
+                uptime = edge.uptime + 1_000, level = 79f)
+            val end = point(65, 79f, screen = !on, charge = 3_950_000)
+            val samples = listOf(start, edge, late, end)
+            for (before in listOf(0L, 1L, 1_000L, 59_999L)) {
+                val clipped = BatteryHistoryAnalysis.stats(samples, edge.wall - before, end.wall)
+                assertEquals(0f, if (on) clipped.screenOnDrain else clipped.screenOffDrain, .0001f)
+            }
+            val all = BatteryHistoryAnalysis.stats(samples, start.wall, end.wall)
+            assertEquals(if (q == null) 1f else .52f, if (on) all.screenOnDrain else all.screenOffDrain, .0001f)
+        }
+    }
+
+    @Test fun historicalGaugeRefreshJustAfterWakePreservesIdleShare() {
+        val start = point(0, 81f, charge = 3_203_000)
+        val wake = point(10, 81f, screen = true, charge = 3_203_000)
+        val update = wake.copy(wall = wake.wall + 63, elapsed = wake.elapsed + 63,
+            uptime = wake.uptime + 63, chargeUah = 3_194_000)
+        val end = point(15, 80f, screen = true, charge = 3_163_000)
+        val stats = BatteryHistoryAnalysis.stats(listOf(start, wake, update, end), start.wall, end.wall)
+        assertEquals(.225f, stats.screenOffDrain, .0001f)
+        assertEquals(.775f, stats.screenOnDrain, .0001f)
+    }
+
+    @Test fun historyRecognizesBatchesAcrossTogglesAndLevelOrdering() {
+        for (on in listOf(false, true)) for (scale in listOf(1L, 2L)) for (together in listOf(false, true)) {
+            val start = point(0, 80f, screen = on, charge = 4_000_000L / scale)
+            val flat = (if (together) 3_998_500L else 3_974_000L) / scale
+            val change = point(1, 80f, screen = !on, charge = flat)
+            val back = point(2, 80f, screen = on, charge = flat)
+            val edge = point(60, 80f, screen = !on, charge = flat)
+            val drop = edge.copy(level = 79f, wall = edge.wall + 63, elapsed = edge.elapsed + 63,
+                uptime = edge.uptime + 63, chargeUah = if (together) 3_950_000L / scale else flat)
+            val end = drop.copy(wall = drop.wall + 5_000, elapsed = drop.elapsed + 5_000,
+                uptime = drop.uptime + 5_000, chargeUah = 3_950_000L / scale, screenOn = on)
+            val stats = BatteryHistoryAnalysis.stats(listOf(start, change, back, edge, drop, end), start.wall, end.wall)
+            assertEquals(1f, if (on) stats.screenOnDrain else stats.screenOffDrain, .0001f)
+            assertEquals(0f, if (on) stats.screenOffDrain else stats.screenOnDrain, .0001f)
+            assertEquals(50.0 / scale, stats.measuredMah!!, .0001)
+        }
+    }
+
+    @Test fun historicalSuspendCorrectsLateScreenOffAndClippedIntervals() {
+        val start = point(0, 80f, screen = true, charge = 4_000_000)
+        val end = point(60, 79f, charge = 3_950_000).copy(uptime = 10_000)
+        for (divisor in listOf(1, 2)) {
+            val stats = BatteryHistoryAnalysis.stats(listOf(start, end), end.wall - 60 * minute / divisor, end.wall)
+            assertEquals(10_000L / divisor, stats.screenOnMs)
+            assertEquals(3_590_000L / divisor, stats.screenOffMs)
+            assertEquals(stats.screenOffMs, stats.deepSleepMs)
+            assertEquals(stats.screenOnMs, stats.screenOnTotalMs)
+            assertEquals(stats.screenOffMs, stats.screenOffTotalMs)
+            assertEquals(1f / 360 / divisor, stats.screenOnDrain, .0001f)
+            assertEquals(1f / divisor, stats.drained, .0001f)
+        }
+    }
+
+    @Test fun historicalGaugeReboundsCorrectOnlyTheCurrentUnpluggedInterval() {
+        val samples = listOf(
+            point(0, 80f, charge = 4_000_000),
+            point(5, 79f, screen = true, charge = 3_950_000),
+            point(10, 80f, screen = true, charge = 4_000_000),
+            point(15, 79f, powered = true, charge = 3_950_000),
+            point(20, 85f, charge = 4_250_000),
+            point(25, 86f, charge = 4_300_000),
+            point(30, 85f, charge = 4_250_000),
+        )
+        for (end in listOf(3, 6)) {
+            val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples[end].wall)
+            assertEquals(1f, stats.screenOnDrain, .0001f)
+            assertEquals(0f, stats.screenOffDrain, .0001f)
+            assertEquals(50.0, stats.measuredMah!!, .0001)
+            assertEquals(200.0, stats.estimatedMwh!!, .0001)
+        }
+        val clipped = BatteryHistoryAnalysis.stats(samples, samples[1].wall, samples[3].wall)
+        assertEquals(0f, clipped.drained, .0001f)
+        assertEquals(0.0, clipped.measuredMah!!, .0001)
     }
 
     @Test fun idleLevelChangeAtTheSameMillisecondAsUnlockCountsOnce() {
@@ -306,5 +474,212 @@ class BatteryAttributionTest {
         assertNull(sessions[1].measuredMah)
         assertNull(sessions[2].measuredMah)
         assertNull(BatteryHistoryAnalysis.sessions(samples.take(2).map { it.copy(chargeUah = null) }).first().measuredMah)
+    }
+
+    @Test fun smallCapacityDriftPreservesTheHistoricalSplit() {
+        val samples = listOf(point(0, 100f, true, charge = 4_850_000),
+            point(1, 100f, true, charge = 4_846_000),
+            point(2, 99f, false, charge = 4_845_000),
+            point(302, 49f, false, charge = 2_300_000))
+        val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+        assertEquals(.1f, stats.screenOnDrain, .0001f)
+        assertEquals(50.9f, stats.screenOffDrain, .0001f)
+        assertEquals(2_550.0, stats.measuredMah!!, .0001)
+    }
+
+    @Test fun aReboundPastAHoleCannotRestoreTheCancelledActiveBase() {
+        val samples = listOf(point(0, 80f, true, charge = 4_000_000),
+            point(30, 80f, false, charge = 3_955_000),
+            point(35, 79f, charge = 3_950_000), point(40, 79f),
+            point(45, 79f, charge = 3_950_000), point(46, 79f, charge = 3_945_000),
+            point(50, 80f, charge = 4_000_000), point(55, 80f, charge = 3_990_000),
+            point(70, 78f, charge = 3_900_000))
+        val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+        assertEquals(0f, stats.screenOnDrain, .0001f)
+        assertEquals(2f, stats.screenOffDrain, .0001f)
+    }
+
+    @Test fun historicalChargeAndEnergyRejectResetsAndExcludePlugInRises() {
+        val start = point(0, 80f, charge = 4_000_000)
+        val end = point(10, 79f, charge = 3_950_000)
+        val reset = listOf(start, end.copy(chargeUah = 1_000_000))
+        val bad = BatteryHistoryAnalysis.stats(reset, start.wall, end.wall)
+        assertEquals(1f, bad.drained, .0001f)
+        assertNull(bad.measuredMah)
+        assertNull(bad.estimatedMwh)
+        assertNull(BatteryHistoryAnalysis.sessions(reset).single().measuredMah)
+        for (level in listOf(79f, 80f)) {
+            val plug = point(11, level, powered = true, charge = 4_010_000)
+            val samples = listOf(start, end, plug)
+            val stats = BatteryHistoryAnalysis.stats(samples, start.wall, plug.wall)
+            assertEquals(1f, stats.drained, .0001f)
+            assertEquals(50.0, stats.measuredMah!!, .0001)
+            assertEquals(200.0, stats.estimatedMwh!!, .0001)
+            assertEquals(-50.0, BatteryHistoryAnalysis.sessions(samples).first().measuredMah!!, .0001)
+        }
+    }
+
+    @Test fun lowLevelOrCoarseCounterAdvancesCannotProveAFineSplit() {
+        for ((level, charge, drop) in listOf(Triple(80f, 4_000_000L, 50_000L), Triple(4f, 200_000L, 25_000L))) {
+            val start = point(0, level, true, charge = charge)
+            val edge = point(1, level, false, charge = charge - drop)
+            val end = point(2, level - 1, false, charge = charge - 50_000)
+            val stats = BatteryHistoryAnalysis.stats(listOf(start, edge, end), start.wall, end.wall)
+            assertEquals(0f, stats.screenOnDrain, .0001f)
+            assertEquals(1f, stats.screenOffDrain, .0001f)
+        }
+    }
+
+    @Test fun recordedChargeOnlyUpdatesSettleSimultaneousWakeAndLevelChanges() {
+        for (on in listOf(false, true)) for (step in listOf(0L, 1_000L)) {
+            val start = point(0, 80f, on, charge = 4_000_000)
+            val flat = point(1, 80f, on, charge = 3_985_000)
+            val edge = point(60, 79f, !on, charge = 3_985_000 - step)
+            val end = edge.copy(elapsed = edge.elapsed + 5_000, uptime = edge.uptime + 5_000,
+                wall = edge.wall + 5_000, chargeUah = 3_950_000)
+            assertTrue(BatteryHistoryPolicy.shouldRecord(edge, end))
+            val stats = BatteryHistoryAnalysis.stats(listOf(start, flat, edge, end), start.wall, end.wall)
+            assertEquals(1f, if (on) stats.screenOnDrain else stats.screenOffDrain, .0001f)
+            assertEquals(0f, if (on) stats.screenOffDrain else stats.screenOnDrain, .0001f)
+        }
+    }
+
+    @Test fun historicalBurstCorrectionUsesTheEarlierPiecesActualSuspendTime() {
+        val edge = point(60, 79f, true, charge = 3_924_000)
+        fun after(ms: Long, awake: Long, charge: Long) = edge.copy(level = 78f, wall = edge.wall + ms,
+            elapsed = edge.elapsed + ms, uptime = edge.uptime + awake, chargeUah = charge)
+        val samples = listOf(point(0, 80f, true, charge = 4_000_000),
+            point(1, 80f, true, charge = 3_975_000), point(2, 79f, charge = 3_950_000),
+            point(3, 79f, charge = 3_924_000), edge, after(1_000, 1_000, 3_924_000),
+            after(3_000, 1_000, 3_922_000), after(6_000, 4_000, 3_900_000))
+        val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+        assertEquals(1f, stats.screenOnDrain, .0001f)
+        assertEquals(1f, stats.screenOffDrain, .0001f)
+    }
+
+    @Test fun clippingCannotHideAHistoryCounterReset() {
+        val start = point(0, 80f, charge = 4_000_000)
+        val end = point(15, 79f, charge = 1_000_000)
+        val stats = BatteryHistoryAnalysis.stats(listOf(start, end), start.wall, start.wall + 1_000L)
+        assertNull(stats.measuredMah)
+        assertNull(stats.estimatedMwh)
+    }
+
+    @Test fun lateWakeWithCapacityDriftReservesOnlyTheUnsettledCharge() {
+        val samples = mutableListOf(point(0, 100f, charge = 5_000_000))
+        for (i in 1..50) {
+            val q = 5_000_000L - i * 48_000L
+            samples += point(i * 2L - 1, 101f - i, charge = q + 24_000)
+            samples += point(i * 2L, 100f - i, charge = q)
+        }
+        samples += point(101, 50f, charge = 2_595_000)
+        samples += point(104, 49f, true, charge = 2_595_000)
+        samples += point(105, 49f, true, charge = 2_550_000)
+        val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+        assertEquals(51f * 2 / 2450, stats.screenOnDrain, .0001f)
+        assertEquals(51f, stats.drained, .0001f)
+    }
+
+    @Test fun chargeOnlySamplesCannotExtendTheirOwnHistoryWindow() {
+        val store = BatteryHistoryStore(File("unused"))
+        val initial = point(0, 80f, charge = 4_000_000)
+        fun tick(ms: Long, on: Boolean, level: Float = 80f, q: Long? = 4_000_000 - ms / 1_000) =
+            store.offer(initial.copy(wall = initial.wall + ms, elapsed = ms, uptime = ms,
+                screenOn = on, level = level, chargeUah = q))
+        assertTrue(tick(0, false))
+        assertTrue(tick(60_000, true))
+        assertTrue(tick(65_000, true))
+        assertTrue(tick(70_000, true))
+        assertFalse(tick(75_000, true))
+        assertTrue(tick(80_000, true, 79f))
+        assertTrue(tick(85_000, true, 79f))
+        assertFalse(tick(91_000, true, 79f))
+        assertTrue(tick(95_000, false, 79f, null))
+        assertTrue(tick(155_000, false, 79f))
+        assertFalse(tick(160_000, false, 79f))
+        // Four hours of continuous, changing five-second readings need
+        // only the 16 heartbeats once the boundary window closes.
+        assertEquals(16, (1..2880).count { tick(155_000 + it * 5_000L, false, 79f) })
+    }
+
+    @Test fun delayedGaugeHistoryLearnsTheChargeOfSettledLevels() {
+        for (perPoint in listOf(48_000L, 52_000L)) {
+            var q = 4_999_000L
+            val samples = mutableListOf(point(0, 100f, charge = 5_000_000), point(1, 100f, charge = q))
+            for (i in 1..40) {
+                val level = 100f - i
+                val at = point(2L * i, level, charge = q)
+                samples += at
+                q = 5_000_000L - i * perPoint
+                samples += at.copy(wall = at.wall + 5_000, elapsed = at.elapsed + 5_000,
+                    uptime = at.uptime + 5_000, chargeUah = q)
+            }
+            samples += point(84, 59f, true, charge = q)
+            samples += point(85, 59f, true, charge = q - perPoint - 2_000)
+            val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+            assertEquals(41f * 2_000 / (41 * perPoint + 2_000), stats.screenOnDrain, .0001f)
+        }
+    }
+
+    @Test fun historicalDriftCannotCarryChargeAcrossAScreenChange() {
+        // At 45 mAh per point the 6% learning limit leaves 18 mAh
+        // genuinely outstanding from the first nine levels.
+        for (on in listOf(false, true)) for (perPoint in listOf(48_000L, 45_000L)) {
+            val settled = maxOf(47_000L, perPoint)
+            var q = 4_999_000L
+            val samples = mutableListOf(point(0, 100f, on, charge = 5_000_000), point(1, 100f, on, charge = q))
+            for (i in 1..9) {
+                val level = 100f - i
+                samples += point(i * 3L, level, on, charge = q)
+                q = 5_000_000L - i * perPoint
+                samples += point(i * 3L + 1, level, on, charge = q)
+            }
+            samples += point(29, 91f, !on, charge = q)
+            samples += point(30, 90f, !on, charge = q)
+            samples += point(31, 90f, !on, charge = 5_000_000L - 10 * settled)
+            val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+            assertEquals(if (on) 9f else 1f, stats.screenOnDrain, .0001f)
+            assertEquals(if (on) 1f else 9f, stats.screenOffDrain, .0001f)
+        }
+    }
+
+    @Test fun historicalDriftSettlesBeforeFineOrSimultaneousChargeUpdates() {
+        for (on in listOf(false, true)) for (fine in listOf(false, true)) {
+            for (lag in listOf(false, true)) for (toggle in listOf(false, true)) {
+                var q = 4_999_000L
+                val samples = mutableListOf(point(0, 100f, on, charge = 5_000_000), point(1, 100f, on, charge = q))
+                for (i in 1..9) {
+                    val level = 100f - i
+                    samples += point(i * 3L, level, on, charge = q)
+                    q = 5_000_000L - i * 48_000
+                    samples += point(i * 3L + 1, level, on, charge = q)
+                }
+                samples += point(29, 91f, !on, charge = q)
+                if (toggle) {
+                    samples += point(30, 91f, on, charge = q)
+                    samples += point(31, 91f, !on, charge = q)
+                }
+                if (fine) samples += point(32, 91f, !on, charge = q - 8_000)
+                if (lag) samples += point(33, 90f, !on, charge = if (fine) q - 8_000 else q)
+                samples += point(34, 90f, !on, charge = q - 48_000)
+                samples += point(35, 89f, !on, charge = q - 96_000)
+                val stats = BatteryHistoryAnalysis.stats(samples, samples.first().wall, samples.last().wall)
+                assertEquals(if (on) 9f else 2f, stats.screenOnDrain, .0001f)
+                assertEquals(if (on) 2f else 9f, stats.screenOffDrain, .0001f)
+            }
+        }
+    }
+
+    @Test fun twoUnsettledHistoryLevelsCannotReduceTheExpectedCharge() {
+        val samples = listOf(point(0, 100f, charge = 5_000_000), point(1, 100f, charge = 4_980_000),
+            point(60, 60f, charge = 3_000_000), point(65, 59f, charge = 3_000_000),
+            point(70, 58f, true, charge = 3_000_000))
+        val part = point(71, 58f, true, charge = 2_918_000)
+        val end = point(72, 58f, true, charge = 2_900_000)
+        for (updates in listOf(listOf(end), listOf(part, end))) {
+            val stats = BatteryHistoryAnalysis.stats(samples + updates, samples.first().wall, end.wall)
+            assertEquals(42f, stats.screenOffDrain, .0001f)
+            assertEquals(0f, stats.screenOnDrain, .0001f)
+        }
     }
 }
