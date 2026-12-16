@@ -1,5 +1,6 @@
 package io.github.kernelpilot
 
+import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.monitor.Attribution
 import io.github.kernelpilot.monitor.BatteryHistoryAnalysis
 import io.github.kernelpilot.monitor.BatteryHistoryPolicy
@@ -14,6 +15,7 @@ import io.github.kernelpilot.monitor.WakeStat
 import io.github.kernelpilot.monitor.pruneBatteryLog
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -186,6 +188,20 @@ class BatteryAttributionTest {
         assertEquals(1000L to 9000L, StatsSnapshotStore.bracket(s, 2000, 9500)!!.let { it.first!!.wall to it.second.wall })
         assertEquals(5000L to 9000L, StatsSnapshotStore.bracket(s, 5000, 9000)!!.let { it.first!!.wall to it.second.wall })
         assertNull(StatsSnapshotStore.bracket(s, 0, 500))
+    }
+
+    @Test fun adbReportPreservesOutputAndExitStatus() = runBlocking {
+        val result = BatteryStatsAccess.shellAsApp("echo report; exit 7", 5_000)
+        assertEquals(listOf("report"), result.out)
+        assertEquals(7, result.code)
+    }
+
+    @Test fun adbReportTimesOutWhileReadingOrWaitingForExit() = runBlocking {
+        val blocked = BatteryStatsAccess.shellAsApp("exec sleep 10", 200)
+        assertEquals(ShellResult.TIMEOUT, blocked.code)
+        val closed = BatteryStatsAccess.shellAsApp("echo report; exec sleep 10 >&- 2>&-", 5_000)
+        assertEquals(ShellResult.TIMEOUT, closed.code)
+        assertEquals(listOf("report"), closed.out)
     }
 
     @Test fun adbCommandsUseTheInstalledPackageAndBothRequiredPermissions() {

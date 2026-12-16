@@ -11,9 +11,11 @@ import io.github.kernelpilot.core.shell.Privileged
 import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.data.AppJson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,7 +26,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /** Per-uid figures from the batterystats report. Null means the report did not include it. */
 @Serializable
@@ -372,15 +373,23 @@ object BatteryStatsAccess {
     private suspend fun runAsApp(command: List<String>, timeoutMs: Long): ShellResult = withContext(Dispatchers.IO) {
         val process = runCatching { ProcessBuilder(command).redirectErrorStream(true).start() }
             .getOrElse { return@withContext ShellResult(-1, emptyList(), listOf(it.message ?: "dumpsys failed")) }
-        val out = withTimeoutOrNull(timeoutMs) {
-            process.inputStream.bufferedReader().use { r -> generateSequence { r.readLine() }.toList() }
+        // A pipe read can block past a coroutine deadline. Await the reader
+        // separately so timeout or cancellation can still stop the process.
+        val output = async {
+            runCatching { process.inputStream.bufferedReader().use { it.readLines() } }
         }
-        if (out == null || !process.waitFor(2, TimeUnit.SECONDS)) {
+        try {
+            val out = withTimeoutOrNull(timeoutMs) { output.await() }?.getOrThrow()
+            // The no-argument wait is interruptible on Android 7 as well.
+            val code = if (out != null) withTimeoutOrNull(2_000L) { runInterruptible { process.waitFor() } } else null
+            if (out == null || code == null) {
+                return@withContext ShellResult(ShellResult.TIMEOUT, out.orEmpty(), listOf("Timed out after ${timeoutMs}ms"))
+            }
+            val denied = out.firstOrNull { it.startsWith("Permission Denial") }
+            if (denied != null) ShellResult(-1, emptyList(), listOf(denied)) else ShellResult(code, out, emptyList())
+        } finally {
             process.destroy()
-            return@withContext ShellResult(ShellResult.TIMEOUT, out.orEmpty(), listOf("Timed out after ${timeoutMs}ms"))
         }
-        val denied = out.firstOrNull { it.startsWith("Permission Denial") }
-        if (denied != null) ShellResult(-1, emptyList(), listOf(denied)) else ShellResult(process.exitValue(), out, emptyList())
     }
 }
 

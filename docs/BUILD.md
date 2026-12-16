@@ -55,11 +55,9 @@ Without a signing configuration, Gradle produces an unsigned release build.
 
 ## Android API checks
 
-Use `./gradlew :app:lintDebug` to check API compatibility. It reports
-the API 26 process call in the ADB battery-statistics fallback. See
-[Battery monitoring and attribution][battery] for the current limits.
-
-[battery]: KERNEL_COMPATIBILITY.md#battery-monitoring-and-attribution
+Run `./gradlew :app:lintDebug :app:lintRelease` to check both variants
+for API compatibility and other Android lint errors. The release build
+alone runs only the vital checks.
 
 ## Recording instrumentation
 

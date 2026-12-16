@@ -268,10 +268,6 @@ coverage depends on the underlying statistics. Android 13 and above
 require notification permission to show battery notifications in the
 notification drawer.
 
-The ADB battery-statistics fallback calls a process API introduced in
-Android 8.0 (API 26). On Android 7.0 and 7.1, basic measurements and
-the separately authorized root path remain available where supported.
-
 ## PerfMon and display timing
 
 PerfMon uses Android's overlay permission. Display FPS comes from
