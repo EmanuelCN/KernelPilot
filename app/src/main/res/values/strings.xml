@@ -1149,6 +1149,10 @@
     <string name="recording_notification_saving">Saving recording…</string>
     <!-- Battery usage -->
     <string name="range_since_charge">Since charge</string>
+    <string name="battery_since_full_charge">Since last full charge</string>
+    <string name="battery_since_full_charge_summary">Start the “Since charge” graph and stats at the first unplug after reaching 100%. Partial charges won’t reset the graph.</string>
+    <string name="range_since_full_charge">Last full charge · %1$s</string>
+    <string name="battery_full_charge_missing">No full charge recorded. Showing stats since the last unplug.</string>
     <string name="range_24h">Last 24 hours</string>
     <string name="range_7d">Last 7 days</string>
     <string name="range_since">Since %1$s</string>

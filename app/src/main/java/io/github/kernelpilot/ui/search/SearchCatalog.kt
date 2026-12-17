@@ -35,6 +35,7 @@ private class Catalog(private val graph: AppGraph) {
                 R.string.predictive_back_animations -> R.string.predictive_back_animations_summary
                 R.string.boot_recovery -> R.string.boot_recovery_summary
                 R.string.battery_service -> R.string.battery_service_summary
+                R.string.battery_since_full_charge -> R.string.battery_since_full_charge_summary
                 R.string.battery_background_settings -> R.string.battery_background_settings_summary
                 R.string.flash_import_config -> R.string.flash_import_summary
                 R.string.flash_show_live_log -> R.string.flash_show_live_log_summary
@@ -192,9 +193,10 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
         add(battery, title, BatteryMonitor, stats, anchor = "metrics", detail = title, keywords = "power battery discharge")
     }
     rows(battery, BatterySettings, R.string.battery_monitor_settings,
-        R.string.battery_service, R.string.battery_reset_action, R.string.reset_at_level, R.string.reset_level,
-        R.string.reset_on_plug, R.string.reset_on_reboot, R.string.idle_drain_alert, R.string.idle_drain_threshold,
-        R.string.battery_temp_unit, R.string.battery_icon, R.string.charging_watts)
+        R.string.battery_service, R.string.battery_since_full_charge, R.string.battery_reset_action,
+        R.string.reset_at_level, R.string.reset_level, R.string.reset_on_plug, R.string.reset_on_reboot,
+        R.string.idle_drain_alert, R.string.idle_drain_threshold, R.string.battery_temp_unit, R.string.battery_icon,
+        R.string.charging_watts)
     add(battery, R.string.advanced_battery_stats, BatterySettings, R.string.battery_monitor_settings,
         anchor = "advanced-access", keywords = "adb permission usage stats dumpsys batterystats")
 

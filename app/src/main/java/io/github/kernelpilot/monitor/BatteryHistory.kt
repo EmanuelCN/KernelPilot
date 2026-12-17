@@ -169,6 +169,8 @@ data class BatteryHistorySession(
     val hasGaps: Boolean, val ongoing: Boolean,
     /** Net change in the reported fuel-gauge charge across the complete recorded session. */
     val measuredMah: Double? = null,
+    /** This discharge began at 100% or followed a recorded 100% charge. */
+    val afterFullCharge: Boolean = false,
 )
 
 /**
@@ -247,6 +249,7 @@ object BatteryHistoryAnalysis {
     internal fun sessionsFromSegments(segments: List<HistorySegment>, now: Long): List<BatteryHistorySession> {
         val out = ArrayList<BatteryHistorySession>()
         var comparable = true
+        var reachedFull = false
         fun session(first: BatterySample, last: BatterySample, gaps: Boolean, ongoing: Boolean = false): BatteryHistorySession {
             val startCharge = first.chargeUah?.takeIf { it > 0 }
             val endCharge = last.chargeUah?.takeIf { it > 0 }
@@ -257,7 +260,8 @@ object BatteryHistoryAnalysis {
                     first.powered || scale != null && plausibleLoss(it / scale, (last.level - first.level).toDouble())
                 }
             } else null
-            return BatteryHistorySession(first.wall, last.wall, first.powered, first.level, last.level, gaps, ongoing, measured)
+            return BatteryHistorySession(first.wall, last.wall, first.powered, first.level, last.level, gaps, ongoing,
+                measured, afterFullCharge = !first.powered && (reachedFull || first.level == 100f))
         }
         var start: BatterySample? = null
         var prev: BatterySample? = null
@@ -279,13 +283,17 @@ object BatteryHistoryAnalysis {
                         else -> s
                     }
                     out += session(first, end, gaps)
+                    // Keep the peak through unplug even if the gauge has already dropped to 99%.
+                    if (s.powered) reachedFull = false
                     start = s; gaps = false; comparable = true
                 } else if (gap && !s.powered && s.level - p.level >= UNSEEN_CHARGE) {
                     out += session(first, p, gaps)
+                    reachedFull = false
                     start = s; gaps = false; comparable = true
                 } else if (gap) {
                     gaps = true
                 }
+                if (s.powered && s.level == 100f) reachedFull = true
                 prev = s
             }
         }

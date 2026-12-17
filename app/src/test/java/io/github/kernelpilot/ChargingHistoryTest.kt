@@ -3,6 +3,11 @@ package io.github.kernelpilot
 import io.github.kernelpilot.monitor.BatteryHistoryAnalysis
 import io.github.kernelpilot.monitor.BatterySample
 import io.github.kernelpilot.monitor.chargingHistory
+import io.github.kernelpilot.ui.screens.BatterySelection
+import io.github.kernelpilot.ui.screens.BatteryVisit
+import io.github.kernelpilot.ui.screens.FullChargeRange
+import io.github.kernelpilot.ui.screens.Range
+import io.github.kernelpilot.ui.screens.UsageData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -73,6 +78,67 @@ class ChargingHistoryTest {
         assertEquals(0L, charge.activeMs)
         assertNull(charge.levelPerHour)
     }
+
+    @Test fun fullChargeRangeKeepsDrainAcrossTopUpsAndSwitchesBackWithoutNewSamples() {
+        val samples = listOf(sample(0, 60f, charging = true), sample(20, 100f, powered = true),
+            sample(30, 99f).copy(screenOn = true, currentMa = -500, voltageMv = 4000),
+            sample(60, 89f, charging = true), sample(70, 95f), sample(90, 90f))
+        val data = usage(samples)
+        val latest = BatterySelection.derive(data, Range.SESSION, false, BatteryVisit(), null)
+        val full = BatterySelection.derive(data, Range.SESSION, true, BatteryVisit(), latest)
+        assertEquals(FullChargeRange.MATCHED, full.window?.fullCharge)
+        assertEquals(samples[2].wall, full.window?.from)
+        assertEquals(samples[2].wall to samples.last().wall, full.interval)
+        val stats = requireNotNull(full.stats)
+        assertEquals(15f, stats.drained, 0f)
+        assertEquals(30 * 60_000L, stats.screenOnMs)
+        assertEquals(20 * 60_000L, stats.screenOffMs)
+        assertEquals(10 * 60_000L, stats.chargingMs)
+        assertEquals(listOf(2.0), full.sampledPower.discharge)
+        val restored = BatterySelection.derive(data, Range.SESSION, false, BatteryVisit(), full)
+        assertEquals(latest.window, restored.window)
+        assertEquals(samples[4].wall, restored.window?.from)
+        assertEquals(5f, requireNotNull(restored.stats).drained, 0f)
+        assertTrue(restored.sampledPower.discharge.isEmpty())
+    }
+
+    @Test fun missingFullChargeUsesLatestUnplugUntilAFullDischargeStartIsRecorded() {
+        val partial = listOf(sample(0, 90f), sample(10, 70f, charging = true), sample(20, 95f),
+            sample(30, 94f), sample(40, 100f, powered = true))
+        val fallback = BatterySelection.derive(usage(partial), Range.SESSION, true, BatteryVisit(), null)
+        assertEquals(FullChargeRange.FALLBACK, fallback.window?.fullCharge)
+        assertEquals(partial[2].wall, fallback.window?.from)
+        val full = partial + listOf(sample(50, 100f), sample(60, 93f), sample(70, 99f).copy(segmentStart = true))
+        val updated = BatterySelection.derive(usage(full), Range.SESSION, true, BatteryVisit(), fallback)
+        assertEquals(FullChargeRange.MATCHED, updated.window?.fullCharge)
+        assertEquals(full[5].wall, updated.window?.from)
+        assertEquals(7f, requireNotNull(updated.stats).drained, 0f)
+        assertEquals(10 * 60_000L, updated.stats.gapMs)
+        assertNull(BatterySelection.derive(usage(emptyList()), Range.SESSION, true, BatteryVisit(), null).window)
+    }
+
+    @Test fun latestFullUnplugLeavesExplicitSessionsAndOtherRangesIntact() {
+        val samples = listOf(sample(0, 100f), sample(20, 80f, charging = true), sample(40, 100f),
+            sample(60, 75f, charging = true), sample(70, 80f), sample(90, 70f))
+        val data = usage(samples)
+        val view = BatterySelection.derive(data, Range.SESSION, true, BatteryVisit(), null)
+        assertEquals(samples[2].wall, view.window?.from)
+        val selected = BatteryVisit(session = view.sessions.last())
+        val old = BatterySelection.derive(data, Range.SESSION, true, selected, view)
+        assertEquals(samples.first().wall to samples[1].wall, old.interval)
+        assertNull(old.window?.fullCharge)
+        for (range in listOf(Range.DAY, Range.WEEK)) {
+            val normal = BatterySelection.derive(data, range, false, BatteryVisit(), null)
+            assertEquals(normal.window, BatterySelection.derive(data, range, true, BatteryVisit(), view).window)
+        }
+        val period = samples[3].wall to samples[4].wall
+        val custom = BatterySelection.derive(data, Range.SESSION, true, BatteryVisit(period = period), view)
+        assertEquals(period, custom.interval)
+        assertEquals(view.window, custom.window)
+    }
+
+    private fun usage(samples: List<BatterySample>) = UsageData(samples, samples, emptyList(), null, null,
+        monitoring = true, now = samples.lastOrNull()?.wall ?: 0L, battery = null)
 
     private fun history(
         samples: List<BatterySample>,

@@ -276,7 +276,9 @@ internal enum class Range(val label: Int) {
     }
 }
 
-internal data class Window(val from: Long, val to: Long)
+internal enum class FullChargeRange { MATCHED, FALLBACK }
+
+internal data class Window(val from: Long, val to: Long, val fullCharge: FullChargeRange? = null)
 
 internal data class BatteryVisit(
     val id: Long = 0,
@@ -313,10 +315,11 @@ internal object BatterySelection {
                     id to data
                 }
             }.combine(
-                combine(graph.settings.flow(Settings.batteryPeriod), visit, ::Pair),
-            ) { (id, data), (preference, current) ->
+                combine(graph.settings.flow(Settings.batteryPeriod), graph.settings.flow(Settings.batterySinceFullCharge),
+                    visit, ::Triple),
+            ) { (id, data), (preference, sinceFullCharge, current) ->
                 if (id == current.id) {
-                    derive(data, Range.fromPreference(preference), current, prepared).also { prepared = it }
+                    derive(data, Range.fromPreference(preference), sinceFullCharge, current, prepared).also { prepared = it }
                 } else null
             }.flowOn(Dispatchers.Default)
                 .stateIn(graph.scope, SharingStarted.WhileSubscribed(5_000), null)
@@ -324,12 +327,13 @@ internal object BatterySelection {
         }
     }
 
-    private fun derive(d: UsageData, range: Range, visit: BatteryVisit, previous: BatteryView?): BatteryView {
+    internal fun derive(d: UsageData, range: Range, sinceFullCharge: Boolean, visit: BatteryVisit,
+        previous: BatteryView?): BatteryView {
         val sameHistory = previous != null && previous.data.history === d.history
         val segments = if (sameHistory) previous.segments else BatteryHistoryAnalysis.segments(d.history)
         val sessions = if (sameHistory && previous.data.now == d.now) previous.sessions
             else BatteryHistoryAnalysis.sessionsFromSegments(segments, d.now).sortedByDescending { it.start }
-        val window = window(d, range, visit.session?.start, sessions)
+        val window = window(d, range, visit.session?.start, sessions, sinceFullCharge)
         val interval = visit.period ?: window?.let { it.from to it.to }
         val sameInterval = previous != null && previous.interval == interval
         val stats = if (sameHistory && sameInterval) previous.stats
@@ -376,7 +380,7 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
         .collectAsStateWithLifecycle(Settings.batteryPeriod.default)
     val range = Range.fromPreference(preference)
     val visit by BatterySelection.visit.collectAsStateWithLifecycle()
-    var point by rememberSaveable(visit.id, visit.session?.start) { mutableStateOf<Long?>(null) }
+    var point by rememberSaveable(visit.id, visit.session?.start, view?.window?.fullCharge) { mutableStateOf<Long?>(null) }
     val charging = view?.data?.battery?.charging == true
     val liveCharge = visit.session == null && range == Range.SESSION && charging
     val showCharge = visit.chargingSession != null || liveCharge
@@ -793,13 +797,20 @@ private fun sinceReset(d: UsageData): Attribution? {
     return Attribution.between(null, StatsSnapshot.of(live.result, live.at, 0, -1, limit = false))
 }
 
-private fun window(d: UsageData, range: Range, session: Long?, sessions: List<BatteryHistorySession>): Window? {
+private fun window(d: UsageData, range: Range, session: Long?, sessions: List<BatteryHistorySession>,
+    sinceFullCharge: Boolean): Window? {
     val end = maxOf(d.history.lastOrNull()?.wall ?: d.now, d.now)
     sessions.firstOrNull { it.start == session }?.let { return Window(it.start, if (it.ongoing) end else it.end) }
     return when (range) {
         Range.SESSION -> {
             // While plugged in, preserve the discharge leading up to this charge.
-            val start = (sessions.firstOrNull { !it.powered } ?: sessions.firstOrNull())?.start
+            if (sinceFullCharge) {
+                sessions.firstOrNull { it.afterFullCharge }?.let { return Window(it.start, end, FullChargeRange.MATCHED) }
+            }
+            sessions.firstOrNull { !it.powered }?.let {
+                return Window(it.start, end, if (sinceFullCharge) FullChargeRange.FALLBACK else null)
+            }
+            val start = sessions.firstOrNull()?.start
                 ?: (d.live as? BatteryUsage.Load.Ok)?.result?.statsStart?.takeIf { it < end }
             start?.let { Window(it, end) }
         }
@@ -892,7 +903,7 @@ private fun GraphCard(
         last != null -> R.string.battery_unplugged
         else -> null
     }
-    val since = session?.start ?: current?.start?.takeIf {
+    val since = session?.start ?: window?.takeIf { it.fullCharge != null }?.from ?: current?.start?.takeIf {
         view.sessions.size > 1 && (battery == null || battery.powered == current.powered)
     }
     val level = if (session != null && !session.ongoing) session.endLevel else battery?.level ?: last?.level
@@ -910,7 +921,9 @@ private fun GraphCard(
         if (status != null) Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
             Text(stringResource(status), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.End)
             since?.let {
-                Text(stringResource(R.string.range_since, batteryDateTime(ctx, it)), style = MaterialTheme.typography.bodySmall,
+                val label = if (window?.fullCharge == FullChargeRange.MATCHED) R.string.range_since_full_charge
+                    else R.string.range_since
+                Text(stringResource(label, batteryDateTime(ctx, it)), style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, textAlign = TextAlign.End)
             }
         }
@@ -950,6 +963,10 @@ private fun GraphCard(
                 TextButton(onClick = { onSelect(null) }) { Text(stringResource(R.string.clear_selection)) }
             }
         }
+    }
+    if (window?.fullCharge == FullChargeRange.FALLBACK && data?.android != null) {
+        Text(stringResource(R.string.battery_full_charge_missing), style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant)
     }
     if (!waiting) historyStatus(view)?.let {
         Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

@@ -290,6 +290,16 @@ private fun BatteryOptionsTab(visible: Boolean) {
                     })
             }
         }
+        item(R.string.battery_since_full_charge, contentType = "setting") {
+            SwitchSegment(0, 1, stringResource(R.string.battery_since_full_charge), v(Settings.batterySinceFullCharge),
+                { enabled ->
+                    scope.launch {
+                        graph.settings.set(Settings.batterySinceFullCharge, enabled)
+                        if (graph.settings.get(Settings.batteryPeriod) == Range.SESSION.name &&
+                            BatterySelection.visit.value.session == null) BatterySelection.selectPeriod(null)
+                    }
+                }, supporting = stringResource(R.string.battery_since_full_charge_summary))
+        }
         advancedStatsSection(ctx, onSetup = { adbSheet = true })
         section(R.string.reset_stats)
         item(R.string.battery_reset_action, contentType = "setting") {
