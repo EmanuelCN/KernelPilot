@@ -223,7 +223,7 @@ internal fun RecordingPlot(
         if (frameTimes) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (targetBudget != null && reference != null) {
-                    LegendItem("${recordingMeasure(targetBudget, "ms", 2)} · ${recordingNumber(targetFps, if (targetFps == targetFps?.toInt()?.toDouble()) 0 else 2)} FPS",
+                    LegendItem("${recordingMeasure(targetBudget, "ms", 2)} · ${recordingNumber(targetFps, if (targetFps == targetFps.toInt().toDouble()) 0 else 2)} FPS",
                         reference.color, modifier = Modifier.weight(1f))
                 } else Spacer(Modifier.weight(1f))
                 TextButton(onClick = { targetDialog = true }) { Text("Target FPS") }
