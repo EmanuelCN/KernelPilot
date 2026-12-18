@@ -3,8 +3,10 @@ package io.github.kernelpilot.ui.screens
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexJustifyContent
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -58,22 +60,21 @@ internal fun AccentSelection(selected: Accent, dynamic: Boolean, onSelect: (Acce
                 }
                 LauncherIcon(44.dp)
             }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val accents = Accent.entries
-                val capacity = ((maxWidth + Space.xxs) / (SwatchTarget + Space.xxs)).toInt().coerceIn(1, 6)
-                val rowCount = (accents.size + capacity - 1) / capacity
-                val columns = (accents.size + rowCount - 1) / rowCount
-                Column(Modifier.fillMaxWidth().selectableGroup()) {
-                    for (row in accents.chunked(columns)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(Space.xxs, Alignment.CenterHorizontally),
-                        ) {
-                            for (accent in row) {
-                                AccentSwatch(accent, checked = !dynamic && accent == selected) { onSelect(accent) }
-                            }
-                        }
-                    }
+            val accents = Accent.entries
+            FlexBox(
+                Modifier.fillMaxWidth().selectableGroup(),
+                config = {
+                    val width = constraints.maxWidth.toDp()
+                    val capacity = ((width + Space.xxs) / (SwatchTarget + Space.xxs)).toInt().coerceIn(1, 6)
+                    val rows = (accents.size + capacity - 1) / capacity
+                    wrap(FlexWrap.Wrap)
+                    maxItemsInEachLine((accents.size + rows - 1) / rows)
+                    columnGap(Space.xxs)
+                    justifyContent(FlexJustifyContent.Center)
+                },
+            ) {
+                for (accent in accents) {
+                    AccentSwatch(accent, checked = !dynamic && accent == selected) { onSelect(accent) }
                 }
             }
         }

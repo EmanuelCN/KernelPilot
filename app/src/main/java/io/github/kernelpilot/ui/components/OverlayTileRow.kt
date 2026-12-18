@@ -7,10 +7,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlexAlignItems
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexJustifyContent
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -51,42 +52,34 @@ import io.github.kernelpilot.monitor.OverlayTile
 import io.github.kernelpilot.ui.theme.LocalSystemRemovesAnimations
 import io.github.kernelpilot.ui.theme.Space
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OverlaySettingRow(
     icon: ImageVector,
     label: String,
     supporting: String,
-    actionWidth: Dp,
     modifier: Modifier = Modifier,
     action: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val measure = rememberTextMeasurer()
-    val labelWidth = with(LocalDensity.current) {
-        maxOf(measure.measure(label, typography.labelLarge, softWrap = false).size.width,
-            measure.measure(supporting, typography.bodySmall, softWrap = false).size.width).toDp()
-    }
-
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fitsOnOneRow = maxWidth >= 18.dp + Space.s + labelWidth + Space.s + actionWidth
-        FlowRow(
-            modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
-            itemVerticalAlignment = Alignment.CenterVertically,
-            maxItemsInEachRow = if (fitsOnOneRow) 2 else 1,
-        ) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.s),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-                Column {
-                    Text(label, style = typography.labelLarge)
-                    Text(supporting, style = typography.bodySmall, color = colors.onSurfaceVariant)
-                }
+    FlexBox(
+        modifier.fillMaxWidth(),
+        config = {
+            wrap(FlexWrap.Wrap)
+            columnGap(Space.s)
+            alignItems(FlexAlignItems.Center)
+            justifyContent(FlexJustifyContent.End)
+        },
+    ) {
+        Row(Modifier.flex { grow(1f) }, horizontalArrangement = Arrangement.spacedBy(Space.s),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            Column {
+                Text(label, style = typography.labelLarge)
+                Text(supporting, style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
-            action()
         }
+        action()
     }
 }
 
@@ -133,7 +126,6 @@ internal fun OverlayTileRow(overlay: OverlayTile, actionWidth: Dp = overlaySetti
         Icons.Rounded.Widgets,
         stringResource(R.string.overlay_tile_title),
         stringResource(if (added) R.string.overlay_tile_available else overlay.subtitle),
-        actionWidth,
     ) {
         AnimatedContent(
             targetState = added,

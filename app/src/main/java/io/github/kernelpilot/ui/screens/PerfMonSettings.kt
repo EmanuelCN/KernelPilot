@@ -298,7 +298,6 @@ private fun RefreshInterval(value: String, actionWidth: Dp, onClick: () -> Unit)
         Icons.Rounded.Refresh,
         stringResource(R.string.refresh_interval),
         stringResource(R.string.perfmon_shared_interval),
-        actionWidth,
         modifier = Modifier.searchDetail(R.string.refresh_interval),
     ) {
         OverlaySettingButton(actionWidth, onClick) {
