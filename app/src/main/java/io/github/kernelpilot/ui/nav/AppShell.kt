@@ -188,7 +188,8 @@ internal fun AppShell(
     val openingFromBar = remember { mutableStateOf<ToolbarRoute?>(null) }
     val dockBack = remember { mutableStateOf<NavKey?>(null) }
     val density = LocalDensity.current
-    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val ime = WindowInsets.ime
+    val keyboard = remember(ime, density) { computedStateOf { ime.getBottom(density) > 0 } }.value
     val navigationBlockers = remember { mutableIntStateOf(0) }
     // The IME covers the dock. Keep it composed at its normal window position throughout.
     val hideFloatingNavigation = navigationBlockers.intValue > 0
