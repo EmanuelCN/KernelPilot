@@ -74,7 +74,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -219,7 +219,8 @@ private class ToolbarAnchorNode(var anchor: ToolbarAnchor) : Modifier.Node() {
 internal val AnchoredDraggableState<NavigationExpansion>.expansion: Float
     get() {
         val distance = -anchors.positionOf(NavigationExpansion.Expanded)
-        return if (distance > 0f && offset.isFinite()) (-offset / distance).coerceIn(0f, 1f) else 0f
+        val position = offset
+        return if (distance > 0f && position.isFinite()) (-position / distance).coerceIn(0f, 1f) else 0f
     }
 
 @Composable
@@ -247,13 +248,13 @@ internal fun FloatingNavigation(
     val appearance = LocalThemeAppearance.current
     val reduced = LocalReducedMotion.current
     val predictiveBack = LocalPredictiveBack.current
-    val visible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
+    val visible = remember(panel) { computedStateOf { panel.expansion > 0f } }.value
     val moving by remember(panel) {
-        derivedStateOf { panel.isAnimationRunning || panel.expansion.let { it > 0f && it < 1f } }
+        computedStateOf { panel.isAnimationRunning || panel.expansion.let { it > 0f && it < 1f } }
     }
     val expanded = panel.targetValue == NavigationExpansion.Expanded
     // Expose destinations to accessibility once their touch targets are nearly in place.
-    val menuReady by remember(panel) { derivedStateOf { panel.expansion >= 0.92f } }
+    val menuReady = remember(panel) { computedStateOf { panel.expansion >= 0.92f } }.value
     val menuLabel = stringResource(R.string.open_navigation)
     val closeLabel = stringResource(R.string.close_navigation)
     val close: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, panelSpec) } }

@@ -43,7 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -255,13 +255,13 @@ fun DashboardScreen() {
     // their last readings through the handoff and resume telemetry once Dashboard settles.
     val kernelVersion = graph.kernelVersion.collectAsStateWithLifecycle()
     val facts = graph.dashboard.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-    val governor by remember(facts) { derivedStateOf { facts.value.governor } }
-    val graphics by remember(facts) { derivedStateOf { facts.value.gl } }
-    val batteryFacts by remember(facts) { derivedStateOf { facts.value.battery } }
+    val governor by remember(facts) { computedStateOf { facts.value.governor } }
+    val graphics by remember(facts) { computedStateOf { facts.value.gl } }
+    val batteryFacts by remember(facts) { computedStateOf { facts.value.battery } }
     val busNodes by produceState(graph.monitor.cachedBusNodes(), root) { value = graph.monitor.busNodes() }
     val interconnect = busNodes?.takeIf { it.hasReadings }
     val ufs = samples.ufs.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
-    val hasUfs by remember(ufs) { derivedStateOf { !ufs.value.isNullOrEmpty() } }
+    val hasUfs by remember(ufs) { computedStateOf { !ufs.value.isNullOrEmpty() } }
     val batteryFahrenheit by remember { graph.settings.flow(Settings.batteryFahrenheit) }
         .collectAsStateWithLifecycle(
             initialValue = graph.settingsSnapshot.value?.get(Settings.batteryFahrenheit.key)

@@ -68,6 +68,7 @@ import io.github.kernelpilot.monitor.ProcessTermination
 import io.github.kernelpilot.monitor.ProcessSample
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.structuralEqualityPolicy
@@ -910,10 +911,10 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
     val graphics = app.monitor.gpu.collectReading()
     val topology by produceState(app.cachedTopology(), app) { value = app.topology() }
     val root by app.priv.state.collectAsStateWithLifecycle()
-    val ready by remember(cpu, graphics) { derivedStateOf { cpu.value != null || graphics.value != null } }
+    val ready by remember(cpu, graphics) { computedStateOf { cpu.value != null || graphics.value != null } }
     if (!ready) { Loading(); return }
     val window = windowMs(30)
-    val hasGpu by remember(graphics) { derivedStateOf { graphics.value?.value != null } }
+    val hasGpu by remember(graphics) { computedStateOf { graphics.value?.value != null } }
     val usage = stringResource(R.string.usage)
     val frequency = stringResource(R.string.frequency)
     val clockColor = AppTheme.ext.chartAlternate

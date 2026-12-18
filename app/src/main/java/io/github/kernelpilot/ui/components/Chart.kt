@@ -23,7 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,7 +151,9 @@ internal fun LineChart(
         history.samples = snapshots
     }
     val scroll = if (previous != null) remember(window, previous) { Animatable(0f) } else null
-    val inspecting by remember(sharedCursor) { derivedStateOf { cursorX != null || sharedCursor?.value != null } }
+    val inspecting = remember(sharedCursor) {
+        computedStateOf { cursorX != null || sharedCursor?.value != null }
+    }.value
     if (previous != null && scroll != null) LaunchedEffect(scroll, inspecting, sampleAnimationMs) {
         if (inspecting) scroll.snapTo(1f)
         else {

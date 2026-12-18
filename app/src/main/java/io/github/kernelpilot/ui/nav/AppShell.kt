@@ -27,6 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -179,7 +180,7 @@ internal fun AppShell(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val panel = remember { AnchoredDraggableState(NavigationExpansion.Collapsed) }
-    val panelVisible by remember(panel) { derivedStateOf { panel.expansion > 0f } }
+    val panelVisible by remember(panel) { computedStateOf { panel.expansion > 0f } }
     val m = motion
     val panelSpec = navigationPanelSpec(LocalSystemRemovesAnimations.current)
     val closePanel: () -> Unit = { scope.launch { panel.animateTo(NavigationExpansion.Collapsed, panelSpec) } }
