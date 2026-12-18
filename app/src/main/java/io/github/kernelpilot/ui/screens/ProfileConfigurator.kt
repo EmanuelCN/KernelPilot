@@ -67,8 +67,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -405,7 +405,7 @@ internal fun ProfileExpandable(
 ) {
     val motion = MaterialTheme.motionScheme
     val reduced = LocalReducedMotion.current
-    val angle by animateFloatAsState(if (expanded) 180f else 0f, if (reduced) snap() else motion.fastSpatialSpec(),
+    val angle = animateFloatAsState(if (expanded) 180f else 0f, if (reduced) snap() else motion.fastSpatialSpec(),
         label = "Profile expansion arrow")
     val state = stringResource(if (expanded) R.string.profile_expanded else R.string.profile_collapsed)
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer,
@@ -422,7 +422,7 @@ internal fun ProfileExpandable(
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                     if (context != null) Text(context, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Icon(Icons.Rounded.ExpandMore, null, Modifier.size(19.dp).rotate(angle), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Rounded.ExpandMore, null, Modifier.size(19.dp).graphicsLayer { rotationZ = angle.value }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (!expanded) summary?.invoke()
             }

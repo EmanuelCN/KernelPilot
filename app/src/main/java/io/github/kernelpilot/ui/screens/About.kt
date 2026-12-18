@@ -49,7 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -302,12 +302,12 @@ private fun DeviceMetric(label: String, value: String, modifier: Modifier, detai
 @Composable
 private fun AboutDisclosure(index: Int, title: Int, summary: Int, icon: ImageVector, content: @Composable () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val angle by animateFloatAsState(if (expanded) 180f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "Disclosure")
+    val angle = animateFloatAsState(if (expanded) 180f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "Disclosure")
     val state = stringResource(if (expanded) R.string.about_expanded else R.string.about_collapsed)
     Column {
         Segment(index, 2, stringResource(title), supporting = stringResource(summary),
             leading = { Icon(icon, null) },
-            trailing = { Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp).rotate(angle)) },
+            trailing = { Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp).graphicsLayer { rotationZ = angle.value }) },
             onClick = { expanded = !expanded }, modifier = Modifier.semantics { stateDescription = state })
         CapturedAnimatedVisibility(expanded, enter = motion.enterExpand(Alignment.Top), exit = motion.exitCollapse(Alignment.Top)) {
             Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)
