@@ -11,12 +11,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -71,7 +70,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -510,27 +508,24 @@ private enum class CoreState(val value: String?, val label: Int, val icon: Image
 
 @Composable
 private fun CoreGrid(cpus: List<Int>, controls: Map<Int, Tunable>, overrides: Map<String, String>, onPick: (String, String?) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
-        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val cell = 74.dp * fontScale
-        val columns = ((maxWidth + Space.xs) / (cell + Space.xs)).toInt().coerceIn(1, 4)
-        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            cpus.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    row.forEach { cpu ->
-                        val control = controls[cpu]
-                        val value = control?.spec?.id?.let(overrides::get)
-                        val state = when (value) {
-                            "0", "N" -> CoreState.OFFLINE
-                            "1", "Y" -> CoreState.ONLINE
-                            else -> CoreState.DEFAULT
-                        }
-                        CoreTile(cpu, state, control != null, Modifier.weight(1f)) {
-                            if (control != null) onPick(control.spec.id, state.next.value)
-                        }
-                    }
-                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                }
+    Grid(
+        config = {
+            val cell = 74.dp * fontScale.coerceAtLeast(1f)
+            val columns = ((constraints.maxWidth.toDp() + Space.xs) / (cell + Space.xs)).toInt().coerceIn(1, 4)
+            repeat(columns) { column(1.fr) }
+            gap(Space.xs)
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+    ) {
+        for (cpu in cpus) {
+            val control = controls[cpu]
+            val state = when (control?.spec?.id?.let(overrides::get)) {
+                "0", "N" -> CoreState.OFFLINE
+                "1", "Y" -> CoreState.ONLINE
+                else -> CoreState.DEFAULT
+            }
+            CoreTile(cpu, state, control != null, Modifier.fillMaxWidth()) {
+                if (control != null) onPick(control.spec.id, state.next.value)
             }
         }
     }
