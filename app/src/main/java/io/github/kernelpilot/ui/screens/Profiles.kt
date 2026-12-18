@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Add
@@ -49,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -82,6 +85,7 @@ import io.github.kernelpilot.profiles.PerAppService
 import io.github.kernelpilot.profiles.ProfileControls
 import io.github.kernelpilot.profiles.SpecialSettings
 import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.keepFirstCharacters
 import io.github.kernelpilot.ui.components.AppSwitch
 import io.github.kernelpilot.ui.components.ExpressiveTabs
 import io.github.kernelpilot.ui.components.LocalNav
@@ -209,12 +213,12 @@ private fun ApplyTab(model: ProfileAppsModel) {
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val resources = LocalResources.current
-    var query by rememberSaveable { mutableStateOf("") }
+    val query = rememberTextFieldState()
     var filter by rememberSaveable { mutableStateOf(AssignmentFilter.ALL) }
     var picking by remember { mutableStateOf<ProfileApp?>(null) }
     val apps by model.apps.collectAsStateWithLifecycle()
-    val shown = remember(apps, query, filter, cfg.assignments) {
-        val search = query.trim()
+    val search = remember(query) { computedStateOf { query.text.toString().trim() } }.value
+    val shown = remember(apps, search, filter, cfg.assignments) {
         apps.orEmpty().filter {
             filter.includes(it.pkg in cfg.assignments) &&
                 (search.isEmpty() || it.label.contains(search, ignoreCase = true) || it.pkg.contains(search, ignoreCase = true))
@@ -228,8 +232,8 @@ private fun ApplyTab(model: ProfileAppsModel) {
             SubmenuHeading(stringResource(R.string.profile_assign_title), stringResource(R.string.profile_assigned_count, cfg.assignments.size))
         }
         item("search") {
-            TextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
-                singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+            TextField(query, Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+                lineLimits = TextFieldLineLimits.SingleLine, shape = MaterialTheme.shapes.extraLarge,
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 placeholder = { Text(stringResource(R.string.search_apps)) },
                 colors = TextFieldDefaults.colors(
@@ -311,7 +315,6 @@ private fun EditorTab(onCreate: () -> Unit) {
     val assigned = remember(cfg.assignments) { cfg.assignments.values.groupingBy { it }.eachCount() }
     var action by rememberSaveable { mutableStateOf<ProfileAction?>(null) }
     var target by rememberSaveable { mutableStateOf<String?>(null) }
-    var input by rememberSaveable { mutableStateOf("") }
     val bottom = LocalToolbarClearance.current + Space.l
     SearchLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.s, bottom = bottom)) {
         item("heading") {
@@ -321,8 +324,6 @@ private fun EditorTab(onCreate: () -> Unit) {
         itemsIndexed(cfg.profiles, key = { _, profile -> profile.name }, contentType = { _, _ -> "profile" }) { _, profile ->
             SavedProfileCard(profile, assigned[profile.name] ?: 0, onOpen = { navigate(ProfileEditor(profile.name)) }) {
                 target = profile.name
-                input = if (it == ProfileAction.DUPLICATE)
-                    resources.getString(R.string.profile_copy_name, profile.name.take(PROFILE_NAME_LIMIT - 8)) else profile.name
                 action = it
             }
         }
@@ -337,14 +338,18 @@ private fun EditorTab(onCreate: () -> Unit) {
     val source = target
     if (operation != null && source != null) {
         val deleting = operation == ProfileAction.DELETE
-        val name = input.trim()
+        val initialName = if (operation == ProfileAction.DUPLICATE)
+            resources.getString(R.string.profile_copy_name, source.take(PROFILE_NAME_LIMIT - 8)) else source
+        val input = rememberTextFieldState(initialName)
+        val name = input.text.toString().trim()
         val conflict = !deleting && cfg.profiles.any { it.name == name && !(operation == ProfileAction.RENAME && it.name == source) }
         AppDialog(
             onDismissRequest = { action = null },
             title = { Text(stringResource(operation.label)) },
             text = {
                 if (deleting) Text(stringResource(R.string.profile_delete_confirmation, source))
-                else OutlinedTextField(input, { input = it.take(PROFILE_NAME_LIMIT) }, singleLine = true,
+                else OutlinedTextField(input, lineLimits = TextFieldLineLimits.SingleLine,
+                    inputTransformation = remember { keepFirstCharacters(PROFILE_NAME_LIMIT) },
                     label = { Text(stringResource(R.string.profile_name)) }, isError = conflict,
                     supportingText = if (conflict) ({ Text(stringResource(R.string.profile_name_taken)) }) else null)
             },

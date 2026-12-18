@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -513,10 +514,13 @@ fun BackupsScreen() {
         )
     }
     renaming?.let { backup ->
-        var name by rememberSaveable(backup.dir.name) { mutableStateOf(backup.set.name) }
+        val nameField = rememberSaveable(backup.dir.name, saver = TextFieldState.Saver) {
+            TextFieldState(backup.set.name)
+        }
+        val name = nameField.text.toString()
         AppDialog(
             onDismissRequest = { renaming = null }, title = { Text(stringResource(R.string.tool_rename)) },
-            text = { ToolNameField(name, { name = it }, stringResource(R.string.backup_name)) },
+            text = { ToolNameField(nameField, stringResource(R.string.backup_name)) },
             confirmButton = {
                 Button(enabled = !busy && validBackupName(name) && name.trim() != backup.set.name, onClick = {
                     vm.rename(backup, name.trim(), ::say)

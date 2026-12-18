@@ -30,6 +30,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BatterySaver
@@ -59,6 +62,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.computedStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +100,7 @@ import io.github.kernelpilot.kernel.migrateSaved
 import io.github.kernelpilot.profiles.ProfileControls
 import io.github.kernelpilot.profiles.SpecialSettings
 import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.keepFirstCharacters
 import io.github.kernelpilot.ui.components.AppSheet
 import io.github.kernelpilot.ui.components.LocalSnackbar
 import io.github.kernelpilot.ui.components.ResolvedText
@@ -124,7 +130,7 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
     private val saved = graph.profiles.value.profiles.firstOrNull { it.name == original }
     val reviewRequired = saved?.reviewRequired == true
     val imported = saved?.imported == true
-    val name = MutableStateFlow(saved?.name.orEmpty())
+    val name = TextFieldState(saved?.name.orEmpty())
     val kernel = MutableStateFlow(saved?.kernel.orEmpty())
     val special = MutableStateFlow(saved?.special ?: SpecialParams())
     val current = MutableStateFlow<SpecialParams?>(null)
@@ -171,14 +177,14 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
     }
 
     suspend fun save(): Boolean {
-        val profile = AppProfile(name.value.trim(), kernel.value, special.value, imported = saved?.imported == true)
+        val profile = AppProfile(name.text.toString().trim(), kernel.value, special.value, imported = saved?.imported == true)
         var accepted = false
         graph.profiles.update { before ->
             before.saveProfile(profile, original).also { accepted = it !== before }
         }
         if (!accepted) return false
         if (original == null) {
-            name.value = ""
+            name.clearText()
             kernel.value = emptyMap()
             special.value = SpecialParams()
         }
@@ -190,7 +196,6 @@ internal class ProfileEditorModel(val original: String?) : ViewModel() {
 internal fun ProfileConfigurator(
     model: ProfileEditorModel, listState: LazyListState = rememberLazyListState(), onSaved: () -> Unit,
 ) {
-    val name by model.name.collectAsStateWithLifecycle()
     val kernel by model.kernel.collectAsStateWithLifecycle()
     val special by model.special.collectAsStateWithLifecycle()
     val current by model.current.collectAsStateWithLifecycle()
@@ -204,7 +209,14 @@ internal fun ProfileConfigurator(
     var saving by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf<ProfilePicker?>(null) }
     var expanded by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
-    val conflict = cfg.profiles.any { it.name == name.trim() && it.name != model.original }
+    val profiles = cfg.profiles
+    val conflict by remember(model, profiles) {
+        derivedStateOf {
+            val name = model.name.text.toString().trim()
+            profiles.any { it.name == name && it.name != model.original }
+        }
+    }
+    val hasName by remember(model) { computedStateOf { model.name.text.isNotBlank() } }
     val overrides = kernel.size + SpecialSettings.fields(special).size
     val settings = deviceSettings(special, current, display)
     val hw = hardware
@@ -240,8 +252,9 @@ internal fun ProfileConfigurator(
                 )
             }
             item("name") {
-                TextField(name, { model.name.value = it.take(PROFILE_NAME_LIMIT) },
-                    Modifier.fillMaxWidth().padding(horizontal = Space.gutter), singleLine = true,
+                TextField(model.name, Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    inputTransformation = remember { keepFirstCharacters(PROFILE_NAME_LIMIT) },
                     label = { Text(stringResource(R.string.profile_name)) }, isError = conflict,
                     supportingText = if (conflict) ({ Text(stringResource(R.string.profile_name_taken)) }) else null,
                     shape = MaterialTheme.shapes.large,
@@ -306,7 +319,7 @@ internal fun ProfileConfigurator(
             }
         }
         val save = stringResource(R.string.profile_save)
-        if (name.isNotBlank() && !conflict) {
+        if (hasName && !conflict) {
             ExtendedFloatingActionButton(onClick = {
                 if (!saving) {
                     saving = true
@@ -584,12 +597,15 @@ private fun KernelProfilePicker(t: Tunable, saved: String?, onPick: (String?) ->
     if (choices.isNotEmpty() || t.spec.kind in listOf(ValueKind.CHOICE, ValueKind.BRACKET)) {
         ChoiceSheet(title, listOf(null) + choices, current, { it?.let(t::displayChoice) ?: inherit }, onPick, onDismiss)
     } else {
-        var input by rememberSaveable(t.spec.id) { mutableStateOf(current ?: t.value.orEmpty()) }
+        val field = rememberSaveable(t.spec.id, saver = TextFieldState.Saver) {
+            TextFieldState(current ?: t.value.orEmpty())
+        }
+        val input = field.text.toString()
         val valid = graph.tunables.validate(t, input) == Validation.Ok
         val numeric = t.spec.kind in listOf(ValueKind.FREQ, ValueKind.INT, ValueKind.KIB, ValueKind.BYTES, ValueKind.MS, ValueKind.NS)
         AppDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
             Column {
-                OutlinedTextField(input, { input = it }, singleLine = true,
+                OutlinedTextField(field, lineLimits = TextFieldLineLimits.SingleLine,
                     keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text),
                     supportingText = { Text(t.spec.note ?: stringResource(R.string.profile_system_value, t.display)) })
                 if (saved != null) TextButton(onClick = { onPick(null); onDismiss() }) { Text(inherit) }

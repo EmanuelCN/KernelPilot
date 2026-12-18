@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -117,7 +119,10 @@ internal fun ScriptTileSheet(
     var script by rememberSaveable(slot, initialScript) { mutableStateOf(initialScript) }
     var offScript by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.offScript) }
     var toggleMode by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.offScript != null) }
-    var name by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.name ?: initialScript.removeSuffix(".sh")) }
+    val nameField = rememberSaveable(slot, initialScript, saver = TextFieldState.Saver) {
+        TextFieldState(existing?.name ?: initialScript.removeSuffix(".sh"))
+    }
+    val name = nameField.text.toString()
     var icon by rememberSaveable(slot, initialScript) { mutableStateOf(existing?.icon ?: ScriptTileIcon.TERMINAL) }
     var pickerLabel by rememberSaveable { mutableStateOf<Int?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -144,7 +149,7 @@ internal fun ScriptTileSheet(
                             if (pickingOff) {
                                 offScript = file
                             } else {
-                                if (name == script.removeSuffix(".sh")) name = file.removeSuffix(".sh")
+                                if (name == script.removeSuffix(".sh")) nameField.setTextAndPlaceCursorAtEnd(file.removeSuffix(".sh"))
                                 script = file
                             }
                             pickerLabel = null
@@ -178,7 +183,7 @@ internal fun ScriptTileSheet(
                 if (existing?.reviewRequired == true) {
                     Text(stringResource(R.string.script_tile_review_note), style = MaterialTheme.typography.bodySmall)
                 }
-                ToolNameField(name, { name = it }, stringResource(R.string.script_tile_name),
+                ToolNameField(nameField, stringResource(R.string.script_tile_name),
                     name.isNotEmpty() && !ScriptTileConfig.validName(name.trim()))
 
                 Text(stringResource(R.string.script_tile_icon), style = MaterialTheme.typography.labelMedium)

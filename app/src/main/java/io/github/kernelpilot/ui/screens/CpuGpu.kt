@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
@@ -39,6 +41,7 @@ import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.Cpu
 import io.github.kernelpilot.ui.TunablesViewModel
 import io.github.kernelpilot.ui.components.AppDialog
+import io.github.kernelpilot.ui.components.keepFirstCharacters
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.CenterEmptyListItem
 import io.github.kernelpilot.ui.components.LocalSnackbar
@@ -131,10 +134,9 @@ fun GovernorProfilesScreen() {
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     var naming by rememberSaveable { mutableStateOf(false) }
-    var name by rememberSaveable { mutableStateOf("") }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     SubmenuScaffold(floatingActionButton = {
-        ExtendedFloatingActionButton(onClick = { name = ""; naming = true }, icon = { Icon(Icons.Rounded.Add, null) }, text = { Text(stringResource(R.string.save_current)) })
+        ExtendedFloatingActionButton(onClick = { naming = true }, icon = { Icon(Icons.Rounded.Add, null) }, text = { Text(stringResource(R.string.save_current)) })
     }) { pad ->
         val list = profiles.profiles.entries.toList()
         SearchLazyColumn(Modifier.fillMaxSize(),
@@ -157,24 +159,31 @@ fun GovernorProfilesScreen() {
             }
         }
     }
-    if (naming) AppDialog(
-        onDismissRequest = { naming = false }, title = { Text(stringResource(R.string.save_current)) },
-        text = { OutlinedTextField(name, { name = it.take(40) }, singleLine = true, label = { Text(stringResource(R.string.name)) }) },
-        confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = {
-                naming = false
-                scope.launch {
-                    val t = graph.topology()
-                    val specs = t.clusters.flatMap { c -> Cpu.freqSpecs(c).filter { it.id.endsWith(".gov") } + Cpu.governorSpecs(graph.io, c) }
-                    val values = graph.tunables.load(specs).mapNotNull { tt -> tt.value?.let { tt.spec.id to it } }.toMap()
-                    graph.governorProfiles.update {
-                        it.copy(profiles = it.profiles + (name.trim() to values), imported = it.imported - name.trim())
+    if (naming) {
+        val field = rememberTextFieldState()
+        val name = field.text.toString().trim()
+        AppDialog(
+            onDismissRequest = { naming = false }, title = { Text(stringResource(R.string.save_current)) },
+            text = {
+                OutlinedTextField(field, lineLimits = TextFieldLineLimits.SingleLine,
+                    inputTransformation = remember { keepFirstCharacters(40) }, label = { Text(stringResource(R.string.name)) })
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    naming = false
+                    scope.launch {
+                        val t = graph.topology()
+                        val specs = t.clusters.flatMap { c -> Cpu.freqSpecs(c).filter { it.id.endsWith(".gov") } + Cpu.governorSpecs(graph.io, c) }
+                        val values = graph.tunables.load(specs).mapNotNull { tt -> tt.value?.let { tt.spec.id to it } }.toMap()
+                        graph.governorProfiles.update {
+                            it.copy(profiles = it.profiles + (name to values), imported = it.imported - name)
+                        }
                     }
-                }
-            }) { Text(stringResource(R.string.save)) }
-        },
-        dismissButton = { TextButton(onClick = { naming = false }) { Text(stringResource(R.string.cancel)) } },
-    )
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     deleting?.let { n ->
         AppDialog(onDismissRequest = { deleting = null }, title = { Text(stringResource(R.string.delete_confirm, n)) },
             confirmButton = { TextButton(onClick = { scope.launch { graph.governorProfiles.update { it.copy(profiles = it.profiles - n, imported = it.imported - n) } }; deleting = null }) { Text(stringResource(R.string.delete)) } },

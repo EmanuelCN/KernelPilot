@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenu
@@ -44,10 +46,10 @@ internal fun ToolSectionHeading(title: String, modifier: Modifier = Modifier, tr
 }
 
 @Composable
-internal fun ToolNameField(name: String, onChange: (String) -> Unit, label: String, isError: Boolean = false) {
+internal fun ToolNameField(name: TextFieldState, label: String, isError: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     TextField(
-        value = name, onValueChange = onChange, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        state = name, modifier = Modifier.fillMaxWidth(), lineLimits = TextFieldLineLimits.SingleLine,
         label = { Text(label) }, isError = isError, shape = MaterialTheme.shapes.large,
         colors = TextFieldDefaults.colors(
             focusedContainerColor = colors.surfaceContainerHigh,

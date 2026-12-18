@@ -14,6 +14,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,11 +35,9 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -188,11 +189,12 @@ private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: Strin
     val original by produceState<String?>(null, t.spec.id, t.spec.path, t.value) {
         value = graph.originalValue(t.spec, t.value)
     }
-    var text by rememberSaveable(t.spec.id, t.spec.path) {
-        mutableStateOf(initialText ?: if (t.spec.kind == ValueKind.BYTES) {
+    val field = rememberSaveable(t.spec.id, t.spec.path, saver = TextFieldState.Saver) {
+        TextFieldState(initialText ?: if (t.spec.kind == ValueKind.BYTES) {
             t.value?.toLongOrNull()?.let { "${it / 1_048_576}M" }.orEmpty()
         } else t.value.orEmpty())
     }
+    val text = field.text.toString()
     val numeric = t.spec.kind in setOf(ValueKind.INT, ValueKind.FREQ, ValueKind.KIB, ValueKind.MS, ValueKind.NS)
     val signed = t.spec.range?.first?.let { it < 0 } == true
     val value = if (t.spec.kind == ValueKind.BYTES) Parse.sizeBytes(text)?.toString() ?: "" else text.trim()
@@ -200,7 +202,7 @@ private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: Strin
     val error = (validation as? Validation.Invalid)?.reason
     Column(Modifier.padding(horizontal = Space.xl, vertical = Space.m)) {
         OutlinedTextField(
-            value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            state = field, lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.new_value)) },
             supportingText = if (pairedButtons && error == null) null else { {
                 Text(error ?: when {
@@ -212,7 +214,7 @@ private fun TextEditor(t: Tunable, onApply: (String) -> Unit, initialText: Strin
             isError = error != null && text.isNotEmpty(),
             keyboardOptions = KeyboardOptions(keyboardType = if (numeric && !signed) KeyboardType.Number else KeyboardType.Ascii, imeAction = ImeAction.Done),
         )
-        val reset = { text = original.orEmpty() }
+        val reset = { field.setTextAndPlaceCursorAtEnd(original.orEmpty()) }
         val apply = { onApply(value) }
         if (pairedButtons) {
             Row(Modifier.fillMaxWidth().padding(top = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {

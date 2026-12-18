@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,6 +38,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -84,21 +89,25 @@ fun SchemaGeneratorScreen() {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
-    var name by rememberSaveable { mutableStateOf("") }
-    var version by rememberSaveable { mutableStateOf("") }
-    var url by rememberSaveable { mutableStateOf("") }
-    var sha by rememberSaveable { mutableStateOf("") }
+    val name = rememberTextFieldState()
+    val version = rememberTextFieldState()
+    val url = rememberTextFieldState()
+    val sha = rememberTextFieldState()
     var type by rememberSaveable { mutableStateOf("ak3") }
     var partition by rememberSaveable { mutableStateOf(KernelUpdates.imagePartitions.first()) }
-    var changelog by rememberSaveable { mutableStateOf("") }
-    var configUrl by rememberSaveable { mutableStateOf("") }
+    val changelog = rememberTextFieldState()
+    val configUrl = rememberTextFieldState()
     var hashing by remember { mutableStateOf(false) }
-    var hashError by remember { mutableStateOf<String?>(null) }
+    val shaText = sha.text.toString()
+    var hashError by remember(shaText) { mutableStateOf<String?>(null) }
     val date = rememberSaveable { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     val cfg = KernelConfigFile(
-        configUrl = configUrl.trim().ifBlank { null },
-        kernel = KernelSource(name.trim(), version.trim(), url.trim(), sha.trim().ifBlank { null }, type,
-            partition.takeIf { type == "image" }, changelog.trim().ifBlank { null }, date),
+        configUrl = configUrl.text.toString().trim().ifBlank { null },
+        kernel = KernelSource(
+            name.text.toString().trim(), version.text.toString().trim(), url.text.toString().trim(),
+            shaText.trim().ifBlank { null }, type, partition.takeIf { type == "image" },
+            changelog.text.toString().trim().ifBlank { null }, date,
+        ),
     )
     val urlValid = isCompleteHttpsUrl(cfg.kernel.url)
     val configUrlValid = cfg.configUrl == null || isCompleteHttpsUrl(cfg.configUrl)
@@ -136,7 +145,7 @@ fun SchemaGeneratorScreen() {
             hashError = null
             scope.launch {
                 try {
-                    sha = withContext(Dispatchers.IO) {
+                    val checksum = withContext(Dispatchers.IO) {
                         val md = MessageDigest.getInstance("SHA-256")
                         val stream = ctx.contentResolver.openInputStream(uri) ?: error("No input stream")
                         stream.use { input ->
@@ -150,6 +159,7 @@ fun SchemaGeneratorScreen() {
                         }
                         md.digest().hex()
                     }
+                    sha.setTextAndPlaceCursorAtEnd(checksum)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -171,12 +181,12 @@ fun SchemaGeneratorScreen() {
         FlashSection(R.string.flash_kernel_information)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val nameField: @Composable (Modifier) -> Unit = { modifier ->
-                ConfigInput(name, { name = it }, R.string.kernel_name, modifier,
-                    error = R.string.flash_required_field.takeIf { name.isBlank() })
+                ConfigInput(name, R.string.kernel_name, modifier,
+                    error = R.string.flash_required_field.takeIf { name.text.isBlank() })
             }
             val versionField: @Composable (Modifier) -> Unit = { modifier ->
-                ConfigInput(version, { version = it }, R.string.kernel_version_field, modifier,
-                    error = R.string.flash_required_field.takeIf { version.isBlank() })
+                ConfigInput(version, R.string.kernel_version_field, modifier,
+                    error = R.string.flash_required_field.takeIf { version.text.isBlank() })
             }
             if (maxWidth < 320.dp || LocalDensity.current.fontScale > 1.3f) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -191,9 +201,9 @@ fun SchemaGeneratorScreen() {
         Text(stringResource(R.string.kernel_version_hint), Modifier.padding(horizontal = Space.xs),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlashSection(R.string.package_type)
-        ConfigInput(url, { url = it }, R.string.download_url,
+        ConfigInput(url, R.string.download_url,
             error = R.string.flash_https_error.takeUnless { urlValid }, keyboardType = KeyboardType.Uri, mono = true)
-        ConfigInput(sha, { sha = it; hashError = null }, R.string.flash_sha256_optional,
+        ConfigInput(sha, R.string.flash_sha256_optional,
             error = R.string.flash_sha256_error.takeUnless { checksumValid }, mono = true, enabled = !hashing)
         FilledTonalButton(onClick = { hashPicker.launch(arrayOf("*/*")) }, enabled = !hashing) {
             Text(stringResource(R.string.flash_calculate_sha256))
@@ -222,8 +232,8 @@ fun SchemaGeneratorScreen() {
             }
         }
         FlashSection(R.string.flash_update_sources)
-        ConfigInput(changelog, { changelog = it }, R.string.changelog_url, keyboardType = KeyboardType.Uri, mono = true)
-        ConfigInput(configUrl, { configUrl = it }, R.string.config_url,
+        ConfigInput(changelog, R.string.changelog_url, keyboardType = KeyboardType.Uri, mono = true)
+        ConfigInput(configUrl, R.string.config_url,
             error = R.string.flash_https_error.takeUnless { configUrlValid }, keyboardType = KeyboardType.Uri, mono = true)
         if (current?.tooLarge == true) Text(stringResource(R.string.flash_config_too_large, KernelUpdates.CONFIG_LIMIT_BYTES / 1024),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -235,14 +245,16 @@ private fun isCompleteHttpsUrl(value: String): Boolean =
     KernelUpdates.isHttps(value) && !value.toUri().host.isNullOrBlank()
 
 @Composable
-private fun ConfigInput(value: String, onChange: (String) -> Unit, @StringRes label: Int, modifier: Modifier = Modifier,
+private fun ConfigInput(state: TextFieldState, @StringRes label: Int, modifier: Modifier = Modifier,
     @StringRes error: Int? = null, keyboardType: KeyboardType = KeyboardType.Text, mono: Boolean = false, enabled: Boolean = true) {
     var edited by rememberSaveable { mutableStateOf(false) }
-    val issue = error.takeIf { edited }
+    val hasText = state.text.isNotEmpty()
+    if (!edited && hasText) SideEffect { edited = true }
+    val issue = error.takeIf { edited || hasText }
     val colors = MaterialTheme.colorScheme
     TextField(
-        value = value, onValueChange = { edited = true; onChange(it) }, modifier = modifier.fillMaxWidth(),
-        label = { Text(stringResource(label)) }, singleLine = true, enabled = enabled,
+        state = state, modifier = modifier.fillMaxWidth(),
+        label = { Text(stringResource(label)) }, lineLimits = TextFieldLineLimits.SingleLine, enabled = enabled,
         shape = MaterialTheme.shapes.medium,
         textStyle = if (mono) AppTheme.ext.monoSmall else MaterialTheme.typography.bodyMedium,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType), isError = issue != null,

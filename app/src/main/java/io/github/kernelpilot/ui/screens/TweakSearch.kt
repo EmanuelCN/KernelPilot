@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Icon
@@ -16,12 +17,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -76,6 +79,7 @@ import io.github.kernelpilot.R
 import io.github.kernelpilot.graph
 import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.FilledSearchField
+import io.github.kernelpilot.ui.components.keepFirstCharacters
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.theme.Space
@@ -90,6 +94,7 @@ import io.github.kernelpilot.ui.search.searchNormalize
 import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.motion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 private data class SearchRequest(val query: String, val category: SearchCategory?, val index: SearchSnapshot)
@@ -108,27 +113,34 @@ internal fun TweakSearchScreen(onResult: (SearchLanding) -> Unit) {
     val propertyEditor = graph.propertyEditor
     LaunchedEffect(propertyEditor) { propertyEditor.refresh(onlyIfEmpty = true) }
     val index by graph.search.index.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
+    val query = rememberTextFieldState()
     var selected by rememberSaveable { mutableStateOf<SearchCategory?>(null) }
-    val searching = query.isNotBlank() || selected != null
+    val hasQuery by remember(query) { computedStateOf { query.text.isNotBlank() } }
+    val searching = hasQuery || selected != null
     val resultsList = rememberLazyListState()
     val browseList = rememberLazyListState()
     val model = viewModel { SearchModel() }
-    val request = remember(query, selected, index) { SearchRequest(query, selected, index) }
-    val results by produceState(model.lastResults?.takeIf { it.request == request }, request) {
-        if (!searching) return@produceState
-        val current = model.lastResults?.takeIf { it.request == request } ?: withContext(Dispatchers.Default) {
-            SearchResults(request, searchNormalize(request.query).split(' ').filter(String::isNotEmpty).distinct(),
-                searchEntries(request.index.entries, request.query, request.category))
+    val results by produceState(model.lastResults, query, model, resultsList) {
+        snapshotFlow { SearchRequest(query.text.toString(), selected, index) }.collectLatest { request ->
+            val text = request.query
+            if (text.isBlank() && request.category == null) {
+                model.resetScroll = true
+                return@collectLatest
+            }
+            val previous = model.lastResults
+            val current = previous?.takeIf { it.request == request } ?: withContext(Dispatchers.Default) {
+                SearchResults(request, searchNormalize(text).split(' ').filter(String::isNotEmpty).distinct(),
+                    searchEntries(request.index.entries, text, request.category))
+            }
+            if (!text.contentEquals(query.text) || request.category != selected || request.index !== index) return@collectLatest
+            if (model.resetScroll || previous != null && previous.request.query != text) {
+                // Reset against the new list so stable keys cannot anchor it to an older result.
+                resultsList.requestScrollToItem(0)
+                model.resetScroll = false
+            }
+            model.lastResults = current
+            value = current
         }
-        if (request.query != query || request.category != selected) return@produceState
-        if (model.resetScroll) {
-            // Reset against the new list so stable keys cannot anchor it to an older result.
-            resultsList.requestScrollToItem(0)
-            model.resetScroll = false
-        }
-        model.lastResults = current
-        value = current
     }
 
     fun select(category: SearchCategory?) {
@@ -143,13 +155,7 @@ internal fun TweakSearchScreen(onResult: (SearchLanding) -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(top = padding.calculateTopPadding() + Space.s).imePadding()) {
             SubmenuHeading(stringResource(R.string.search_title))
-            FilledSearchField(query, stringResource(R.string.search_hint)) {
-                val next = it.take(160)
-                if (next != query) {
-                    model.resetScroll = true
-                    query = next
-                }
-            }
+            FilledSearchField(query, stringResource(R.string.search_hint), remember { keepFirstCharacters(160) })
             AnimatedContent(searching, Modifier.weight(1f), transitionSpec = { transitions.fadeThrough() },
                 label = "Search results") { showResults ->
                 if (showResults) {

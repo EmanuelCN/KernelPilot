@@ -25,6 +25,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,6 +98,7 @@ import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -104,8 +109,8 @@ internal enum class PropertyFilter(val label: Int) {
 }
 
 internal class PropertyBrowserState {
-    var query by mutableStateOf("")
-        private set
+    val query = TextFieldState()
+    private var publishedQuery = ""
     var filter by mutableStateOf(PropertyFilter.ALL)
         private set
     var descending by mutableStateOf(false)
@@ -115,11 +120,6 @@ internal class PropertyBrowserState {
         private set
     var shown by mutableStateOf<List<PropertyEntry>?>(null, referentialEqualityPolicy())
         private set
-
-    fun search(query: String) {
-        this.query = query
-        resetScroll = true
-    }
 
     fun select(next: PropertyFilter) {
         if (next == filter) return
@@ -132,8 +132,9 @@ internal class PropertyBrowserState {
         resetScroll = true
     }
 
-    fun publish(rows: List<PropertyEntry>) {
-        if (resetScroll) {
+    fun publish(text: String, rows: List<PropertyEntry>) {
+        if (resetScroll || text != publishedQuery) {
+            publishedQuery = text
             listState.requestScrollToItem(0)
             resetScroll = false
         }
@@ -156,7 +157,6 @@ internal fun PropsScreen() {
     var target by remember { mutableStateOf<PropertySheetTarget?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
     var openedLanding by rememberSaveable(landing) { mutableStateOf(false) }
-    val query = browser.query
     val filter = browser.filter
     val descending = browser.descending
 
@@ -168,24 +168,26 @@ internal fun PropsScreen() {
         openedLanding = true
         target = PropertySheetTarget(entry)
     }
-    LaunchedEffect(snapshot, query, filter, descending) {
+    LaunchedEffect(browser, snapshot, filter, descending) {
         val rows = snapshot ?: return@LaunchedEffect
-        val shown = withContext(Dispatchers.Default) {
-            val ordered = if (descending) rows.asReversed() else rows
-            val needle = query.trim().lowercase(Locale.ROOT)
-            if (needle.isEmpty() && filter == PropertyFilter.ALL) ordered
-            else ordered.filterIndexed { index, row ->
-                if (index % 32 == 0) coroutineContext.ensureActive()
-                val matchesFilter = when (filter) {
-                    PropertyFilter.ALL -> true
-                    PropertyFilter.MODIFIED -> row.modified
-                    PropertyFilter.ON_BOOT -> row.onBoot
+        snapshotFlow { browser.query.text.toString() }.collectLatest { query ->
+            val shown = withContext(Dispatchers.Default) {
+                val ordered = if (descending) rows.asReversed() else rows
+                val needle = query.trim().lowercase(Locale.ROOT)
+                if (needle.isEmpty() && filter == PropertyFilter.ALL) ordered
+                else ordered.filterIndexed { index, row ->
+                    if (index % 32 == 0) coroutineContext.ensureActive()
+                    val matchesFilter = when (filter) {
+                        PropertyFilter.ALL -> true
+                        PropertyFilter.MODIFIED -> row.modified
+                        PropertyFilter.ON_BOOT -> row.onBoot
+                    }
+                    matchesFilter && (needle.isEmpty() || needle in row.searchName || needle in row.searchValue)
                 }
-                matchesFilter && (needle.isEmpty() || needle in row.searchName || needle in row.searchValue)
             }
+            if (editor.snapshot.value === rows && query.contentEquals(browser.query.text) &&
+                filter == browser.filter && descending == browser.descending) browser.publish(query, shown)
         }
-        if (editor.snapshot.value === rows && query == browser.query &&
-            filter == browser.filter && descending == browser.descending) browser.publish(shown)
     }
 
     ScreenScaffold { padding ->
@@ -209,7 +211,7 @@ internal fun PropsScreen() {
                     Text(stringResource(R.string.add), Modifier.padding(start = Space.xs))
                 }
             }
-            FilledSearchField(query, stringResource(R.string.search_props), browser::search)
+            FilledSearchField(browser.query, stringResource(R.string.search_props))
             PropertyFilters(browser)
             PropertyList(
                 browser, padding, loadFailed,
@@ -345,12 +347,14 @@ private fun PropertySheet(
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    var name by rememberSaveable { mutableStateOf(entry?.name.orEmpty()) }
-    var value by rememberSaveable { mutableStateOf(entry?.pending?.value ?: entry?.value.orEmpty()) }
+    val nameField = rememberTextFieldState(entry?.name.orEmpty())
+    val valueField = rememberTextFieldState(entry?.pending?.value ?: entry?.value.orEmpty())
+    val name = nameField.text.toString()
+    val value = valueField.text.toString()
     var onBoot by rememberSaveable { mutableStateOf(entry?.pending?.onBoot ?: (entry?.onBoot == true)) }
     var confirming by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    var failure by remember(name, value, onBoot) { mutableStateOf<String?>(null) }
     val nameValid = if (adding) Props.validNewName(name) else Props.validName(name)
     val duplicate = adding && nameValid && editor.find(name) != null
     val valueValid = Props.validValue(value)
@@ -391,8 +395,8 @@ private fun PropertySheet(
             }
             if (entry == null) {
                 OutlinedTextField(
-                    name, { name = it; failure = null }, Modifier.fillMaxWidth(),
-                    label = { Text(nameLabel) }, singleLine = true, enabled = !busy,
+                    nameField, Modifier.fillMaxWidth(),
+                    label = { Text(nameLabel) }, lineLimits = TextFieldLineLimits.SingleLine, enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     isError = duplicate || name.isNotEmpty() && !nameValid,
                     supportingText = when {
@@ -408,16 +412,16 @@ private fun PropertySheet(
             }
 
             OutlinedTextField(
-                value, { value = it; failure = null }, Modifier.fillMaxWidth(),
+                valueField, Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.value)) }, textStyle = propertyValueStyle(),
-                maxLines = 4, enabled = !busy, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4), enabled = !busy, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 isError = !valueValid, supportingText = if (valueValid) null else {
                     { Text(stringResource(R.string.props_invalid_value)) }
                 },
             )
             SwitchSegment(
                 0, 1, stringResource(R.string.apply_on_boot), onBoot,
-                onChange = { onBoot = it; failure = null }, supporting = stringResource(R.string.props_boot_hint),
+                onChange = { onBoot = it }, supporting = stringResource(R.string.props_boot_hint),
                 horizontalPadding = 0.dp, enabled = !busy,
             )
             if (entry?.pending != null) {

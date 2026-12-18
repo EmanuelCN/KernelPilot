@@ -1,5 +1,8 @@
 package io.github.kernelpilot.ui.screens
 
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import io.github.kernelpilot.ui.components.submenuInsets
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.AppDialog
@@ -382,16 +385,18 @@ private fun BatteryOptionsTab(visible: Boolean) {
 
 @Composable
 private fun ResetLevelSheet(current: Int, onApply: (Int) -> Unit, onDismiss: () -> Unit) {
-    var input by rememberSaveable(current) { mutableStateOf(current.toString()) }
-    val level = input.toIntOrNull()?.takeIf { it in 0..100 }
+    val input = rememberSaveable(current, saver = TextFieldState.Saver) { TextFieldState(current.toString()) }
+    val level = input.text.toString().toIntOrNull()?.takeIf { it in 0..100 }
     AppSheet(onDismiss) { close ->
         Column(Modifier.fillMaxWidth().padding(horizontal = Space.xl).padding(bottom = Space.l),
             verticalArrangement = Arrangement.spacedBy(Space.m)) {
             Text(stringResource(R.string.reset_level), style = MaterialTheme.typography.titleLargeEmphasized)
-            OutlinedTextField(value = input, onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) input = it },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
+            OutlinedTextField(input, modifier = Modifier.fillMaxWidth(), lineLimits = TextFieldLineLimits.SingleLine,
+                inputTransformation = InputTransformation {
+                    if (length > 3 || !asCharSequence().all(Char::isDigit)) revertAllChanges()
+                },
                 label = { Text(stringResource(R.string.battery_percentage)) }, suffix = { Text("%") },
-                isError = input.isNotEmpty() && level == null,
+                isError = input.text.isNotEmpty() && level == null,
                 supportingText = { Text(stringResource(R.string.battery_reset_range)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 shape = MaterialTheme.shapes.medium)

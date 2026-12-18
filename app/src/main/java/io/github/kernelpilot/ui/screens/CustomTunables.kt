@@ -26,6 +26,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -381,10 +385,10 @@ private fun AddTunableSheet(
 ) {
     HideFloatingNavigation()
     // This state belongs to the sheet. Dismissal discards it, while browsing keeps it alive.
-    var input by rememberSaveable { mutableStateOf("") }
+    val input = rememberTextFieldState()
     var browse by rememberSaveable { mutableStateOf(false) }
     var directory by rememberSaveable { mutableStateOf("/sys") }
-    val path = input.trim()
+    val path = input.text.toString().trim()
     val scope = rememberCoroutineScope()
     val motion = MaterialTheme.motionScheme
     var check by remember(path, root, registered) { mutableStateOf<CustomPathCheck?>(null) }
@@ -411,7 +415,7 @@ private fun AddTunableSheet(
                     directory = directory,
                     onBrowse = { directory = it },
                     onBack = { browse = false },
-                    onPicked = { input = it; browse = false },
+                    onPicked = { input.setTextAndPlaceCursorAtEnd(it); browse = false },
                 )
             } else {
                 val focus = LocalFocusManager.current
@@ -425,13 +429,12 @@ private fun AddTunableSheet(
                 ) {
                     Text(stringResource(R.string.add_tunable), style = MaterialTheme.typography.headlineSmall)
                     TextField(
-                        value = input,
-                        onValueChange = { input = it },
+                        state = input,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(stringResource(R.string.custom_kernel_path)) },
                         textStyle = AppTheme.ext.mono,
                         shape = MaterialTheme.shapes.medium,
-                        maxLines = 4,
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                         enabled = !submitting,
                         isError = error != null,
                         colors = TextFieldDefaults.colors(
@@ -579,8 +582,8 @@ private fun TunableAction(
     onRename: (String) -> Unit,
     onRemove: () -> Unit,
 ) {
-    var input by rememberSaveable(item.path) { mutableStateOf(item.label) }
-    val name = input.trim()
+    val input = rememberSaveable(item.path, saver = TextFieldState.Saver) { TextFieldState(item.label) }
+    val name = input.text.toString().trim()
     val focus = remember { FocusRequester() }
     Column(
         Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
@@ -596,7 +599,7 @@ private fun TunableAction(
             Text(item.path, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             OutlinedTextField(
-                input, { input = it }, singleLine = true,
+                input, lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 label = { Text(stringResource(R.string.custom_display_name)) },
             )

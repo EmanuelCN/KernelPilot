@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -136,7 +138,7 @@ private data class ModuleResults(
 fun KernelModulesScreen() {
     val model: KernelModulesModel = viewModel()
     val root by graph.priv.state.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
+    val search = rememberTextFieldState()
     var status by rememberSaveable { mutableStateOf<Status?>(null) }
     var sort by rememberSaveable { mutableStateOf(Sort.NAME) }
     var dependencies by rememberSaveable { mutableStateOf(Presence.ANY) }
@@ -167,10 +169,10 @@ fun KernelModulesScreen() {
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedTextField(query, { query = it }, Modifier.weight(1f).searchAnchor("module_search"),
+                OutlinedTextField(search, Modifier.weight(1f).searchAnchor("module_search"),
                     placeholder = { Text(stringResource(R.string.modules_search)) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                    singleLine = true, shape = MaterialTheme.shapes.large)
+                    lineLimits = TextFieldLineLimits.SingleLine, shape = MaterialTheme.shapes.large)
                 IconAction(Icons.Rounded.Refresh, stringResource(R.string.modules_refresh), model::refresh,
                     enabled = !model.pending)
             }
@@ -215,6 +217,7 @@ fun KernelModulesScreen() {
             }
             val list = rememberLazyListState()
             ResultTransition(ModuleResults(status, dependencies, references, unloadableOnly, sort), Modifier.weight(1f)) { filters, current ->
+                val query = search.text.toString()
                 val modules = remember(inventory, query, filters) {
                     inventory.matching(query, filters.status, filters.dependencies, filters.references, filters.unloadableOnly, filters.sort)
                 }

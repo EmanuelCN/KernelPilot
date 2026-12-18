@@ -126,11 +126,14 @@ fun ScriptEditorScreen(filename: String?) {
                 }
                 return@BoxWithConstraints
             }
-            var name by rememberSaveable(filename) { mutableStateOf(initialName) }
+            val nameField = rememberSaveable(filename, saver = TextFieldState.Saver) {
+                TextFieldState(initialName)
+            }
+            val name = nameField.text.toString()
             val editor = rememberTextFieldState(initialText = originalText)
             var saving by remember { mutableStateOf(false) }
-            val modified by remember(originalText, initialName, editor) {
-                derivedStateOf { name.trim() != initialName || !originalText.contentEquals(editor.text) }
+            val modified by remember(originalText, initialName, nameField, editor) {
+                derivedStateOf { nameField.text.toString().trim() != initialName || !originalText.contentEquals(editor.text) }
             }
             val valid = scripts.validName(name.trim())
             val canSave = valid && modified && !saving
@@ -164,7 +167,7 @@ fun ScriptEditorScreen(filename: String?) {
                         Text(stringResource(R.string.save), Modifier.padding(start = Space.xs))
                     }
                 }
-                ToolNameField(name, { name = it }, stringResource(R.string.script_name), name.isNotEmpty() && !valid)
+                ToolNameField(nameField, stringResource(R.string.script_name), name.isNotEmpty() && !valid)
                 ShellEditor(editor, if (short) Modifier.height(200.dp) else Modifier.weight(1f), readOnly = saving)
                 Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     val color = MaterialTheme.colorScheme.onSurfaceVariant

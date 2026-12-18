@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FileDownload
@@ -150,7 +151,7 @@ fun CreateBackupScreen() {
     val exportSlot = visibleSlot.orEmpty()
     val visible = remember(all, visibleSlot) { all.filter { it.slot.isEmpty() || it.slot == visibleSlot } }
     val sharedNames = remember(all) { all.filter { it.slot.isEmpty() }.mapTo(mutableSetOf()) { it.name } }
-    var name by rememberSaveable { mutableStateOf("") }
+    val nameField = rememberTextFieldState()
     var selection by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var componentSelection by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     val selectedNames = remember(selection) { selection.toSet() }
@@ -232,7 +233,7 @@ fun CreateBackupScreen() {
         if (items.size == 1) {
             exportSingleLauncher.launch(items.single().suggestedFilename)
         } else {
-            val base = name.trim().ifEmpty { "boot-components" }.replace('/', '_').replace('\\', '_')
+            val base = nameField.text.toString().trim().ifEmpty { "boot-components" }.replace('/', '_').replace('\\', '_')
             exportZipLauncher.launch("$base.zip")
         }
     }
@@ -245,7 +246,8 @@ fun CreateBackupScreen() {
             item("heading") {
                 SubmenuHeading(createLabel, context = activeSlotLabel(layout))
                 Column(Modifier.padding(horizontal = Space.gutter)) {
-                    ToolNameField(name, { name = it }, stringResource(R.string.backup_name),
+                    val name = nameField.text.toString()
+                    ToolNameField(nameField, stringResource(R.string.backup_name),
                         isError = !componentsOnly && name.isNotEmpty() && !validBackupName(name))
                 }
             }
@@ -355,14 +357,14 @@ fun CreateBackupScreen() {
                     Button(
                         enabled = created || (!busy && !exportingComponents && when {
                             componentsOnly -> true
-                            else -> validBackupName(name) && selected.isNotEmpty()
+                            else -> validBackupName(nameField.text.toString()) && selected.isNotEmpty()
                         }),
                         onClick = {
                             when {
                                 created -> nav.back()
                                 componentsOnly -> launchComponentSaveAs(selectedComponents)
                                 else -> {
-                                    val title = name.trim()
+                                    val title = nameField.text.toString().trim()
                                     submitted = startBackupOperation(createOperation, createLabel) { log ->
                                         graph.flasher.backupSet(
                                             title, selected, System.getProperty("os.version"), log,

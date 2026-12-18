@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -267,13 +269,13 @@ private fun LegendItem(
 
 @Composable
 private fun TargetRateDialog(current: Double?, onDismiss: () -> Unit, onSave: (Double?) -> Unit) {
-    var input by rememberSaveable { mutableStateOf(current?.toString().orEmpty()) }
-    val rate = input.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 1.0..1000.0 }
+    val input = rememberTextFieldState(current?.toString().orEmpty())
+    val rate = input.text.toString().trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 1.0..1000.0 }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Frame-rate target") },
         text = {
-            OutlinedTextField(input, { input = it }, label = { Text("Target FPS") }, singleLine = true,
+            OutlinedTextField(input, label = { Text("Target FPS") }, lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), supportingText = {
                     Text("Enter a target between 1 and 1000 FPS.")
                 })

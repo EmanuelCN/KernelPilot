@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -377,11 +378,14 @@ fun ScriptsScreen() {
         }
     }
     renaming?.let { file ->
-        var name by rememberSaveable(file.name) { mutableStateOf(file.name.removeSuffix(".sh")) }
+        val nameField = rememberSaveable(file.name, saver = TextFieldState.Saver) {
+            TextFieldState(file.name.removeSuffix(".sh"))
+        }
+        val name = nameField.text.toString()
         AppDialog(
             onDismissRequest = { renaming = null },
             title = { Text(stringResource(R.string.tool_rename)) },
-            text = { ToolNameField(name, { name = it }, stringResource(R.string.script_name), name.isNotBlank() && !scripts.validName(name.trim())) },
+            text = { ToolNameField(nameField, stringResource(R.string.script_name), name.isNotBlank() && !scripts.validName(name.trim())) },
             confirmButton = {
                 Button(enabled = scripts.validName(name.trim()), onClick = {
                     renaming = null
