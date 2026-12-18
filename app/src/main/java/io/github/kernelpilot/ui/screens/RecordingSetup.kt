@@ -17,11 +17,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -196,10 +200,15 @@ private fun RecordingOverlayPreview(width: Int, height: Int, opacity: Float, fps
     val motion = MaterialTheme.motionScheme
     val mode = updateTransition(fpsOnly, label = "Preview display mode")
     val progress by mode.animateFloat(transitionSpec = { motion.fastSpatialSpec() }, label = "FPS only") { if (it) 1f else 0f }
-    val fraction = progress.coerceIn(0f, 1f)
     // Animate the preview's presentation only. The saved dimensions apply in both modes.
     Surface(
-        Modifier.fillMaxWidth().height(lerp(140.dp, 124.dp, fraction))
+        Modifier.fillMaxWidth()
+            .layout { measurable, constraints ->
+                val heightPx = lerp(140.dp, 124.dp, progress.coerceIn(0f, 1f)).roundToPx()
+                val target = constraints.constrainHeight(heightPx)
+                val child = measurable.measure(constraints.copy(minHeight = target, maxHeight = target))
+                layout(child.width, child.height) { child.place(0, 0) }
+            }
             .motionFrameRate(mode.isRunning || mode.currentState != mode.targetState),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -211,8 +220,7 @@ private fun RecordingOverlayPreview(width: Int, height: Int, opacity: Float, fps
                 Text("Live preview", style = style, color = color)
                 Text("$width × $height dp", style = style.copy(fontFeatureSettings = "tnum"), color = color)
             }
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                val scale = minOf(1f, maxWidth.value / width, maxHeight.value / height).coerceAtLeast(0f)
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 val status = remember(recording, elapsedMs) {
                     val phase = if (recording) RecordingPhase.RECORDING else RecordingPhase.IDLE
                     RecorderStatus(phase = phase, elapsedMs = elapsedMs, fps = 120f)
@@ -229,7 +237,18 @@ private fun RecordingOverlayPreview(width: Int, height: Int, opacity: Float, fps
                 ) {
                     key(dynamic, theme) {
                         AndroidView(
-                            modifier = Modifier.size((width * scale).dp, (height * scale).dp),
+                            modifier = Modifier.layout { measurable, constraints ->
+                                val scale = minOf(
+                                    1f,
+                                    constraints.maxWidth.toDp().value / width,
+                                    constraints.maxHeight.toDp().value / height,
+                                )
+                                val child = measurable.measure(Constraints.fixed(
+                                    constraints.constrainWidth((width * scale).dp.roundToPx()),
+                                    constraints.constrainHeight((height * scale).dp.roundToPx()),
+                                ))
+                                layout(child.width, child.height) { child.place(0, 0) }
+                            },
                             factory = { context ->
                                 PerfMonService.OverlayView(context).apply {
                                     setPalette(dynamic, theme)
@@ -239,7 +258,7 @@ private fun RecordingOverlayPreview(width: Int, height: Int, opacity: Float, fps
                             update = { view ->
                                 view.fpsOnly = fpsOnly
                                 view.recordingBackgroundOpacity = opacity
-                                view.previewFpsOnlyFraction = fraction
+                                view.previewFpsOnlyFraction = progress.coerceIn(0f, 1f)
                                 view.recording = status
                             },
                         )
