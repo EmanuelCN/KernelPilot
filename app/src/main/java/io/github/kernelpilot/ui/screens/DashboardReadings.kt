@@ -1,6 +1,9 @@
 package io.github.kernelpilot.ui.screens
 
+import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.io.ReadIssue
+import io.github.kernelpilot.core.shell.RootState
+import io.github.kernelpilot.kernel.KernelInfo
 import io.github.kernelpilot.monitor.CpuSample
 import io.github.kernelpilot.monitor.GpuSample
 import kotlinx.coroutines.CoroutineScope
@@ -11,9 +14,29 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Show the startup read before CPU and battery discovery. Retry independently if access was delayed. */
+internal fun dashboardKernelVersion(scope: CoroutineScope, io: KernelIo, initial: String?): StateFlow<String?> {
+    var version = initial?.takeIf { it.isNotBlank() }
+    return flow {
+        while (version == null) {
+            val rooted = io.priv.isRoot
+            val raw = KernelInfo.version(io)
+            if (!raw.isNullOrBlank()) {
+                emit(raw)
+                version = raw
+                break
+            }
+            // Wake immediately on a root grant, or retry a transient read on the usual dashboard interval.
+            withTimeoutOrNull(3000) { io.priv.state.first { (it == RootState.GRANTED) != rooted } }
+        }
+    }.stateIn(scope, SharingStarted.WhileSubscribed(), version)
+}
 
 /**
  * Keep the displayed reading across visits. Consume warm-up samples right away, but let a

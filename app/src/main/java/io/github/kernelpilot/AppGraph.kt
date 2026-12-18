@@ -58,6 +58,7 @@ import io.github.kernelpilot.ui.SectionCache
 import io.github.kernelpilot.ui.screens.PropertyBrowserState
 import io.github.kernelpilot.ui.search.AppSearchIndex
 import io.github.kernelpilot.ui.screens.dashboardFacts
+import io.github.kernelpilot.ui.screens.dashboardKernelVersion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -81,8 +82,9 @@ class AppGraph(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val priv = LibsuPrivileged()
     internal val displayRates by lazy { DisplayRateController(priv, settings, app) }
+    private val startupKernel = runCatching { File("/proc/version").bufferedReader().use { it.readLine() } }.getOrNull()
     private val kernelIdentity = listOf(Build.FINGERPRINT, Build.VERSION.INCREMENTAL,
-        System.getProperty("os.version"), runCatching { File("/proc/version").bufferedReader().use { it.readLine() } }.getOrNull()
+        System.getProperty("os.version"), startupKernel
     ).joinToString("\u0000")
     val nodeGuard = PersistentNodeGuard(File(app.filesDir, "node-safety.json"), kernelIdentity)
     // Debug builds can read a fixture tree pushed with run-as (app/src/debug/fixtures) so the
@@ -185,6 +187,7 @@ class AppGraph(context: Context) {
     }) { topology() }
     internal val activityVisible = MutableStateFlow(false)
     internal val recorder by lazy { PerformanceRecorder(this) }
+    val kernelVersion = dashboardKernelVersion(scope, io, startupKernel.takeIf { fixturePrefix.isEmpty() })
     val dashboard = dashboardFacts()
     val processes = monitor.processes(settings.flow(Settings.procSampleMs), app.packageManager)
 

@@ -1,11 +1,13 @@
 package io.github.kernelpilot
 
 import io.github.kernelpilot.core.io.ReadIssue
+import io.github.kernelpilot.kernel.KernelInfo
 import io.github.kernelpilot.monitor.CoreSample
 import io.github.kernelpilot.monitor.CpuSample
 import io.github.kernelpilot.monitor.GpuSample
 import io.github.kernelpilot.monitor.Series
 import io.github.kernelpilot.ui.screens.aggregatedMemoryFraction
+import io.github.kernelpilot.ui.screens.dashboardKernelVersion
 import io.github.kernelpilot.ui.screens.dashboardState
 import io.github.kernelpilot.ui.screens.resumeDashboardCpu
 import io.github.kernelpilot.ui.screens.resumeDashboardGpu
@@ -14,6 +16,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -24,6 +28,27 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DashboardReadingsTest {
+    @Test fun kernelDetailsAreAvailableBeforeTheFirstDashboardRefresh() = runTest {
+        val kernel = FakeKernel()
+        try {
+            val shell = HostShell(root = false)
+            val io = kernel.io(shell, direct = false)
+            val raw = "Linux version 5.4.305 (Neutron clang version 24.0.0git) #1 Tue Dec 8 18:12:51 +06 2026"
+            val initial = dashboardKernelVersion(backgroundScope, io, raw)
+            assertEquals(raw, initial.value)
+
+            kernel.file("/proc/version", raw)
+            val delayed = dashboardKernelVersion(backgroundScope, io, null)
+            backgroundScope.launch { delayed.collect {} }
+            runCurrent()
+            assertNull(delayed.value)
+            shell.grant()
+            val details = KernelInfo.buildDetails(delayed.filterNotNull().first())
+            assertEquals("24.0.0", details.clang)
+            assertEquals("Dec 8, 2026\n18:12:51 +06", details.compiledOn)
+        } finally { kernel.cleanup() }
+    }
+
     @Test fun cpuKeepsItsLastReadingOnReturnAndCoalescesFastSamples() = runTest {
         val raw = MutableSharedFlow<CpuSample>(replay = 1)
         val state = raw.dashboardState(backgroundScope, null, MutableStateFlow(1000L), ::resumeDashboardCpu)

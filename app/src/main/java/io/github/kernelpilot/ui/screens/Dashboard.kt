@@ -126,7 +126,6 @@ import kotlinx.coroutines.withContext
 data class SystemFacts(
     val governor: String? = null,
     val gl: GlInfo.Strings? = null,
-    val kernel: String? = null,
     val wireguard: String? = null,
     val battery: BatteryFacts? = null,
     val uptimeMs: Long? = null,
@@ -136,7 +135,7 @@ data class SystemFacts(
 data class BatteryFacts(val now: BatteryNow?, val designMah: Int?, val fullMah: Int?)
 
 private suspend fun AppGraph.readFacts(
-    ctx: Context, gl: GlInfo.Strings?, batteryPath: String?, designFallback: Deferred<Int?>, version: String?, wireguard: String?,
+    ctx: Context, gl: GlInfo.Strings?, batteryPath: String?, designFallback: Deferred<Int?>, wireguard: String?,
 ): SystemFacts = withContext(Dispatchers.IO) {
     val t = topology()
     val bat = batteryPath
@@ -149,7 +148,6 @@ private suspend fun AppGraph.readFacts(
     SystemFacts(
         governor = t.clusters.mapNotNull { v["${it.dir}/scaling_governor"] }.distinct().joinToString(", ").ifBlank { null },
         gl = gl,
-        kernel = version,
         wireguard = wireguard,
         battery = BatteryFacts(BatteryReader.read(ctx), design, mah(v["$bat/charge_full"])),
         uptimeMs = uptimeMs,
@@ -160,7 +158,6 @@ private suspend fun AppGraph.readFacts(
 internal fun AppGraph.dashboardFacts(): kotlinx.coroutines.flow.StateFlow<SystemFacts> {
     val graphics = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) { GlInfo.get() }
     val fallback = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) { powerProfileCapacity(app) }
-    val version = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) { io.read("/proc/version") }
     val wireguard = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) { KernelInfo.wireguard(io) }
     var battery: String? = null
     var batteryRoot = false
@@ -171,7 +168,7 @@ internal fun AppGraph.dashboardFacts(): kotlinx.coroutines.flow.StateFlow<System
                 batteryRoot = priv.isRoot
                 battery = PowerSupply.batteryDir(io)
             }
-            emit(readFacts(app, if (graphics.isCompleted) graphics.await() else null, battery, fallback, version.await(), wireguard.await()))
+            emit(readFacts(app, if (graphics.isCompleted) graphics.await() else null, battery, fallback, wireguard.await()))
             delay(3000)
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 1500), SystemFacts())
@@ -256,6 +253,7 @@ fun DashboardScreen() {
     val root by graph.priv.state.collectAsStateWithLifecycle()
     // Navigation retains visible cards in STARTED while a shared container is moving. Keep
     // their last readings through the handoff and resume telemetry once Dashboard settles.
+    val kernelVersion = graph.kernelVersion.collectAsStateWithLifecycle()
     val facts = graph.dashboard.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
     val governor by remember(facts) { derivedStateOf { facts.value.governor } }
     val graphics by remember(facts) { derivedStateOf { facts.value.gl } }
@@ -387,7 +385,7 @@ fun DashboardScreen() {
                 item("system", contentType = "dashboard_card") {
                     DashboardCard(R.string.system, Icons.Rounded.PhoneAndroid) {
                         val system = facts.value
-                        SystemMetadata(system.kernel, system.wireguard, system.uptimeMs, system.deepSleepMs)
+                        SystemMetadata(kernelVersion.value, system.wireguard, system.uptimeMs, system.deepSleepMs)
                     }
                 }
             }
