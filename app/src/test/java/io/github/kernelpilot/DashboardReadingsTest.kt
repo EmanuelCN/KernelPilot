@@ -28,6 +28,17 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DashboardReadingsTest {
+    @Test fun kernelVersionRetriesDirectAccessWithoutWaitingForTheDiscoveryCache() = runTest {
+        val kernel = FakeKernel()
+        try {
+            val io = kernel.io(HostShell(root = false))
+            assertNull(KernelInfo.version(io))
+            val raw = "Linux version 5.4.305 (Neutron clang version 24.0.0git) #1 Tue Dec 8 18:12:51 +06 2026"
+            kernel.file("/proc/version", raw)
+            assertEquals(raw, KernelInfo.version(io))
+        } finally { kernel.cleanup() }
+    }
+
     @Test fun kernelDetailsAreAvailableBeforeTheFirstDashboardRefresh() = runTest {
         val kernel = FakeKernel()
         try {

@@ -152,7 +152,10 @@ class KernelIo(
     private fun directRead(path: String, bounded: Boolean = false, trackFailures: Boolean = true): String? {
         if (!directReads) return null
         val now = now()
-        failedDirect[path]?.let { if (now - it.at < RETRY_MS) return null }
+        // Dashboard retries /proc/version during boot and stops after the first successful read.
+        if (path != "/proc/version") {
+            failedDirect[path]?.let { if (now - it.at < RETRY_MS) return null }
+        }
         return try {
             val f = file(path)
             if (f.isDirectory) return null
