@@ -4,7 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -309,7 +309,7 @@ private fun AboutDisclosure(index: Int, title: Int, summary: Int, icon: ImageVec
             leading = { Icon(icon, null) },
             trailing = { Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp).rotate(angle)) },
             onClick = { expanded = !expanded }, modifier = Modifier.semantics { stateDescription = state })
-        AnimatedVisibility(expanded, enter = motion.enterExpand(Alignment.Top), exit = motion.exitCollapse(Alignment.Top)) {
+        CapturedAnimatedVisibility(expanded, enter = motion.enterExpand(Alignment.Top), exit = motion.exitCollapse(Alignment.Top)) {
             Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)
                 .padding(bottom = if (index == 0) Space.segment else 0.dp),
                 shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {

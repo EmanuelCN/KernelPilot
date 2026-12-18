@@ -1,7 +1,7 @@
 package io.github.kernelpilot.ui.screens
 
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -426,7 +426,7 @@ internal fun ProfileExpandable(
                 }
                 if (!expanded) summary?.invoke()
             }
-            AnimatedVisibility(expanded,
+            CapturedAnimatedVisibility(expanded,
                 enter = expandVertically(animationSpec = motion.defaultSpatialSpec()),
                 exit = shrinkVertically(animationSpec = motion.defaultSpatialSpec())) {
                 Column(content = content)

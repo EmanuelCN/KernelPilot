@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -342,7 +343,7 @@ private fun JsonViewer(@StringRes title: Int, json: String, collapsible: Boolean
         if (collapsible) TextButton(onClick = { showing = !showing }) {
             Text(stringResource(if (showing) R.string.flash_hide_preview else R.string.flash_show_preview))
         }
-        AnimatedVisibility(showing, enter = transition.enterExpand(Alignment.Top), exit = transition.exitCollapse(Alignment.Top)) {
+        CapturedAnimatedVisibility(showing, enter = transition.enterExpand(Alignment.Top), exit = transition.exitCollapse(Alignment.Top)) {
             SelectionContainer {
                 Text(highlighted, style = AppTheme.ext.monoSmall, maxLines = 12, overflow = TextOverflow.Ellipsis)
             }

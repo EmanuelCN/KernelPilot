@@ -5,7 +5,7 @@ import android.provider.Settings as AndroidSettings
 import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateValueAsState
@@ -387,7 +387,7 @@ private fun OverlayComponents(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp).graphicsLayer { rotationZ = rotation.value })
             }
-            AnimatedVisibility(expanded, enter = panelMotion.enterExpand(Alignment.Top), exit = panelMotion.exitCollapse(Alignment.Top)) {
+            CapturedAnimatedVisibility(expanded, enter = panelMotion.enterExpand(Alignment.Top), exit = panelMotion.exitCollapse(Alignment.Top)) {
                 Column(Modifier.padding(start = Space.m, end = Space.m, bottom = Space.m),
                     verticalArrangement = Arrangement.spacedBy(Space.s)) {
                     groups.forEach { group ->
