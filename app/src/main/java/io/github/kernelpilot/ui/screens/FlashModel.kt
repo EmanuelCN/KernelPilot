@@ -6,7 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.flash.Ak3Check
-import io.github.kernelpilot.flash.Ak3Info
 import io.github.kernelpilot.flash.AnyKernel
 import io.github.kernelpilot.flash.Check
 import io.github.kernelpilot.flash.FlashException
@@ -68,7 +67,9 @@ internal sealed interface Picked {
         }
     }
 
-    data class Ak3(val file: File, override val name: String, val size: Long, val info: Ak3Info, val deviceOk: Boolean) : Picked
+    data class Ak3(val file: File, override val name: String, val size: Long, val inspection: Ak3Check.Valid, val deviceOk: Boolean) : Picked {
+        val info get() = inspection.info
+    }
     data class Invalid(override val name: String, val reason: String) : Picked
 }
 
@@ -180,13 +181,14 @@ internal class FlashViewModel : ViewModel() {
         if (download != null && zip != (download.type == "ak3")) {
             return Picked.Invalid(name, "The file does not match the configured package type.")
         }
+        if (!zip && name.endsWith(".zip", ignoreCase = true)) return Picked.Invalid(name, "Invalid ZIP header")
         if (zip) {
             return when (val c = AnyKernel.inspect(f)) {
                 is Ak3Check.Invalid -> Picked.Invalid(name, c.reason)
                 is Ak3Check.Valid -> {
                     val names = listOf("ro.product.device", "ro.build.product", "ro.product.vendor.device", "ro.product.name")
                         .map(Partitions::prop).filter(String::isNotBlank)
-                    Picked.Ak3(f, name, f.length(), c.info, AnyKernel.deviceMatches(c.info, names))
+                    Picked.Ak3(f, name, f.length(), c, AnyKernel.deviceMatches(c.info, names))
                 }
             }
         }
@@ -298,7 +300,7 @@ internal class FlashViewModel : ViewModel() {
                     } else flasher.flashImage(picked.file, t, log)
                 }
                 is Picked.Ak3 -> {
-                    if (!flasher.flashAk3(picked.file, log)) throw FlashException("AnyKernel3 installer failed")
+                    if (!flasher.flashAk3(picked.file, picked.inspection, log)) throw FlashException("AnyKernel3 installer failed")
                 }
                 else -> throw FlashException("Nothing to flash")
             }

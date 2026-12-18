@@ -4,6 +4,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.CRC32
 import java.util.zip.ZipFile
 
 /**
@@ -258,14 +259,24 @@ data class Ak3Info(
     val supportedVersions: String?,
 )
 
+private fun File.ak3Digest() = inputStream().use { Flasher.sha256(it, length()) }
+
 sealed interface Ak3Check {
-    data class Valid(val info: Ak3Info) : Ak3Check
+    data class Valid(val info: Ak3Info, val sha256: String) : Ak3Check {
+        fun verifyUnchanged(zip: File) {
+            if (zip.ak3Digest() != sha256) {
+                throw FlashException("The ZIP changed after inspection. Select it again.")
+            }
+        }
+    }
     data class Invalid(val reason: String) : Ak3Check
 }
 
 object AnyKernel {
     const val MAX_ENTRIES = 20_000
     const val MAX_UNCOMPRESSED = 1L shl 30 // 1 GiB guards against zip bombs
+
+    private val required = setOf("anykernel.sh", "META-INF/com/google/android/update-binary", "tools/ak3-core.sh", "tools/busybox")
 
     fun inspect(zip: File): Ak3Check = runCatching {
         ZipFile(zip).use { z ->
@@ -277,16 +288,37 @@ object AnyKernel {
                 val n = e.name
                 if (n.startsWith("/") || n.split('/', '\\').any { it == ".." } || n.contains('\u0000'))
                     return Ak3Check.Invalid("Unsafe entry path: $n")
-                if (e.size > 0) total += e.size
-                if (total > MAX_UNCOMPRESSED) return Ak3Check.Invalid("Package expands beyond 1 GiB")
-                names += n
+                if (!names.add(n)) return Ak3Check.Invalid("Duplicate ZIP entry: $n")
+                if (e.size < 0 || e.crc < 0) return Ak3Check.Invalid("Invalid ZIP entry: $n")
+                if (e.size > MAX_UNCOMPRESSED - total) return Ak3Check.Invalid("Package expands beyond 1 GiB")
+                total += e.size
             }
-            if ("anykernel.sh" !in names) return Ak3Check.Invalid("Not an AnyKernel package (anykernel.sh missing)")
-            if ("META-INF/com/google/android/update-binary" !in names) return Ak3Check.Invalid("update-binary missing")
-            if ("tools/ak3-core.sh" !in names) return Ak3Check.Invalid("Only AnyKernel3 packages are supported (tools/ak3-core.sh missing)")
-            if ("tools/busybox" !in names) return Ak3Check.Invalid("tools/busybox missing")
+            for (name in required) {
+                if (name !in names) return Ak3Check.Invalid("Not an AnyKernel3 package ($name missing)")
+                if (z.getEntry(name).size == 0L) return Ak3Check.Invalid("Empty installer file: $name")
+            }
+
+            // ZipFile can open an intact directory even when the kernel payload is corrupt.
+            val buffer = ByteArray(64 * 1024)
+            val crc = CRC32()
+            for (entry in z.entries()) {
+                crc.reset()
+                var size = 0L
+                z.getInputStream(entry).use { input ->
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        size += n
+                        if (size > entry.size) return Ak3Check.Invalid("Invalid ZIP size: ${entry.name}")
+                        crc.update(buffer, 0, n)
+                    }
+                }
+                if (size != entry.size || crc.value != entry.crc) {
+                    return Ak3Check.Invalid("Corrupt ZIP entry: ${entry.name}")
+                }
+            }
             val script = z.getInputStream(z.getEntry("anykernel.sh")).use { it.readBytes().decodeToString() }
-            Ak3Check.Valid(parseProps(script))
+            Ak3Check.Valid(parseProps(script), zip.ak3Digest())
         }
     }.getOrElse { Ak3Check.Invalid("Unreadable zip: ${it.message}") }
 

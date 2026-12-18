@@ -7,6 +7,7 @@ import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.SpecialParams
 import io.github.kernelpilot.flash.Ak3Check
 import io.github.kernelpilot.flash.AnyKernel
+import io.github.kernelpilot.flash.FlashException
 import io.github.kernelpilot.flash.FlashLog
 import io.github.kernelpilot.flash.FlashStep
 import io.github.kernelpilot.flash.ImageKind
@@ -32,6 +33,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -215,8 +217,49 @@ class FlashAndDataTest {
         assertEquals(5f / 6f, levels.last(), 0.001f)
     }
 
+    private val installer = mapOf(
+        "anykernel.sh" to ak3Script,
+        "META-INF/com/google/android/update-binary" to "#!/sbin/sh",
+        "tools/ak3-core.sh" to "core",
+        "tools/busybox" to "x",
+    )
+
+    @Test fun anyKernelRejectsDamagedPayloadOnFirstPickAndAfterReview() {
+        val file = File.createTempFile("ak3", ".zip")
+        try {
+            val payload = "stored kernel payload".toByteArray()
+            ZipOutputStream(file.outputStream()).use { z ->
+                z.putNextEntry(ZipEntry("Image").apply {
+                    method = ZipEntry.STORED
+                    size = payload.size.toLong()
+                    crc = CRC32().apply { update(payload) }.value
+                })
+                z.write(payload)
+                for ((name, value) in installer) {
+                    z.putNextEntry(ZipEntry(name))
+                    z.write(value.toByteArray())
+                }
+            }
+            val reviewed = AnyKernel.inspect(file) as Ak3Check.Valid
+            reviewed.verifyUnchanged(file)
+            val bytes = file.readBytes()
+            val offset = bytes.toString(Charsets.ISO_8859_1).indexOf("stored kernel payload")
+            bytes[offset] = 0
+            file.writeBytes(bytes)
+            repeat(2) { assertTrue(AnyKernel.inspect(file) is Ak3Check.Invalid) }
+            assertTrue(runCatching { reviewed.verifyUnchanged(file) }.exceptionOrNull() is FlashException)
+        } finally { file.delete() }
+    }
+
+    @Test fun anyKernelRejectsEmptyInstallerFiles() {
+        for (name in installer.keys) {
+            val file = zip(installer + (name to ""))
+            try { assertTrue(name, AnyKernel.inspect(file) is Ak3Check.Invalid) } finally { file.delete() }
+        }
+    }
+
     @Test fun anyKernelInspection() {
-        val ok = zip(mapOf("anykernel.sh" to ak3Script, "META-INF/com/google/android/update-binary" to "#!/sbin/sh", "tools/ak3-core.sh" to "", "tools/busybox" to "x"))
+        val ok = zip(installer)
         val c = AnyKernel.inspect(ok) as Ak3Check.Valid
         assertEquals("Fancy Kernel r42", c.info.kernelString)
         assertEquals(listOf("kalama"), c.info.devices)

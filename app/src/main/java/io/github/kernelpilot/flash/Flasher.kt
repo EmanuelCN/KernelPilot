@@ -478,7 +478,8 @@ class Flasher(private val context: Context, private val priv: Privileged) {
      * update-binary under the package's own busybox, inside a private tmpfs. AK3 targets the
      * active slot; this app does not fake the slot to flash the inactive one.
      */
-    suspend fun flashAk3(zip: File, log: FlashLog): Boolean = withContext(Dispatchers.IO) {
+    suspend fun flashAk3(zip: File, inspection: Ak3Check.Valid, log: FlashLog): Boolean = withContext(Dispatchers.IO) {
+        inspection.verifyUnchanged(zip)
         log.step(FlashStep.INSTALL)
         val work = File(context.filesDir, "ak3").apply { deleteRecursively(); mkdirs() }
         java.util.zip.ZipFile(zip).use { z ->
@@ -505,8 +506,14 @@ class Flasher(private val context: Context, private val priv: Privileged) {
         }
         val rc = r.out.lastOrNull { it.startsWith("__AK3_RC=") }?.removePrefix("__AK3_RC=")?.toIntOrNull()
         work.deleteRecursively()
-        if (rc == 0) log.add("AnyKernel3 finished successfully.") else log.add("AnyKernel3 failed (exit ${rc ?: r.code}).")
-        rc == 0
+        val success = r.ok && rc == 0
+        when {
+            !r.ok -> log.add("AnyKernel3 shell failed (exit ${r.code}).")
+            rc == null -> log.add("AnyKernel3 did not report an exit status.")
+            rc != 0 -> log.add("AnyKernel3 failed (exit $rc).")
+            else -> log.add("AnyKernel3 finished successfully.")
+        }
+        success
     }
 
     fun reboot(target: String? = null) = runCatching { RootStream.write("svc power reboot ${target ?: ""} || reboot ${target ?: ""}") {} }
