@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -237,13 +236,13 @@ private fun CoreRow(
         if (active == true && !unavailable) colors.onSurface else colors.onSurfaceVariant
     }
     Segment(
-        index, count, "CPU ${cpu}",
+        index, count, "",
         modifier = Modifier.padding(top = if (index == 0) Space.m else 0.dp)
             .motionFrameRate(transition.isRunning || transition.currentState != transition.targetState)
             .semantics { stateDescription = statuses.description(online) },
         onClick = onToggle,
         containerColor = container,
-        headlineColor = headline,
+        headlineContent = { Text("CPU $cpu", color = ColorProducer { headline }) },
         supportingContent = cluster?.let { name ->
             { Text(name, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant) }
         },
@@ -299,7 +298,7 @@ private fun CoreStatus(
             contentAlignment = Alignment.CenterStart,
             label = "Core status text",
         ) { state ->
-            BasicText(
+            Text(
                 if (state == null) "—" else statuses.description(state),
                 color = ColorProducer { tone },
                 style = MaterialTheme.typography.bodyMedium,
