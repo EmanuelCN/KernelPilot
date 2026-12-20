@@ -160,7 +160,7 @@ internal class AppUpdates(private val context: Context, private val settings: Se
             val dir = File(context.cacheDir, "app_update")
             dir.mkdirs()
             val apk = File(dir, "KernelPilot.apk")
-            if (isUpgrade(apk, release)) return@withLock apk
+            if (upgradeVersionCode(apk, release) != null) return@withLock apk
             val partial = File(dir, ".pending.apk")
             try {
                 connect(url) { connection ->
@@ -180,7 +180,7 @@ internal class AppUpdates(private val context: Context, private val settings: Se
                         }
                     }
                 }
-                if (!isUpgrade(partial, release)) throw IOException("APK is not an update to this installation")
+                if (upgradeVersionCode(partial, release) == null) throw IOException("APK is not an update to this installation")
                 if (!partial.renameTo(apk)) throw IOException("Could not save the update APK")
                 apk
             } finally {
@@ -189,12 +189,27 @@ internal class AppUpdates(private val context: Context, private val settings: Se
         }
     }
 
-    private fun isUpgrade(file: File, release: AppRelease): Boolean {
-        if (!file.isFile) return false
-        val info = context.packageManager.getPackageArchiveInfo(file.path, 0) ?: return false
-        return info.packageName == context.packageName &&
-            stableVersion(info.versionName.orEmpty()) == stableVersion(release.version) &&
-            PackageInfoCompat.getLongVersionCode(info) > BuildConfig.VERSION_CODE
+    // Only Android 9-14 need an installer to supply the profile alongside the APK.
+    suspend fun installWithProfile(apk: File, release: AppRelease): Boolean {
+        if (Build.VERSION.SDK_INT !in 28..34) return false
+        return withContext(Dispatchers.IO) {
+            installLock.withLock {
+                // A different download may have replaced the cache while the user was in Settings.
+                val version = upgradeVersionCode(apk, release) ?: throw IOException("Update APK changed")
+                val dm = UpdateDexMetadata.forApk(apk, Build.VERSION.SDK_INT, context.packageName, version)
+                    ?: return@withLock false
+                installUpdate(context, apk, dm)
+                true
+            }
+        }
+    }
+
+    private fun upgradeVersionCode(file: File, release: AppRelease): Long? {
+        if (!file.isFile) return null
+        val info = context.packageManager.getPackageArchiveInfo(file.path, 0) ?: return null
+        if (info.packageName != context.packageName ||
+            stableVersion(info.versionName.orEmpty()) != stableVersion(release.version)) return null
+        return PackageInfoCompat.getLongVersionCode(info).takeIf { it > BuildConfig.VERSION_CODE }
     }
 
     private companion object {

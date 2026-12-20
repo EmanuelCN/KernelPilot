@@ -46,6 +46,7 @@ internal fun AppUpdateDialog(force: Boolean, onDismiss: () -> Unit) {
     var result by remember { mutableStateOf<Result<AppRelease?>?>(null) }
     var downloaded by remember { mutableStateOf<File?>(null) }
     var downloading by remember { mutableStateOf(false) }
+    var installing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(check, force) {
@@ -58,14 +59,25 @@ internal fun AppUpdateDialog(force: Boolean, onDismiss: () -> Unit) {
         }
     }
 
+    val release = result?.getOrNull()
     fun install(apk: File) {
-        try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.app-update", apk)
-            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            onDismiss()
-        } catch (_: RuntimeException) {
-            error = R.string.app_update_install_failed
+        if (release == null || installing) return
+        installing = true
+        scope.launch {
+            try {
+                if (!updates.installWithProfile(apk, release)) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.app-update", apk)
+                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                }
+                onDismiss()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = R.string.app_update_install_failed
+            } finally {
+                installing = false
+            }
         }
     }
 
@@ -88,8 +100,8 @@ internal fun AppUpdateDialog(force: Boolean, onDismiss: () -> Unit) {
         }
     }
 
-    val release = result?.getOrNull()
     val message = error ?: when {
+        installing -> R.string.app_update_preparing
         downloading -> R.string.app_update_downloading
         result == null -> R.string.app_update_checking
         result?.isFailure == true -> R.string.app_update_check_failed
@@ -105,13 +117,13 @@ internal fun AppUpdateDialog(force: Boolean, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 Text(stringResource(message))
-                if (downloading || result == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (downloading || installing || result == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
         confirmButton = {
             when {
-                downloading -> Unit
+                downloading || installing -> Unit
                 result?.isFailure == true -> Button(onClick = { result = null; check++ }) {
                     Text(stringResource(R.string.retry))
                 }

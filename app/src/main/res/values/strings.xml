@@ -379,6 +379,8 @@
     <string name="app_update_ready">The update is ready to install.</string>
     <string name="app_update_download_failed">Couldn’t download or verify the update. Try again.</string>
     <string name="app_update_install">Install</string>
+    <string name="app_update_preparing">Preparing the update…</string>
+    <string name="app_update_rejected">Android couldn’t install the update.</string>
     <string name="app_update_install_failed">Couldn’t open the Android package installer.</string>
     <string name="app_update_install_permission">Allow installs from KernelPilot in Android settings, then try again.</string>
     <string name="manual_flasher_help">Choose an AnyKernel3 ZIP, a DTB, or a boot, recovery, init_boot, vendor_boot, vendor_kernel_boot or dtbo image. A DTB can go to a dedicated dtb partition or replace an existing tree in a boot image if it fits. Use dtb.img or a .dtb extension for DTB tables. Check the partition and slot before flashing.</string>

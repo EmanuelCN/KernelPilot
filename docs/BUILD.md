@@ -53,6 +53,29 @@ apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 The signed release APK uses the `io.github.kernelpilot` application ID.
 Without a signing configuration, Gradle produces an unsigned release build.
 
+## Baseline profiles on release installs
+
+Distribute the single signed APK. The release build keeps the AndroidX
+profile and metadata in `assets/dexopt/` and embeds the matching ART v015
+profile in `assets/art-profile/baseline.prof` before signing. Both come
+from the same optimized DEX files.
+
+* Android 15 and later can use the embedded profile during an ordinary
+  APK install or update.
+* On Android 9 through 14, KernelPilot's updater stages the new APK and
+  matching dex metadata in one install session. It uses v010 on Android
+  9 through 11 and v015 on Android 12 through 14. Android still asks for
+  confirmation. A missing or incompatible profile leaves the normal APK
+  installation available.
+* Android 7 through 8.1 and older installers that only pass the APK to
+  Android rely on AndroidX ProfileInstaller after launch. Compilation can
+  wait for background optimization.
+
+The device's ART policy determines whether compilation runs at install
+time. On devices with ART Service, check `adb shell pm art dump io.github.kernelpilot`
+immediately after installation. Look for `status=speed-profile` and an
+install reason on the primary ABI.
+
 ## Android API checks
 
 Run `./gradlew :app:lintDebug :app:lintRelease` to check both variants
