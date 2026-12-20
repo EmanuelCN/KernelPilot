@@ -70,6 +70,7 @@ import java.io.FileDescriptor
 import java.io.IOException
 import java.io.PrintWriter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /** Live battery reading from the sticky broadcast and BatteryManager (no root needed). */
@@ -208,6 +209,13 @@ internal class BatteryRead(val gauge: BatteryGauge) {
     val withCurrent = CompletableDeferred<BatteryGauge>()
     suspend fun sample() = withTimeoutOrNull(200L) { withCurrent.await() } ?: gauge
 
+    inline fun completeCurrent(sample: BatteryGauge, powerChanged: () -> Unit) {
+        // Completing the deferred can resume and finish the poll inline.
+        // Let the poll absorb a prompt reading before releasing it.
+        if (sample.currentUa != null) powerChanged()
+        withCurrent.complete(sample)
+    }
+
     suspend fun provideCurrent(block: suspend (BatteryGauge) -> Unit) {
         try {
             block(gauge)
@@ -318,9 +326,67 @@ internal data class MonitorNotificationContent(
     val expandedTitle: String? = null,
     val body: String? = null,
     val iconLevel: Int? = null,
-) {
-    fun shouldPublish(previous: MonitorNotificationContent?, screenOn: Boolean): Boolean =
-        screenOn || this != previous
+)
+
+internal class MonitorNotificationUpdates(private val queue: () -> Unit) {
+    @Volatile private var polling = false
+
+    // A prompt current reading belongs with this poll's updated session totals.
+    // Clear the flag before queuing so a later reading can request its own refresh.
+    inline fun poll(block: () -> Unit) {
+        polling = true
+        try {
+            block()
+        } finally {
+            polling = false
+        }
+        queue()
+    }
+
+    fun powerChanged() {
+        if (!polling) queue()
+    }
+
+    // Only the notification collector reads or writes the last successful post.
+    private var lastPublished: MonitorNotificationContent? = null
+    private var lastAccent: Accent? = null
+    private var retryAt: Long? = 0L
+
+    // Android can silently discard posts while notifications are blocked.
+    // Check once at startup, on explicit requests, and occasionally while blocked.
+    inline fun ready(now: Long, verify: Boolean, enabled: () -> Boolean, posted: () -> Boolean): Boolean {
+        if (!verify) {
+            val retry = retryAt ?: return true
+            if (now < retry) return false
+        }
+        retryAt = 0L // Retry on the next poll if the permission or channel check throws.
+        if (!enabled()) {
+            lastPublished = null
+            retryAt = now + 60_000L
+            return false
+        }
+        if (lastPublished != null) {
+            val active = try {
+                posted()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                // Repost once so a broken lookup cannot block future updates.
+                Log.w("BatteryMonitor", "Could not verify monitor notification", e)
+                false
+            }
+            if (!active) lastPublished = null
+        }
+        retryAt = null
+        return true
+    }
+
+    inline fun publishIfChanged(content: MonitorNotificationContent, accent: Accent, publish: () -> Unit) {
+        if (content == lastPublished && accent == lastAccent) return
+        publish()
+        lastPublished = content
+        lastAccent = accent
+    }
 }
 
 internal fun monitorScreenOn(displayState: Int?, isInteractive: () -> Boolean): Boolean = when (displayState) {
@@ -365,10 +431,10 @@ class MonitorService : Service() {
     private val temperatureRoot by lazy { LibsuPrivileged() }
     private val temperatureReader by lazy { CpuTemperatureReader(KernelIo(temperatureRoot)) }
     private val events = BatteryMonitorEvents()
+    private val verifyNotification = AtomicBoolean()
     private val sampleCpu = MutableStateFlow(false)
     private val batteryReads = Channel<CompletableDeferred<BatteryRead?>?>(Channel.CONFLATED)
     private val screenReads = Channel<Unit>(Channel.CONFLATED)
-    private val notifications = Channel<Boolean>(Channel.CONFLATED)
     private val saves = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var lastCurrent: BatteryCurrentSample? = null
     @Volatile private var notificationPower: BatteryNotificationPower? = null
@@ -412,6 +478,11 @@ class MonitorService : Service() {
                 BatteryReader.state(i)?.let(events::updateBattery)
                 return
             }
+            if (Build.VERSION.SDK_INT >= 28 && (i.action == NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED ||
+                i.action == NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED &&
+                    i.getStringExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID) == Channels.MONITOR)) {
+                verifyNotification.set(true)
+            }
             events.offer(i.action)
         }
     }
@@ -422,9 +493,20 @@ class MonitorService : Service() {
 
     private fun startMonitoring() {
         Log.i(TAG, "Foreground monitor started")
+        val notifications = Channel<Unit>(Channel.CONFLATED)
+        val updates = MonitorNotificationUpdates {
+            if (activeFlags.value?.run { battery || temp } == true) {
+                notificationQueuedAt = SystemClock.elapsedRealtime()
+                notifications.trySend(Unit)
+            }
+        }
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
+            if (Build.VERSION.SDK_INT >= 28) {
+                addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
+                addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+            }
             addAction(Intent.ACTION_BATTERY_CHANGED); addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         // Polling also reconciles state if a ROM delays delivery of a registered broadcast.
@@ -438,7 +520,7 @@ class MonitorService : Service() {
                 val event = events.next(interval)
                 val started = SystemClock.elapsedRealtime()
                 pollStartedAt = started
-                attempt("sample") { tick(event, started) }
+                updates.poll { attempt("sample") { tick(event, started) } }
                 pollCompletedAt = SystemClock.elapsedRealtime()
                 val cadence = BatteryMonitorEvents.intervalMs(wasInteractive != false)
                 interval = (cadence - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(250L)
@@ -533,7 +615,7 @@ class MonitorService : Service() {
                             BatteryNotificationPower.restore(cache, boot, started)
                         }
                         notificationPower = persisted
-                        if (persisted != null) queueNotification(heartbeat = false)
+                        if (persisted != null) updates.powerChanged()
                     }
                     attempt("refresh battery current") {
                         val raw = BatteryReader.rawCurrent(this@MonitorService)
@@ -548,8 +630,7 @@ class MonitorService : Service() {
                             BatteryNotificationPower(state.status, state.plugged, it, state.voltageMv, started)
                         }
                         if (power != null) notificationPower = power
-                        read.withCurrent.complete(sample)
-                        queueNotification(heartbeat = false)
+                        read.completeCurrent(sample) { updates.powerChanged() }
                         if (power != null && boot >= 0 && power.shouldPersist(persisted)) {
                             power.persist(cache, boot)
                             persisted = power
@@ -561,35 +642,35 @@ class MonitorService : Service() {
         scope.launch(Dispatchers.IO) {
             val manager = getSystemService(NotificationManager::class.java)
             var lastReport = 0L
-            var lastPublished: MonitorNotificationContent? = null
-            var lastAccent: Accent? = null
-            notifications.receiveAsFlow().combine(launcherIconAccent) { heartbeat, accent -> heartbeat to accent }
-                .collect { (heartbeat, accent) ->
+            notifications.receiveAsFlow().combine(launcherIconAccent) { _, accent -> accent }
+                .collect { accent ->
                     attempt("publish notification") {
                         val active = activeFlags.value ?: return@attempt
                         if (!active.battery && !active.temp) return@attempt
                         val screenOn = events.screenOn == true
                         val now = SystemClock.elapsedRealtime()
+                        if (!updates.ready(now, verifyNotification.getAndSet(false), enabled = {
+                                manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 26 ||
+                                    manager.getNotificationChannel(Channels.MONITOR)?.importance != NotificationManager.IMPORTANCE_NONE)
+                            }, posted = { manager.activeNotifications.any { it.id == NOTIF_ID } })) return@attempt
                         val battery = if (active.battery) events.battery?.let {
                             notificationPower?.applyTo(it, now) ?: it
                         } else null
                         val cpu = if (active.temp && screenOn) cpuTemperature?.takeIf { now - it.first <= 15_000L }?.second else null
                         val content = notificationContent(battery, cpu, active)
-                        if (accent == lastAccent && !content.shouldPublish(lastPublished, heartbeat && screenOn)) return@attempt
-                        val started = SystemClock.elapsedRealtime()
-                        publishStartedAt = started
-                        try {
-                            manager.notify(NOTIF_ID, buildNotification(content, accent))
-                            lastPublished = content
-                            lastAccent = accent
-                            val submitted = SystemClock.elapsedRealtime()
-                            notificationSubmittedAt = submitted
-                            if (lastReport == 0L || submitted - lastReport >= DIAGNOSTIC_INTERVAL_MS) {
-                                Log.i(TAG, "Notification submitted at uptime=${SystemClock.uptimeMillis()}ms")
-                                lastReport = submitted
+                        updates.publishIfChanged(content, accent) {
+                            publishStartedAt = SystemClock.elapsedRealtime()
+                            try {
+                                manager.notify(NOTIF_ID, buildNotification(content, accent))
+                                val submitted = SystemClock.elapsedRealtime()
+                                notificationSubmittedAt = submitted
+                                if (lastReport == 0L || submitted - lastReport >= DIAGNOSTIC_INTERVAL_MS) {
+                                    Log.i(TAG, "Notification submitted at uptime=${SystemClock.uptimeMillis()}ms")
+                                    lastReport = submitted
+                                }
+                            } finally {
+                                publishStartedAt = null
                             }
-                        } finally {
-                            publishStartedAt = null
                         }
                     }
                 }
@@ -666,6 +747,9 @@ class MonitorService : Service() {
             }
             monitoring = true
             startMonitoring()
+        } else {
+            // An explicit start can follow a grant or dismissal with unchanged content.
+            verifyNotification.set(true)
         }
         scope.launch {
             attempt("check service start") {
@@ -832,12 +916,6 @@ class MonitorService : Service() {
             }
             attempt("account for battery use") { account(battery, event, active, gauge, powered) }
         }
-        queueNotification(heartbeat = true)
-    }
-
-    private fun queueNotification(heartbeat: Boolean) {
-        notificationQueuedAt = SystemClock.elapsedRealtime()
-        notifications.trySend(heartbeat)
     }
 
     override fun dump(fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {

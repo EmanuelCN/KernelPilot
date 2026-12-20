@@ -4,24 +4,30 @@ import android.content.Intent
 import android.os.BatteryManager
 import android.view.Display
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.monitor.ACTION_RESET_BATTERY_STATS
 import io.github.kernelpilot.monitor.BatteryAccounting
 import io.github.kernelpilot.monitor.BatteryCurrentSample
+import io.github.kernelpilot.monitor.BatteryGauge
 import io.github.kernelpilot.monitor.BatteryNotificationPower
 import io.github.kernelpilot.monitor.BatteryMonitorEvents
 import io.github.kernelpilot.monitor.BatteryNow
+import io.github.kernelpilot.monitor.BatteryRead
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.monitor.BatteryTracker
+import io.github.kernelpilot.monitor.ChargeReading
 import io.github.kernelpilot.monitor.MonitorNotificationContent
+import io.github.kernelpilot.monitor.MonitorNotificationUpdates
 import io.github.kernelpilot.monitor.monitorAttempt
 import io.github.kernelpilot.monitor.monitorScreenOn
 import io.github.kernelpilot.ui.screens.isHyperOsChinaBuild
 import io.github.kernelpilot.ui.screens.isXiaomiDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,15 +74,170 @@ class BatteryMonitorTest {
         assertFalse(isHyperOsChinaBuild("1234567", "AP3A.241105.008 release-keys"))
     }
 
-    @Test fun idleNotificationsOnlyRepostWhenTheirVisibleContentChanges() {
+    private fun gauge(now: Long) = BatteryGauge(
+        BatteryNow(80f, BatteryManager.BATTERY_STATUS_DISCHARGING, 0, 30f, 4_000, null),
+        now, ChargeReading(4_000_000L, null, "android"), null,
+    )
+
+    @Test fun promptPowerAndUpdatedSessionReachTheNotificationTogetherEveryFiveSeconds() = runTest {
+        var session = BatteryAccounting.checkpoint(BatterySession(), 1_000, 1_000, 80f, true, false)
+        var currentMa = 0
+        val refreshes = mutableListOf<Pair<Int, Long>>()
+        val updates = MonitorNotificationUpdates { refreshes += currentMa to session.screenOnDrainMs }
+        for (tick in 1..12) {
+            val now = 1_000L + tick * BatteryMonitorEvents.intervalMs(interactive = true)
+            val read = BatteryRead(gauge(now))
+            // Let completion resume the poll immediately, before the reader continues.
+            val poll = async(UnconfinedTestDispatcher(testScheduler)) {
+                updates.poll {
+                    currentMa = read.sample().currentUa!! / 1_000
+                    session = BatteryAccounting.checkpoint(session, now, now, 80f, true, false)
+                }
+            }
+            assertFalse(poll.isCompleted)
+            read.completeCurrent(read.gauge.copy(currentUa = (-300 - tick) * 1_000)) { updates.powerChanged() }
+            assertTrue(poll.isCompleted)
+            poll.await()
+        }
+        assertEquals((1..12).map { -300 - it to it * 5_000L }, refreshes)
+    }
+
+    @Test fun onlyUsableLateCurrentRequestsAnExtraRefresh() = runTest {
+        var refreshes = 0
+        val updates = MonitorNotificationUpdates { refreshes++ }
+        val missed = BatteryRead(gauge(1_000))
+        updates.poll { assertEquals(missed.gauge, missed.sample()) }
+        missed.completeCurrent(missed.gauge) { updates.powerChanged() }
+        assertEquals(1, refreshes)
+        val late = BatteryRead(gauge(6_000))
+        updates.poll { assertEquals(late.gauge, late.sample()) }
+        assertEquals(2, refreshes)
+        late.completeCurrent(late.gauge.copy(currentUa = -350_000)) { updates.powerChanged() }
+        assertEquals(3, refreshes)
+    }
+
+    @Test fun handledFailuresRefreshButCancellationOnlyReleasesThePoll() = runTest {
+        var refreshes = 0
+        val updates = MonitorNotificationUpdates { refreshes++ }
+        updates.poll {
+            monitorAttempt({ }) {
+                updates.powerChanged()
+                error("accounting unavailable")
+            }
+        }
+        assertEquals(1, refreshes)
+        val cancelled = runCatching { updates.poll { throw CancellationException("stop") } }
+        assertTrue(cancelled.exceptionOrNull() is CancellationException)
+        assertEquals(1, refreshes)
+        updates.powerChanged()
+        assertEquals(2, refreshes)
+    }
+
+    @Test fun explicitStartRestoresOnlyAMissingNotificationWithoutCheckingOnEveryTick() {
+        val updates = MonitorNotificationUpdates { }
+        val content = MonitorNotificationContent("100% · Full")
+        var permissionChecks = 0
+        var checks = 0
+        var posts = 0
+        var active = false
+        fun refresh(now: Long, verify: Boolean = false) {
+            if (updates.ready(now, verify, { permissionChecks++; true }, { checks++; active })) {
+                updates.publishIfChanged(content, Accent.ORIGINAL) { posts++; active = true }
+            }
+        }
+        refresh(0)
+        repeat(24) { refresh((it + 1L) * 5_000L) }
+        assertEquals(1, permissionChecks)
+        assertEquals(0, checks)
+        refresh(121_000, verify = true)
+        assertEquals(1, posts)
+        active = false
+        refresh(122_000, verify = true)
+        refresh(127_000)
+        assertEquals(2, posts)
+        assertEquals(2, checks)
+        assertEquals(3, permissionChecks)
+    }
+
+    @Test fun persistentActiveNotificationsFailuresAllowOneRepostPerCheckAndKeepLiveUpdates() {
+        val updates = MonitorNotificationUpdates { }
+        val posts = mutableListOf<String>()
+        var queries = 0
+        fun refresh(now: Long, title: String, verify: Boolean = false) {
+            if (updates.ready(now, verify, enabled = { true }, posted = {
+                    queries++
+                    throw IllegalStateException("activeNotifications unavailable")
+                })) {
+                updates.publishIfChanged(MonitorNotificationContent(title), Accent.ORIGINAL) { posts += title }
+            }
+        }
+
+        refresh(0, "300 mA")
+        refresh(1_000, "300 mA", verify = true)
+        repeat(12) { refresh(5_000L * (it + 1), "300 mA") }
+        assertEquals(1, queries)
+        assertEquals(listOf("300 mA", "300 mA"), posts)
+
+        refresh(65_000, "350 mA")
+        refresh(66_000, "350 mA", verify = true)
+        refresh(70_000, "350 mA")
+        refresh(75_000, "400 mA")
+        assertEquals(2, queries)
+        assertEquals(listOf("300 mA", "300 mA", "350 mA", "350 mA", "400 mA"), posts)
+    }
+
+    @Test fun blockedNotificationRecoversOnGrantOrBoundedRetryEvenWhenContentIsStable() {
+        val updates = MonitorNotificationUpdates { }
+        val content = MonitorNotificationContent("CPU 34°C")
+        var enabled = false
+        var checks = 0
+        var posts = 0
+        fun refresh(now: Long, verify: Boolean = false) {
+            if (updates.ready(now, verify, { checks++; enabled }, { error("No active post") })) {
+                updates.publishIfChanged(content, Accent.ORIGINAL) { posts++ }
+            }
+        }
+        refresh(0)
+        enabled = true
+        refresh(5_000)
+        assertEquals(1, checks)
+        assertEquals(0, posts)
+        refresh(60_000)
+        assertEquals(1, posts)
+        enabled = false
+        refresh(65_000, verify = true)
+        enabled = true
+        refresh(66_000, verify = true)
+        assertEquals(2, posts)
+    }
+
+    @Test fun onlySuccessfulPostsSuppressIdenticalContentAndAccent() {
+        val updates = MonitorNotificationUpdates { }
         val current = MonitorNotificationContent("40% · Discharging", "40% · Discharging", "Screen off: 1m", 40)
-        assertTrue(current.shouldPublish(previous = null, screenOn = false))
-        assertFalse(current.copy().shouldPublish(current, screenOn = false))
-        assertTrue(current.copy().shouldPublish(current, screenOn = true))
-        assertTrue(current.copy(body = "Screen off: 2m").shouldPublish(current, screenOn = false))
-        assertTrue(current.copy(title = "40% · Charging").shouldPublish(current, screenOn = false))
-        assertTrue(current.copy(expandedTitle = "40% · Discharging 200 mA").shouldPublish(current, screenOn = false))
-        assertTrue(current.copy(iconLevel = null).shouldPublish(current, screenOn = false))
+        val posts = mutableListOf<Pair<MonitorNotificationContent, Accent>>()
+        fun post(content: MonitorNotificationContent, accent: Accent = Accent.ORIGINAL) =
+            updates.publishIfChanged(content, accent) { posts += content to accent }
+
+        val failure = runCatching { updates.publishIfChanged(current, Accent.ORIGINAL) { error("notify failed") } }
+        assertTrue(failure.isFailure)
+        post(current)
+        post(current.copy())
+        assertEquals(listOf(current to Accent.ORIGINAL), posts)
+
+        val changes = listOf(
+            current.copy(body = "Screen off: 2m") to Accent.ORIGINAL,
+            current.copy(title = "40% · Charging") to Accent.ORIGINAL,
+            current.copy(expandedTitle = "40% · Discharging 200 mA") to Accent.ORIGINAL,
+            current.copy(iconLevel = null) to Accent.ORIGINAL,
+            current to Accent.BLUE,
+        )
+        for ((content, accent) in changes) {
+            posts.clear()
+            post(content, accent)
+            post(content.copy(), accent)
+            post(current)
+            assertEquals(listOf(content to accent, current to Accent.ORIGINAL), posts)
+        }
     }
 
     @Test fun cachedNotificationPowerSurvivesScreenOffButExpiresOrDropsOnPowerTransition() {
