@@ -1,5 +1,6 @@
 import java.io.OutputStream
 import java.util.Properties
+import java.util.zip.ZipFile
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -250,4 +251,41 @@ androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildMonitorWorker, BuildNative::libraries)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildBootctlHelper, BuildNative::libraries)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildGedHelper, BuildNative::libraries)
+}
+
+// AGP packages the AndroidX profile in assets/dexopt and generates device-specific
+// dex metadata from the same optimized DEX files. Also embed the Android 12+ profile
+// where ART can find it during a standalone APK install.
+@CacheableTask
+abstract class EmbedArtProfile : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val profileOutputs: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun embed() {
+        val profile = profileOutputs.asFileTree.files.filter { it.extension == "dm" }.mapNotNull { dm ->
+            ZipFile(dm).use { zip ->
+                val entry = zip.getEntry("primary.prof") ?: return@use null
+                zip.getInputStream(entry).use { it.readBytes() }.takeIf { bytes ->
+                    bytes.size > 8 && String(bytes, 0, 8, Charsets.US_ASCII) == "pro\u0000015\u0000"
+                }
+            }
+        }.singleOrNull() ?: error("Expected one ART v015 baseline profile in AGP dex metadata")
+
+        val output = assets.file("art-profile/baseline.prof").get().asFile
+        output.parentFile.mkdirs()
+        output.writeBytes(profile)
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val embed = tasks.register<EmbedArtProfile>("embed${variantName}ArtProfile") {
+        profileOutputs.from(tasks.named("compile${variantName}ArtProfile"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(embed, EmbedArtProfile::assets)
 }
