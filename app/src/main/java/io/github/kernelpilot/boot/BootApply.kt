@@ -26,9 +26,12 @@ import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.launcherIconAccent
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.Props
+import io.github.kernelpilot.monitor.MonitorAccess
+import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.ui.validCustomPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.kernelpilot.kernel.migrateSaved
 import java.util.concurrent.atomic.AtomicReference
 
@@ -109,19 +113,27 @@ internal object BootDisabledAlert {
     }
 }
 
+internal suspend fun finishMonitorBroadcast(start: Job, finish: () -> Unit) {
+    try {
+        // Leave headroom for the broadcast deadline. A slow root session can
+        // continue independently after we release the broadcast.
+        if (withTimeoutOrNull(8_000L) { start.join() } == null) {
+            Log.w("BootApply", "Monitor startup is still pending after the broadcast wait")
+        }
+    } finally {
+        finish()
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val boot = intent.action == Intent.ACTION_BOOT_COMPLETED
         if (!boot && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         initGraph(context)
         val pending = goAsync()
-        val app = context.applicationContext
-        graph.scope.launch {
-            try {
-                io.github.kernelpilot.monitor.MonitorService.updateStart(app)
-            } finally {
-                pending.finish()
-            }
+        val start = MonitorService.startIfEnabled(context)
+        graph.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            finishMonitorBroadcast(start, pending::finish)
         }
         if (!boot) return
         try {
@@ -189,7 +201,16 @@ class BootApplyService : Service() {
             }
             return START_NOT_STICKY
         }
-        startFg(getString(R.string.boot_waiting), cancellable = true)
+        try {
+            startFg(getString(R.string.boot_waiting), cancellable = true)
+        } catch (e: SecurityException) {
+            if (Build.VERSION.SDK_INT < 34 || !MonitorAccess.specialUseDenied(e)) throw e
+            // The same boot broadcast also starts the battery monitor, which may
+            // run with a battery exemption even when specialUse is unavailable.
+            Log.w("BootApply", "Android denied foreground access, skipping boot apply", e)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         if (job == null) job = scope.launch { runApply() }
         return START_NOT_STICKY
     }

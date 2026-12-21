@@ -90,6 +90,7 @@ import io.github.kernelpilot.ui.screens.BatteryPowerScreen
 import io.github.kernelpilot.ui.screens.BatterySelection
 import io.github.kernelpilot.ui.screens.BatterySessionsScreen
 import io.github.kernelpilot.ui.screens.BatterySettingsDestination
+import io.github.kernelpilot.ui.screens.MonitorSetupPrompt
 import io.github.kernelpilot.ui.screens.BusControlScreen
 import io.github.kernelpilot.ui.screens.CgroupsScreen
 import io.github.kernelpilot.ui.screens.CoreControlScreen
@@ -284,6 +285,10 @@ internal fun AppShell(
     }
     val showPerfMon = overlayMenu == OverlayTile.PERF_MON && backStack.lastOrNull()?.destination() == LiveMonitor
     val showRecordingSetup = overlayMenu == OverlayTile.RECORDING && backStack.lastOrNull() == PerformanceRecording
+    val destination = backStack.lastOrNull()?.destination()
+    if (destination.isBatteryDestination() || destination == SettingsRoute) {
+        MonitorSetupPrompt(temperatureOnly = destination == SettingsRoute)
+    }
     val currentRoute = backStack.asReversed().firstNotNullOfOrNull {
         when (val route = it.destination()) {
             is KernelSection, CpuGpu, GpuControl, DisplayRefreshRate -> KernelSettings

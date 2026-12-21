@@ -65,6 +65,8 @@ import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.monitor.AndroidBatteryHistory
+import io.github.kernelpilot.monitor.MonitorAccess
+import io.github.kernelpilot.monitor.MonitorSetup
 import io.github.kernelpilot.ui.nav.BatteryApps
 import io.github.kernelpilot.ui.nav.BatteryDetails
 import io.github.kernelpilot.ui.nav.BatteryPower
@@ -376,6 +378,7 @@ internal fun rememberBatteryView(): BatteryView? {
 @Composable
 internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modifier) {
     val view = rememberBatteryView()
+    val monitorSetup by MonitorAccess.setup.status.collectAsStateWithLifecycle()
     val preference by graph.settings.flow(Settings.batteryPeriod)
         .collectAsStateWithLifecycle(Settings.batteryPeriod.default)
     val range = Range.fromPreference(preference)
@@ -395,6 +398,7 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
         verticalArrangement = Arrangement.spacedBy(Space.s),
     ) {
         item("heading") { SubmenuHeading(stringResource(R.string.battery_monitor)) }
+        if (monitorSetup == MonitorSetup.LATER) item("monitor-setup") { MonitorSetupNotice() }
         item("graph") {
             Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
                 color = searchCardColor(MaterialTheme.colorScheme.surfaceContainer)) {

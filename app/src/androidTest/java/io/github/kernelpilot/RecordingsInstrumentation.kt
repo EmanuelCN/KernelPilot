@@ -2,8 +2,13 @@ package io.github.kernelpilot
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.Messenger
+import android.os.Parcel
 import io.github.kernelpilot.monitor.FpsSource
+import io.github.kernelpilot.monitor.MonitorStartIpc
 import io.github.kernelpilot.monitor.recording.FrameBatch
 import io.github.kernelpilot.monitor.recording.FrameSegment
 import io.github.kernelpilot.monitor.recording.RecordedFrame
@@ -13,6 +18,7 @@ import io.github.kernelpilot.monitor.recording.RecordingTarget
 import io.github.kernelpilot.monitor.recording.SECOND_NS
 import io.github.kernelpilot.monitor.recording.TelemetryPoint
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -22,11 +28,13 @@ import kotlin.math.abs
 /** On-device coverage for SQLite transactions, restart recovery, graph reads, and deletion. */
 class RecordingsInstrumentation : Instrumentation() {
     private var verifyMonitoring = false
+    private var verifyMonitorStart = false
     private var verifySettingsBackup = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         verifyMonitoring = arguments?.getString("monitoring") == "true"
+        verifyMonitorStart = arguments?.getString("monitorStart") == "true"
         verifySettingsBackup = arguments?.getString("settingsBackup") == "true"
         start()
     }
@@ -35,7 +43,10 @@ class RecordingsInstrumentation : Instrumentation() {
         val name = "recording-test-${UUID.randomUUID()}.db"
         val result = Bundle()
         try {
-            if (verifySettingsBackup) {
+            if (verifyMonitorStart) {
+                exerciseMonitorStart()
+                result.putString("stream", "\nMonitor start callback survived framework-only unparceling.\n")
+            } else if (verifySettingsBackup) {
                 exerciseSettingsBackup(targetContext)
                 result.putString("stream", "\nNon-root restore, legacy migration and all-store round trip passed.\n")
             } else {
@@ -49,6 +60,24 @@ class RecordingsInstrumentation : Instrumentation() {
             finish(Activity.RESULT_CANCELED, result)
         } finally {
             targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun exerciseMonitorStart() = runBlocking {
+        check(Build.VERSION.SDK_INT >= 34) { "Monitor start reporting requires Android 14 or newer" }
+        val reply = CompletableDeferred<Int>()
+        val request = Intent()
+        MonitorStartIpc.attach(request) { reply.complete(it) }
+        val parcel = Parcel.obtain()
+        try {
+            request.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            val received = Intent.CREATOR.createFromParcel(parcel)
+            received.setExtrasClassLoader(Messenger::class.java.classLoader)
+            MonitorStartIpc.report(received, MonitorStartIpc.ACCESS_DENIED)
+            check(withTimeout(2_000) { reply.await() } == MonitorStartIpc.ACCESS_DENIED)
+        } finally {
+            parcel.recycle()
         }
     }
 

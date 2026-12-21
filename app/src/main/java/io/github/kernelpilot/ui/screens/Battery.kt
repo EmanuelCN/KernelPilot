@@ -61,7 +61,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.ContentCopy
 import io.github.kernelpilot.monitor.BatteryStatsParser
+import io.github.kernelpilot.monitor.MonitorAccess
 import io.github.kernelpilot.monitor.MonitorService
+import io.github.kernelpilot.monitor.MonitorSetup
 import io.github.kernelpilot.ui.components.Notice
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.SwitchSegment
@@ -271,7 +273,12 @@ private fun BatteryOptionsTab(visible: Boolean) {
     val batteryMonitoring = v(Settings.batteryService)
     val temperatureMonitoring = v(Settings.tempNotification)
     val showPowerSettings = batteryMonitoring || temperatureMonitoring
-    LaunchedEffect(visible, batteryMonitoring, xiaomi, chinaFirmware) {
+    val monitorSetup by MonitorAccess.setup.status.collectAsStateWithLifecycle()
+    LaunchedEffect(visible, batteryMonitoring, xiaomi, chinaFirmware, monitorSetup) {
+        if (monitorSetup != MonitorSetup.CLEAR) {
+            showBatteryPowerHelp = false
+            return@LaunchedEffect
+        }
         if (visible && batteryMonitoring && xiaomi && chinaFirmware && !graph.settings.get(Settings.batteryPowerPromptShown)) {
             graph.settings.set(Settings.batteryPowerPromptShown, true)
             showBatteryPowerHelp = true
@@ -280,6 +287,7 @@ private fun BatteryOptionsTab(visible: Boolean) {
     val level = v(Settings.resetLevel); val idle = v(Settings.idleDrainThreshold); val bf = v(Settings.batteryFahrenheit)
     SearchLazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
         item("heading") { SubmenuHeading(stringResource(R.string.settings), bottomPadding = Space.xl) }
+        if (showPowerSettings && monitorSetup == MonitorSetup.LATER) item("monitor-setup") { MonitorSetupNotice() }
         item(R.string.battery_service, contentType = "setting") { SwitchSegment(0, if (showPowerSettings) 2 else 1, stringResource(R.string.battery_service),
             batteryMonitoring, { set(Settings.batteryService, it, restart = true) },
             supporting = stringResource(R.string.battery_service_summary)) }
@@ -301,7 +309,8 @@ private fun BatteryOptionsTab(visible: Boolean) {
                         if (graph.settings.get(Settings.batteryPeriod) == Range.SESSION.name &&
                             BatterySelection.visit.value.session == null) BatterySelection.selectPeriod(null)
                     }
-                }, supporting = stringResource(R.string.battery_since_full_charge_summary))
+                }, modifier = Modifier.padding(top = Space.s),
+                supporting = stringResource(R.string.battery_since_full_charge_summary))
         }
         advancedStatsSection(ctx, onSetup = { adbSheet = true })
         section(R.string.reset_stats)
@@ -325,7 +334,8 @@ private fun BatteryOptionsTab(visible: Boolean) {
         item(R.string.charging_watts, contentType = "setting") { SwitchSegment(2, 3, stringResource(R.string.charging_watts), v(Settings.chargingWatts), { set(Settings.chargingWatts, it) },
             supporting = stringResource(R.string.charging_watts_summary)) }
     }
-    if (visible && showPowerSettings && showBatteryPowerHelp) {
+    if (visible && showPowerSettings && showBatteryPowerHelp &&
+        (monitorSetup == MonitorSetup.CLEAR || monitorSetup == MonitorSetup.LATER)) {
         val configuration = LocalConfiguration.current
         var lastExit by remember(ctx, configuration) { mutableStateOf<String?>(null) }
         if (Build.VERSION.SDK_INT >= 30) {
@@ -457,15 +467,7 @@ private fun AdbSetupSheet(onDismiss: () -> Unit) {
             Text(stringResource(R.string.adb_setup_title), style = MaterialTheme.typography.titleLargeEmphasized)
             Text(stringResource(R.string.adb_setup_unlocks), style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(R.string.adb_setup_steps), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            commands.forEach { command ->
-                androidx.compose.material3.Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                    Row(Modifier.fillMaxWidth().padding(start = Space.m), verticalAlignment = Alignment.CenterVertically) {
-                        Text(command, Modifier.weight(1f).padding(vertical = Space.m), style = io.github.kernelpilot.ui.theme.AppTheme.ext.monoSmall)
-                        io.github.kernelpilot.ui.components.IconAction(androidx.compose.material.icons.Icons.Rounded.ContentCopy,
-                            stringResource(R.string.copy), { copy(ctx, command) })
-                    }
-                }
-            }
+            commands.forEach { command -> AdbCommand(command) }
             androidx.compose.material3.OutlinedButton(onClick = { copy(ctx, commands.joinToString("\n")) }, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.copy_all_commands))
             }
@@ -484,6 +486,119 @@ private fun AdbSetupSheet(onDismiss: () -> Unit) {
                 }
                 if (BatteryStatsAccess.adbGranted(ctx)) close {}
             }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.check_again)) }
+        }
+    }
+}
+
+@Composable
+internal fun MonitorSetupNotice() {
+    Notice(Icons.Rounded.Info, stringResource(R.string.monitor_setup_blocked)) {
+        TextButton(onClick = MonitorAccess.setup::show) { Text(stringResource(R.string.set_up)) }
+    }
+}
+
+private enum class MonitorChoice { OPTIONS, ADB, BATTERY }
+
+@Composable
+internal fun MonitorSetupPrompt(temperatureOnly: Boolean) {
+    val setup = MonitorAccess.setup
+    val state by setup.status.collectAsStateWithLifecycle()
+    if (state == MonitorSetup.CLEAR || state == MonitorSetup.LATER) return
+    if (temperatureOnly && !graph.settings.flow(Settings.tempNotification)
+            .collectAsStateWithLifecycle(false).value) return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var choice by rememberSaveable { mutableStateOf(MonitorChoice.OPTIONS) }
+    var saving by remember { mutableStateOf(false) }
+    val checking = state == MonitorSetup.CHECKING
+    fun applyChoice() {
+        if (saving || checking) return
+        if (state == MonitorSetup.SETTINGS_OPEN) {
+            MonitorService.startIfEnabled(ctx, check = true)
+            return
+        }
+        val battery = choice == MonitorChoice.BATTERY
+        setup.show()
+        saving = true
+        scope.launch {
+            try {
+                graph.settings.set(Settings.monitorBatteryExemption, battery)
+            } catch (_: java.io.IOException) {
+                setup.saveFailed()
+                return@launch
+            } finally {
+                saving = false
+            }
+            if (battery && !MonitorAccess.exempt(ctx)) {
+                // Resume starts the check. Multi-window users can also check explicitly
+                // while Android Settings is still open alongside Kernel Pilot.
+                setup.settingsOpened(openBatteryPowerSettings(ctx, xiaomi = false, optimizationListFirst = true))
+            } else {
+                MonitorService.startIfEnabled(ctx, check = true)
+            }
+        }
+    }
+    AppSheet(onDismiss = setup::dismiss) { close ->
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.xl)
+            .padding(bottom = Space.xl), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+            Text(stringResource(R.string.monitor_setup_title), style = MaterialTheme.typography.titleLargeEmphasized)
+            when (choice) {
+                MonitorChoice.OPTIONS -> {
+                    Text(stringResource(R.string.monitor_setup_blocked))
+                    Text(stringResource(R.string.monitor_setup_adb_summary), style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = { choice = MonitorChoice.ADB }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.monitor_setup_adb))
+                    }
+                    Text(stringResource(R.string.monitor_setup_battery_summary), style = MaterialTheme.typography.bodyMedium)
+                    androidx.compose.material3.OutlinedButton(onClick = { choice = MonitorChoice.BATTERY },
+                        modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.monitor_setup_battery)) }
+                }
+                MonitorChoice.ADB -> {
+                    Text(stringResource(R.string.monitor_setup_adb_steps), style = MaterialTheme.typography.bodyMedium)
+                    AdbCommand(remember(ctx) { MonitorAccess.adbCommand(ctx.packageName, android.os.Process.myUid()) })
+                }
+                MonitorChoice.BATTERY -> {
+                    Text(stringResource(R.string.monitor_setup_battery_steps), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (choice != MonitorChoice.OPTIONS) {
+                val battery = choice == MonitorChoice.BATTERY
+                if (state == MonitorSetup.FAILED || state == MonitorSetup.SETTINGS_UNAVAILABLE) {
+                    Text(stringResource(if (state == MonitorSetup.SETTINGS_UNAVAILABLE) R.string.battery_background_settings_unavailable
+                        else R.string.monitor_setup_failed), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error)
+                }
+                val label = when {
+                    checking -> R.string.access_checking
+                    state == MonitorSetup.SETTINGS_OPEN -> R.string.check_again
+                    battery && !MonitorAccess.exempt(ctx) -> R.string.battery_background_settings_open
+                    else -> R.string.check_again
+                }
+                Button(onClick = ::applyChoice, enabled = !saving && !checking, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(label))
+                }
+                TextButton(onClick = {
+                    setup.show()
+                    choice = MonitorChoice.OPTIONS
+                }, enabled = !saving && !checking) {
+                    Text(stringResource(R.string.back))
+                }
+            } else {
+                TextButton(onClick = { close {} }) { Text(stringResource(R.string.later)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdbCommand(command: String) {
+    val ctx = LocalContext.current
+    androidx.compose.material3.Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Row(Modifier.fillMaxWidth().padding(start = Space.m), verticalAlignment = Alignment.CenterVertically) {
+            SelectionContainer(Modifier.weight(1f)) {
+                Text(command, Modifier.padding(vertical = Space.m), style = io.github.kernelpilot.ui.theme.AppTheme.ext.monoSmall)
+            }
+            io.github.kernelpilot.ui.components.IconAction(Icons.Rounded.ContentCopy, stringResource(R.string.copy), { copy(ctx, command) })
         }
     }
 }

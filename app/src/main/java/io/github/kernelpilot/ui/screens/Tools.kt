@@ -92,7 +92,9 @@ import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.ThemeMode
 import io.github.kernelpilot.flash.KernelUpdates
 import io.github.kernelpilot.graph
+import io.github.kernelpilot.monitor.MonitorAccess
 import io.github.kernelpilot.monitor.MonitorService
+import io.github.kernelpilot.monitor.MonitorSetup
 import io.github.kernelpilot.supportsWallpaperColors
 import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.LocalSnackbar
@@ -184,6 +186,7 @@ internal class SettingsTransferModel : ViewModel() {
 @Composable
 fun SettingsScreen() {
     val app = graph
+    val monitorSetup by MonitorAccess.setup.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
     val openAppUpdate = LocalOpenAppUpdate.current
@@ -340,6 +343,9 @@ fun SettingsScreen() {
                     }) { pickLogFolder(enable = false) }
             }
             section(R.string.cpu_temperature, topPadding = Space.l)
+            if (value(Settings.tempNotification) && monitorSetup == MonitorSetup.LATER) {
+                item("monitor-setup") { MonitorSetupNotice() }
+            }
             item(R.string.show_notification) {
                 SettingSwitch(0, 2, R.string.show_notification, value(Settings.tempNotification), { on ->
                     scope.launch {

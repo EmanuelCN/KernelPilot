@@ -112,6 +112,7 @@ class SettingsBackupTest {
         assertFalse("boot_alert_pending" in prefs)
         assertFalse("boot_in_progress" in prefs)
         assertFalse("boot_strikes" in prefs)
+        assertFalse("monitor_battery_exemption" in prefs)
         val stores = document.stores!!
         assertEquals(boot, AppJson.decodeFromJsonElement(BootConfig.serializer(), stores.getValue("boot")))
         assertEquals(custom, AppJson.decodeFromJsonElement(CustomTunables.serializer(), stores.getValue("custom")))

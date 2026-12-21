@@ -6,7 +6,8 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal val portablePreferences: List<Pref<*>>
     get() = Settings.ALL - setOf(Settings.bootAlertPending, Settings.bootInProgress, Settings.bootStrikes, Settings.bootDisabledReason,
-        Settings.batteryPowerPromptShown, Settings.kernelLogUseFolder, Settings.kernelLogFolder, Settings.displayRateBaseline)
+        Settings.batteryPowerPromptShown, Settings.monitorBatteryExemption, Settings.kernelLogUseFolder,
+        Settings.kernelLogFolder, Settings.displayRateBaseline)
 
 internal fun preferenceTag(value: Any?) = when (value) {
     is Boolean -> "b"

@@ -840,6 +840,15 @@
     <string name="learned_capacity">Last learned battery capacity</string>
     <string name="time_on_battery">Time on battery</string>
     <string name="battery_service">Battery monitor service</string>
+    <string name="monitor_setup_title">Set up background monitoring</string>
+    <string name="monitor_setup_blocked">Android blocked the monitor. New background readings are paused.</string>
+    <string name="monitor_setup_adb">Use ADB (recommended)</string>
+    <string name="monitor_setup_adb_summary">Run one command from a computer to give Kernel Pilot foreground service access. This keeps the monitor at higher priority and leaves battery optimization unchanged.</string>
+    <string name="monitor_setup_adb_steps">Enable USB or wireless debugging and connect to a computer with ADB. Run this command to allow Kernel Pilot’s special-use foreground services, then tap Check again.</string>
+    <string name="monitor_setup_battery">Use a battery exemption</string>
+    <string name="monitor_setup_battery_summary">No computer needed. Turning off battery optimization for Kernel Pilot can use more power. Android may interrupt readings when memory is low.</string>
+    <string name="monitor_setup_battery_steps">In Battery optimization, show All apps, select Kernel Pilot, and choose Don’t optimize. Return here to start monitoring. If the exemption is already active, tap Check again.</string>
+    <string name="monitor_setup_failed">The monitor couldn’t start. Check the setting or go back to try the other option.</string>
     <string name="battery_service_summary">Tracks screen-on/off drain and deep sleep in a persistent notification</string>
     <string name="battery_background_settings">Background battery settings</string>
     <string name="battery_background_settings_summary">Allow updates if the notification freezes in the background</string>

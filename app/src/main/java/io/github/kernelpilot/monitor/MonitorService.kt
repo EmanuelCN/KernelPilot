@@ -1,10 +1,10 @@
 package io.github.kernelpilot.monitor
 
 import android.app.ActivityManager
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
+import android.app.ServiceStartNotAllowedException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,10 +15,17 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.os.BadParcelableException
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import android.os.PowerManager
+import android.os.Process
+import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.Settings.Global
 import android.util.Log
@@ -26,6 +33,7 @@ import android.view.Display
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
 import io.github.kernelpilot.R
@@ -39,12 +47,14 @@ import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.Pref
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.Accent
+import io.github.kernelpilot.graph
 import io.github.kernelpilot.launcherIconAccent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -381,7 +391,10 @@ internal class MonitorNotificationUpdates(private val queue: () -> Unit) {
         return true
     }
 
-    inline fun publishIfChanged(content: MonitorNotificationContent, accent: Accent, publish: () -> Unit) {
+    inline fun publishIfChanged(content: MonitorNotificationContent, accent: Accent, refresh: Boolean = false, publish: () -> Unit) {
+        // Foreground promotion replaced the previous post with a placeholder.
+        // Keep it invalidated until a real update succeeds, even if notify throws.
+        if (refresh) lastPublished = null
         if (content == lastPublished && accent == lastAccent) return
         publish()
         lastPublished = content
@@ -395,7 +408,7 @@ internal fun monitorScreenOn(displayState: Int?, isInteractive: () -> Boolean): 
     else -> isInteractive()
 }
 
-// These long-lived collectors run in the foreground-service process. Retain the last
+// These long-lived collectors run in the monitor process. Retain the last
 // preferences through a transient disk error and wait before reopening the store.
 internal val Settings.monitorPreferences get() = observe { it }.retryWhen { cause, attempt ->
     if (cause !is IOException) return@retryWhen false
@@ -413,8 +426,35 @@ internal suspend fun <T> monitorAttempt(onError: (Exception) -> Unit, run: suspe
     null
 }
 
+/** Only framework classes cross the process boundary, even if the system reads the extras. */
+internal object MonitorStartIpc {
+    private const val EXTRA_START_RESULT = "io.github.kernelpilot.extra.MONITOR_START_RESULT"
+    const val STARTED = 1
+    const val ACCESS_DENIED = 2
+    const val START_RESTRICTED = 3
+
+    fun attach(intent: Intent, reply: (Int) -> Unit) {
+        intent.putExtra(EXTRA_START_RESULT, Messenger(Handler(Looper.getMainLooper()) {
+            reply(it.what)
+            true
+        }))
+    }
+
+    fun report(intent: Intent?, result: Int) {
+        if (intent == null || Build.VERSION.SDK_INT < 34) return
+        try {
+            IntentCompat.getParcelableExtra(intent, EXTRA_START_RESULT, Messenger::class.java)
+                ?.send(Message.obtain(null, result))
+        } catch (_: RemoteException) {
+            // The caller may have exited while the service was starting.
+        } catch (e: BadParcelableException) {
+            Log.w("BatteryMonitor", "Could not read the monitor start callback", e)
+        }
+    }
+}
+
 /**
- * Foreground service behind the battery monitor and the CPU temperature notification.
+ * Service behind the battery monitor and the CPU temperature notification.
  * It only runs when one of those features is enabled.
  */
 class MonitorService : Service() {
@@ -489,10 +529,13 @@ class MonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = sessionMessenger.binder
 
-    private var monitoring = false
+    @Volatile private var mode: MonitorMode? = null
+    private var lastStartId = 0
+    private val notificationLock = Any()
+    private val refreshPost = AtomicBoolean()
 
     private fun startMonitoring() {
-        Log.i(TAG, "Foreground monitor started")
+        Log.i(TAG, "Monitor started in $mode mode")
         val notifications = Channel<Unit>(Channel.CONFLATED)
         val updates = MonitorNotificationUpdates {
             if (activeFlags.value?.run { battery || temp } == true) {
@@ -658,10 +701,14 @@ class MonitorService : Service() {
                         } else null
                         val cpu = if (active.temp && screenOn) cpuTemperature?.takeIf { now - it.first <= 15_000L }?.second else null
                         val content = notificationContent(battery, cpu, active)
-                        updates.publishIfChanged(content, accent) {
+                        updates.publishIfChanged(content, accent, refreshPost.getAndSet(false)) {
                             publishStartedAt = SystemClock.elapsedRealtime()
                             try {
-                                manager.notify(NOTIF_ID, buildNotification(content, accent))
+                                val notification = buildNotification(content, accent)
+                                synchronized(notificationLock) {
+                                    if (!scope.isActive) return@attempt
+                                    manager.notify(NOTIF_ID, notification)
+                                }
                                 val submitted = SystemClock.elapsedRealtime()
                                 notificationSubmittedAt = submitted
                                 if (lastReport == 0L || submitted - lastReport >= DIAGNOSTIC_INTERVAL_MS) {
@@ -734,23 +781,49 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!monitoring) {
+        lastStartId = startId
+        if (intent == null && Build.VERSION.SDK_INT >= 34 && MonitorAccess.exempt(this)) {
+            // A sticky restart loses the intent. The system allowlist alone does not
+            // establish that the user chose the lower-priority service in Kernel Pilot.
+            scope.launch {
+                val selected = withTimeoutOrNull(1_000L) {
+                    attempt("read monitor start preference") { settings.get(Settings.monitorBatteryExemption) }
+                } == true
+                withContext(Dispatchers.Main.immediate) {
+                    if (lastStartId == startId) startMonitor(null, startId, selected)
+                }
+            }
+            return START_STICKY
+        }
+        return startMonitor(intent, startId, intent?.getBooleanExtra(EXTRA_REGULAR_START, false) == true)
+    }
+
+    private fun startMonitor(intent: Intent?, startId: Int, regular: Boolean): Int {
+        val previous = mode
+        if (previous != MonitorMode.FOREGROUND) {
             Channels.ensure(this)
-            try {
-                startFg(buildNotification(MonitorNotificationContent(getString(R.string.app_name))))
-            } catch (e: IllegalStateException) {
-                // Android can withdraw start eligibility between the caller and promotion.
-                if (Build.VERSION.SDK_INT < 31 || e !is ForegroundServiceStartNotAllowedException) throw e
-                Log.w(TAG, "Foreground promotion denied; waiting for the next eligible start", e)
+            val notification = buildNotification(MonitorNotificationContent(getString(R.string.app_name)))
+            val accepted = tryForegroundStart(intent) {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    mode = MonitorAccess.startMode(regular, { MonitorAccess.exempt(this) }) { startFg(notification) }
+                } else {
+                    startFg(notification)
+                    mode = MonitorMode.FOREGROUND
+                }
+            }
+            if (!accepted) {
                 stopSelfResult(startId)
                 return START_NOT_STICKY
             }
-            monitoring = true
+            if (previous == MonitorMode.EXEMPT && mode == MonitorMode.FOREGROUND) refreshPost.set(true)
+        }
+        if (previous == null) {
             startMonitoring()
         } else {
             // An explicit start can follow a grant or dismissal with unchanged content.
             verifyNotification.set(true)
         }
+        MonitorStartIpc.report(intent, MonitorStartIpc.STARTED)
         scope.launch {
             attempt("check service start") {
                 val prefs = settings.monitorPreferences.first()
@@ -928,7 +1001,7 @@ class MonitorService : Service() {
             "notificationSubmittedAgoMs=${age(notificationSubmittedAt)}")
         val restricted = if (Build.VERSION.SDK_INT >= 28) getSystemService(ActivityManager::class.java).isBackgroundRestricted else null
         val exempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
-        writer.println("BatteryMonitor backgroundRestricted=$restricted batteryOptimizationExempt=$exempt")
+        writer.println("BatteryMonitor backgroundRestricted=$restricted batteryOptimizationExempt=$exempt mode=$mode")
         writer.println("BatteryMonitor chargeSource=$gaugeSource measuringCharge=${flags?.battery == true && tracker.measuring}")
         val manager = getSystemService(NotificationManager::class.java)
         try {
@@ -1025,9 +1098,12 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(receiver) }
-        Log.i(TAG, "Foreground monitor stopped")
+        Log.i(TAG, "Monitor stopped")
         scope.cancel()
-        if (monitoring) lifecycleScope.launch {
+        if (mode != MonitorMode.FOREGROUND && Build.VERSION.SDK_INT >= 34) synchronized(notificationLock) {
+            cancelRegularPost(this)
+        }
+        if (mode != null) lifecycleScope.launch {
             monitorAttempt({ Log.w(TAG, "Could not flush battery accounting", it) }) {
                 tracker.flush()
                 history.flush()
@@ -1038,6 +1114,7 @@ class MonitorService : Service() {
 
     companion object {
         private const val TAG = "BatteryMonitor"
+        private const val EXTRA_REGULAR_START = "io.github.kernelpilot.extra.REGULAR_MONITOR_START"
         private const val DIAGNOSTIC_INTERVAL_MS = 60_000L
         private const val SNAPSHOT_MS = 60 * 60_000L
         private const val SNAPSHOT_MIN_MS = 10 * 60_000L
@@ -1046,6 +1123,14 @@ class MonitorService : Service() {
         internal const val PROCESS_SUFFIX = ":battery_monitor"
         private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private var session: JsonStore<BatterySession>? = null
+
+        private fun cancelRegularPost(ctx: Context) {
+            try {
+                ctx.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Could not remove the monitor notification", e)
+            }
+        }
 
         private fun sessionStore(ctx: Context): JsonStore<BatterySession> = synchronized(this) {
             session ?: JsonStore(File(ctx.filesDir, BatterySessionIpc.SESSION_FILE), BatterySession.serializer(), BatterySession())
@@ -1059,22 +1144,78 @@ class MonitorService : Service() {
                 battery || temperature
             }.first()
 
-        internal suspend fun updateStart(ctx: Context) {
-            val app = ctx.applicationContext
-            monitorAttempt({ Log.w(TAG, "Could not start or stop the battery monitor", it) }) {
-                val i = Intent(app, MonitorService::class.java)
-                if (anyEnabled(Settings(app))) ContextCompat.startForegroundService(app, i) else app.stopService(i)
+        internal inline fun tryForegroundStart(intent: Intent? = null, start: () -> Unit): Boolean = try {
+            start()
+            true
+        } catch (e: RuntimeException) {
+            // Android can deny specialUse at promotion even when the manifest declares it.
+            val restricted = Build.VERSION.SDK_INT >= 31 && e is ServiceStartNotAllowedException
+            if (e !is SecurityException && !restricted) throw e
+            Log.w(TAG, "Foreground start denied", e)
+            val accessDenied = Build.VERSION.SDK_INT >= 34 && MonitorAccess.specialUseDenied(e)
+            MonitorStartIpc.report(intent, if (accessDenied) MonitorStartIpc.ACCESS_DENIED else MonitorStartIpc.START_RESTRICTED)
+            false
+        }
+
+        private suspend fun requestStart(app: Context, id: Long, action: String? = null) {
+            val intent = Intent(app, MonitorService::class.java).setAction(action)
+            if (Build.VERSION.SDK_INT < 34) {
+                tryForegroundStart(intent) { ContextCompat.startForegroundService(app, intent) }
+                return
+            }
+            val settings = Settings(app)
+            val regular = settings.get(Settings.monitorBatteryExemption) && MonitorAccess.exempt(app)
+            if (regular) intent.putExtra(EXTRA_REGULAR_START, true)
+            val setup = MonitorAccess.setup
+            setup.start(id, regular, dispatch = { reply ->
+                val request = Intent(intent)
+                MonitorStartIpc.attach(request, reply)
+                tryForegroundStart(request) {
+                    if (regular) app.startService(request) else ContextCompat.startForegroundService(app, request)
+                }
+            }) {
+                monitorAttempt({ Log.w(TAG, "Could not restore monitor access", it) }) {
+                    MonitorAccess.recover(graph.priv, Process.myUid(),
+                        mode = { MonitorAccess.mode(app) },
+                        enabled = {
+                            setup.active(id) && if (action == ACTION_RESET_BATTERY_STATS)
+                                settings.get(Settings.batteryService) else anyEnabled(settings)
+                        },
+                    )
+                } == true
+            }
+        }
+
+        private suspend fun updateStart(app: Context, id: Long) {
+            val setup = MonitorAccess.setup
+            monitorAttempt({
+                setup.checkFailed(id)
+                Log.w(TAG, "Could not start or stop the battery monitor", it)
+            }) {
+                if (anyEnabled(Settings(app))) requestStart(app, id)
+                else if (setup.clear(id)) {
+                    // A killed regular service can leave a post without an onDestroy callback.
+                    if (!app.stopService(Intent(app, MonitorService::class.java)) && Build.VERSION.SDK_INT >= 34 &&
+                        Settings(app).get(Settings.monitorBatteryExemption)) cancelRegularPost(app)
+                }
             }
         }
 
         internal fun requestBatteryStatsReset(ctx: Context) {
-            val reset = Intent(ctx, MonitorService::class.java).setAction(ACTION_RESET_BATTERY_STATS)
-            ContextCompat.startForegroundService(ctx, reset)
+            val app = ctx.applicationContext
+            lifecycleScope.launch {
+                monitorAttempt({ Log.w(TAG, "Could not request a battery stats reset", it) }) {
+                    if (Settings(app).get(Settings.batteryService)) {
+                        requestStart(app, MonitorAccess.setup.begin(), ACTION_RESET_BATTERY_STATS)
+                    }
+                }
+            }
         }
 
-        fun startIfEnabled(ctx: Context) {
+        fun startIfEnabled(ctx: Context, check: Boolean = false): Job {
             val app = ctx.applicationContext
-            lifecycleScope.launch { updateStart(app) }
+            val id = MonitorAccess.setup.begin(check)
+            return lifecycleScope.launch { updateStart(app, id) }
         }
     }
 }

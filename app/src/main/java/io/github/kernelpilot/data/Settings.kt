@@ -323,6 +323,7 @@ class Settings(context: Context) {
         val batteryPeriod = pref(stringPreferencesKey("battery_period"), "SESSION")
         val batterySinceFullCharge = pref(booleanPreferencesKey("battery_since_full_charge"), false)
         val batteryService = pref(booleanPreferencesKey("battery_service"), false)
+        val monitorBatteryExemption = pref(booleanPreferencesKey("monitor_battery_exemption"), false)
         val batteryPowerPromptShown = pref(booleanPreferencesKey("battery_power_prompt_shown"), false)
         val resetAtLevelEnabled = pref(booleanPreferencesKey("reset_at_level"), true)
         val resetLevel = pref(intPreferencesKey("reset_level"), 100)

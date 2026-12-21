@@ -22,7 +22,7 @@ internal fun isXiaomiDevice(manufacturer: String, brand: String): Boolean =
 internal fun isHyperOsChinaBuild(incremental: String, display: String): Boolean =
     hyperOsChinaVersion.containsMatchIn(incremental) || hyperOsChinaVersion.containsMatchIn(display)
 
-internal fun openBatteryPowerSettings(context: Context, xiaomi: Boolean): Boolean {
+internal fun openBatteryPowerSettings(context: Context, xiaomi: Boolean, optimizationListFirst: Boolean = false): Boolean {
     val perAppBatterySaver = Intent().apply {
         setClassName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
         putExtra("package_name", context.packageName)
@@ -32,7 +32,8 @@ internal fun openBatteryPowerSettings(context: Context, xiaomi: Boolean): Boolea
     val androidBatteryOptimization = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
     // HyperOS builds vary in which PowerKeeper pages they expose to third-party apps.
     val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-    val routes = if (xiaomi) listOf(perAppBatterySaver, batterySaverList, androidBatteryOptimization, appDetails)
+    val routes = if (optimizationListFirst) listOf(androidBatteryOptimization, appDetails)
+        else if (xiaomi) listOf(perAppBatterySaver, batterySaverList, androidBatteryOptimization, appDetails)
         else listOf(appDetails, androidBatteryOptimization)
     return routes.any { intent ->
         try {

@@ -1,9 +1,11 @@
 package io.github.kernelpilot
 
+import android.app.AppOpsManager
 import android.content.Intent
 import android.os.BatteryManager
 import android.view.Display
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import io.github.kernelpilot.boot.finishMonitorBroadcast
 import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.BatterySession
@@ -19,22 +21,34 @@ import io.github.kernelpilot.monitor.BatteryRead
 import io.github.kernelpilot.monitor.BatteryReader
 import io.github.kernelpilot.monitor.BatteryTracker
 import io.github.kernelpilot.monitor.ChargeReading
+import io.github.kernelpilot.monitor.MonitorAccess
+import io.github.kernelpilot.monitor.MonitorMode
 import io.github.kernelpilot.monitor.MonitorNotificationContent
 import io.github.kernelpilot.monitor.MonitorNotificationUpdates
+import io.github.kernelpilot.monitor.MonitorService
+import io.github.kernelpilot.monitor.MonitorSetup
+import io.github.kernelpilot.monitor.MonitorSetupState
+import io.github.kernelpilot.monitor.MonitorStartIpc
 import io.github.kernelpilot.monitor.monitorAttempt
 import io.github.kernelpilot.monitor.monitorScreenOn
 import io.github.kernelpilot.ui.screens.isHyperOsChinaBuild
 import io.github.kernelpilot.ui.screens.isXiaomiDevice
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BatteryMonitorTest {
@@ -306,6 +320,305 @@ class BatteryMonitorTest {
         assertEquals(3_600_000L, session.screenOffDrainMs)
         assertEquals(3_540_000L, session.deepSleepMs)
         assertEquals(78f, events.battery!!.level, 0f)
+    }
+
+    @Test fun specialUseDenialFailsOnlyTheCurrentForegroundStart() {
+        var attempts = 0
+        fun start() = MonitorService.tryForegroundStart {
+            if (++attempts == 1) throw SecurityException("Requires android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
+        }
+
+        assertFalse(start())
+        assertEquals(1, attempts)
+        assertTrue(start())
+        assertEquals(2, attempts)
+    }
+
+    @Test fun unrelatedForegroundStartFailuresStillPropagate() {
+        assertThrows(IllegalStateException::class.java) {
+            MonitorService.tryForegroundStart { throw IllegalStateException("Unexpected service state") }
+        }
+    }
+
+    @Test fun onlySpecialUsePermissionDenialsCanRequestRootRecovery() {
+        val message = "Starting FGS with type specialUse requires permissions: " +
+            "all of the permissions [android.permission.FOREGROUND_SERVICE_SPECIAL_USE]"
+        assertTrue(MonitorAccess.specialUseDenied(SecurityException(message)))
+        assertFalse(MonitorAccess.specialUseDenied(IllegalStateException(message)))
+        assertFalse(MonitorAccess.specialUseDenied(SecurityException("Requires android.permission.FOREGROUND_SERVICE")))
+        assertFalse(MonitorAccess.specialUseDenied(SecurityException()))
+    }
+
+    @Test fun adbSetupTargetsTheInstalledPackageInItsAndroidProfile() {
+        assertEquals("adb shell cmd appops set --user 0 --uid io.github.kernelpilot FOREGROUND_SERVICE_SPECIAL_USE allow",
+            MonitorAccess.adbCommand("io.github.kernelpilot", 10123))
+        assertEquals("adb shell cmd appops set --user 10 --uid io.github.kernelpilot.debug FOREGROUND_SERVICE_SPECIAL_USE allow",
+            MonitorAccess.adbCommand("io.github.kernelpilot.debug", 1_010_123))
+    }
+
+    @Test fun batteryExemptionRequiresARegularStartAndOnlyCoversTheSpecialUseDenial() {
+        val denial = SecurityException("Requires android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
+        for (regular in listOf(false, true)) for (exempt in listOf(false, true)) {
+            if (regular && exempt) {
+                assertEquals(MonitorMode.EXEMPT, MonitorAccess.startMode(regular, { exempt }) { throw denial })
+            } else {
+                assertThrows(SecurityException::class.java) {
+                    MonitorAccess.startMode(regular, { exempt }) { throw denial }
+                }
+            }
+        }
+        assertThrows(SecurityException::class.java) {
+            MonitorAccess.startMode(true, { true }) { throw SecurityException("Different restriction") }
+        }
+        assertEquals(MonitorMode.FOREGROUND, MonitorAccess.startMode(true, { error("Already promoted") }) {})
+    }
+
+    @Test fun promotionCanReplaceTheStartupNotificationEvenWithUnchangedReadings() {
+        val updates = MonitorNotificationUpdates {}
+        val content = MonitorNotificationContent("Battery")
+        var posts = 0
+        for (refresh in listOf(false, false, true, false, true)) {
+            updates.publishIfChanged(content, Accent.ORIGINAL, refresh) { posts++ }
+        }
+        assertEquals(3, posts)
+    }
+
+    @Test fun failedPromotionRefreshRetriesIdenticalContentUntilPublished() {
+        val updates = MonitorNotificationUpdates {}
+        val content = MonitorNotificationContent("40% · Discharging")
+        var posts = 0
+        fun post() = updates.publishIfChanged(content, Accent.ORIGINAL) { posts++ }
+        post()
+        assertThrows(IllegalStateException::class.java) {
+            updates.publishIfChanged(content, Accent.ORIGINAL, refresh = true) { error("notify failed") }
+        }
+        post()
+        assertEquals(2, posts)
+        post()
+        assertEquals(2, posts)
+    }
+
+    @Test fun batterySettingsHaveNoDeadlineUntilResumeOrAnExplicitCheck() = runTest {
+        for (manual in listOf(false, true)) {
+            val setup = MonitorSetupState()
+            setup.denied(setup.begin())
+            setup.settingsOpened(true)
+            testScheduler.advanceTimeBy(60_000)
+            assertEquals(MonitorSetup.SETTINGS_OPEN, setup.status.value)
+            val id = setup.begin(check = manual)
+            lateinit var reply: (Int) -> Unit
+            val start = launch { setup.start(id, true, { reply = it }) { error("Unexpected repair") } }
+            testScheduler.advanceTimeBy(9_999)
+            assertEquals(MonitorSetup.CHECKING, setup.status.value)
+            reply(MonitorStartIpc.STARTED)
+            start.join()
+            assertEquals(MonitorSetup.CLEAR, setup.status.value)
+        }
+    }
+
+    @Test fun settingsLaunchErrorsDoNotMaskLaterSaveOrStartFailures() = runTest {
+        val setup = MonitorSetupState()
+        setup.denied(setup.begin())
+        setup.settingsOpened(false)
+        assertEquals(MonitorSetup.SETTINGS_UNAVAILABLE, setup.status.value)
+        setup.show()
+        assertEquals(MonitorSetup.NEEDED, setup.status.value)
+        setup.saveFailed()
+        assertEquals(MonitorSetup.FAILED, setup.status.value)
+        setup.show()
+        setup.settingsOpened(false)
+        setup.show()
+        setup.start(setup.begin(check = true), true, { it(MonitorStartIpc.START_RESTRICTED) }) { error("Unexpected repair") }
+        assertEquals(MonitorSetup.FAILED, setup.status.value)
+    }
+
+    @Test fun concurrentDenialCannotUndoADismissal() = runTest {
+        val setup = MonitorSetupState()
+        var id = setup.begin()
+        setup.denied(id)
+        val gate = CyclicBarrier(2)
+        val attempts = 1_000
+        val callback = launch(Dispatchers.Default) {
+            repeat(attempts) {
+                gate.await(5, TimeUnit.SECONDS)
+                setup.denied(id)
+                gate.await(5, TimeUnit.SECONDS)
+            }
+        }
+        var reopened = 0
+        repeat(attempts) {
+            setup.show()
+            id = setup.begin(check = true)
+            gate.await(5, TimeUnit.SECONDS)
+            setup.dismiss()
+            gate.await(5, TimeUnit.SECONDS)
+            if (setup.status.value != MonitorSetup.LATER) reopened++
+        }
+        callback.join()
+        assertEquals(0, reopened)
+    }
+
+    @Test fun broadcastWaitsForDenialRepairAndTheFinalServiceReply() = runTest {
+        val setup = MonitorSetupState()
+        val repair = CompletableDeferred<Boolean>()
+        val replies = mutableListOf<(Int) -> Unit>()
+        var finishes = 0
+        val start = launch { setup.start(setup.begin(), false, { replies += it }) { repair.await() } }
+        val broadcast = launch { finishMonitorBroadcast(start) { finishes++ } }
+        testScheduler.runCurrent()
+        assertEquals(0, finishes)
+        replies.single()(MonitorStartIpc.ACCESS_DENIED)
+        testScheduler.advanceTimeBy(2_000)
+        assertEquals(0, finishes)
+        repair.complete(true)
+        testScheduler.runCurrent()
+        assertEquals(2, replies.size)
+        assertEquals(0, finishes)
+        replies.last()(MonitorStartIpc.STARTED)
+        broadcast.join()
+        assertEquals(1, finishes)
+        assertEquals(MonitorSetup.CLEAR, setup.status.value)
+    }
+
+    @Test fun unansweredStartReleasesBroadcastBeforeServiceTimeout() = runTest {
+        val setup = MonitorSetupState()
+        setup.denied(setup.begin())
+        var finishes = 0
+        val start = launch { setup.start(setup.begin(check = true), false, {}) { error("Unexpected repair") } }
+        val broadcast = launch { finishMonitorBroadcast(start) { finishes++ } }
+        testScheduler.advanceTimeBy(7_999)
+        assertEquals(0, finishes)
+        broadcast.join()
+        assertEquals(8_000L, testScheduler.currentTime)
+        assertTrue(start.isActive)
+        start.join()
+        assertEquals(10_000L, testScheduler.currentTime)
+        assertEquals(MonitorSetup.FAILED, setup.status.value)
+        assertEquals(1, finishes)
+    }
+
+    @Test fun obsoleteRepliesCannotFailANewerCheckOrRestartADisabledMonitor() = runTest {
+        val setup = MonitorSetupState()
+        setup.denied(setup.begin())
+        val first = setup.begin(check = true)
+        lateinit var reply: (Int) -> Unit
+        val old = launch { setup.start(first, false, { reply = it }) { error("Obsolete repair") } }
+        testScheduler.runCurrent()
+        val second = setup.begin(check = true)
+        assertFalse(setup.clear(first))
+        reply(MonitorStartIpc.START_RESTRICTED)
+        old.join()
+        assertEquals(MonitorSetup.CHECKING, setup.status.value)
+        var attempts = 0
+        setup.start(second, false, { attempts++; it(MonitorStartIpc.ACCESS_DENIED) }) {
+            setup.clear(second)
+            true
+        }
+        assertEquals(1, attempts)
+        assertEquals(MonitorSetup.CLEAR, setup.status.value)
+    }
+
+    @Test fun slowRootAuthorizationDoesNotConsumeTheRetryResponseTimeout() = runTest {
+        val setup = MonitorSetupState()
+        setup.denied(setup.begin())
+        val id = setup.begin(check = true)
+        val repair = CompletableDeferred<Boolean>()
+        val replies = mutableListOf<(Int) -> Unit>()
+        val start = launch { setup.start(id, false, { replies += it }) { repair.await() } }
+        testScheduler.runCurrent()
+        replies.single()(MonitorStartIpc.ACCESS_DENIED)
+        testScheduler.advanceTimeBy(15_000)
+        assertEquals(MonitorSetup.CHECKING, setup.status.value)
+        repair.complete(true)
+        testScheduler.advanceTimeBy(9_999)
+        assertEquals(2, replies.size)
+        replies.last()(MonitorStartIpc.STARTED)
+        start.join()
+        assertEquals(MonitorSetup.CLEAR, setup.status.value)
+    }
+
+    @Test fun setupWaitsForPromotionAndCanBeDeferredUntilRequested() {
+        val setup = MonitorSetupState()
+        val first = setup.begin()
+        assertEquals(MonitorSetup.CLEAR, setup.status.value)
+        setup.denied(first)
+        assertEquals(MonitorSetup.NEEDED, setup.status.value)
+        setup.dismiss()
+        setup.denied(setup.begin())
+        assertEquals(MonitorSetup.LATER, setup.status.value)
+        setup.show()
+        val check = setup.begin(check = true)
+        setup.started(first)
+        assertEquals(MonitorSetup.CHECKING, setup.status.value)
+        setup.denied(check)
+        assertEquals(MonitorSetup.FAILED, setup.status.value)
+        setup.show()
+        assertEquals(MonitorSetup.NEEDED, setup.status.value)
+        setup.checkFailed(setup.begin(check = true))
+        assertEquals(MonitorSetup.FAILED, setup.status.value)
+        val retry = setup.begin(check = true)
+        setup.started(retry)
+        setup.denied(check)
+        assertEquals(MonitorSetup.CLEAR, setup.status.value)
+    }
+
+    @Test fun turningTheServiceOffInvalidatesPendingSetupAndLateResults() {
+        val setup = MonitorSetupState()
+        val request = setup.begin()
+        setup.denied(request)
+        val check = setup.begin(check = true)
+        setup.clear(check)
+        assertFalse(setup.active(request))
+        setup.denied(request)
+        setup.checkFailed(check)
+        setup.show()
+        assertEquals(MonitorSetup.CLEAR, setup.status.value)
+    }
+
+    @Test fun rootAllowsOnlyTheMonitorUidAndVerifiesAccessBeforeRetrying() = runTest {
+        val shell = HostShell(intercept = { "exit 0" })
+        var attempts = 0
+        val modes = ArrayDeque(listOf(AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ALLOWED))
+        val setup = MonitorSetupState()
+        setup.start(setup.begin(), false, { reply ->
+            if (++attempts > 1) assertTrue(modes.isEmpty())
+            reply(MonitorStartIpc.ACCESS_DENIED)
+        }) {
+            MonitorAccess.recover(shell, 1_010_123, { modes.removeFirst() }, { true })
+        }
+        assertEquals(2, attempts)
+        assertEquals(MonitorSetup.NEEDED, setup.status.value)
+        assertEquals(listOf("cmd appops set 1010123 FOREGROUND_SERVICE_SPECIAL_USE allow"), shell.log)
+
+        // A second request that raced the first one can retry without another write.
+        assertTrue(MonitorAccess.recover(shell, 1_010_123, { AppOpsManager.MODE_ALLOWED }, { true }))
+        assertEquals(1, shell.log.size)
+    }
+
+    @Test fun rootRecoverySkipsUnavailableAccessAndDisabledMonitors() = runTest {
+        val shell = HostShell(root = false, intercept = { "exit 0" })
+        val denied = { AppOpsManager.MODE_ERRORED }
+        assertFalse(MonitorAccess.recover(shell, 10123, denied, { true }))
+        shell.grant()
+        assertFalse(MonitorAccess.recover(shell, 10123, denied, { false }))
+        assertFalse(MonitorAccess.recover(shell, 10123, { null }, { true }))
+        assertTrue(shell.log.isEmpty())
+        assertFalse(MonitorAccess.recover(shell, 10123, denied, { true }))
+        assertEquals(1, shell.log.size)
+    }
+
+    @Test fun failedRepairOrDisablingDuringTheWriteCannotRestartTheMonitor() = runTest {
+        val failed = HostShell(intercept = { "exit 1" })
+        val deniedThenAllowed = { shell: HostShell ->
+            if (shell.log.isEmpty()) AppOpsManager.MODE_DEFAULT else AppOpsManager.MODE_ALLOWED
+        }
+        assertFalse(MonitorAccess.recover(failed, 10123, { deniedThenAllowed(failed) }, { true }))
+        assertEquals(1, failed.log.size)
+
+        var enabled = true
+        val disabled = HostShell(intercept = { enabled = false; "exit 0" })
+        assertFalse(MonitorAccess.recover(disabled, 10123, { deniedThenAllowed(disabled) }, { enabled }))
+        assertFalse(enabled)
     }
 
     @Test fun transientFailuresAllowLaterPublicationAndCancellationPropagates() = runTest {
