@@ -30,6 +30,22 @@ automatic value loading. The vendor `/proc/sys/vm/kcompressd` entry in
 Memory requires an explicit read because its read handler can reboot
 affected devices.
 
+Kernel settings → Memory → Flush memory is a one-time root action for
+benchmarks. After confirmation, KernelPilot asks Android to close cached
+background processes and removes inactive Recents cards for the current
+user. It skips active apps and services, the launcher, enabled keyboards,
+and KernelPilot. Save your work first because removing a task can discard
+unsaved state. The panel counts processes and cards that disappear from
+Android’s lists. Devices that restrict these checks can show unconfirmed
+results.
+
+If `/proc/sys/vm/drop_caches` is writable, KernelPilot also runs `sync` and
+writes `3` once to release clean page cache and reclaimable slab objects
+such as dentries and inodes. This can slow subsequent reads until caches
+refill. The panel shows the change in available RAM using the dashboard’s
+estimate. This value can stay flat or fall because it already includes
+reclaimable memory and other apps may allocate RAM during cleanup.
+
 ## Scheduler and Android cgroups
 
 Scheduler discovery covers standard kernel sysctls, supported scheduler

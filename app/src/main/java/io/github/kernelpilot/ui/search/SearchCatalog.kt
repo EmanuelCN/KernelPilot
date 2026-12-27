@@ -268,6 +268,9 @@ internal suspend fun AppGraph.hardwareSearchEntries(
             }
         }
         if (rooted) {
+            add(SearchCategory.MEMORY, R.string.flush_memory, KernelSection(KernelPage.MEMORY), R.string.tab_memory,
+                anchor = R.string.flush_memory.toString(), aliases = "drop caches free ram",
+                keywords = "benchmark page cache cleanup background apps recents")
             add(SearchCategory.TOOLS, R.string.modules_search, KernelModules, R.string.nav_kernel_modules, anchor = "module_search",
                 keywords = "loadable kernel modules")
             add(SearchCategory.TOOLS, R.string.modules_filters, KernelModules, R.string.nav_kernel_modules, anchor = "module_filters",

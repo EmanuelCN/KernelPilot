@@ -314,6 +314,27 @@
 
     <!-- Kernel settings -->
     <string name="tab_memory">Memory</string>
+    <string name="memory_cleanup">RAM cleanup</string>
+    <string name="flush_memory">Flush memory</string>
+    <string name="flush_memory_summary">Close cached apps, remove their cards from Recents, and clear file caches.</string>
+    <string name="flush_memory_prompt">Close cached background apps and clear inactive cards from Recents for this user? Unsaved work may be lost. Apps with active services are skipped. Kernel Pilot will also save pending writes and clear system file caches where supported. Apps may load more slowly afterward.</string>
+    <string name="flush_memory_running">Flushing memory…</string>
+    <string name="flush_memory_change">Available RAM · %1$d → %2$d MiB (%3$+d MiB)</string>
+    <string name="flush_memory_no_reading">RAM change unavailable</string>
+    <plurals name="flush_memory_processes">
+        <item quantity="one">%1$d process closed</item>
+        <item quantity="other">%1$d processes closed</item>
+    </plurals>
+    <plurals name="flush_memory_cards">
+        <item quantity="one">%1$d card removed</item>
+        <item quantity="other">%1$d cards removed</item>
+    </plurals>
+    <string name="flush_memory_processes_unknown">App cleanup unconfirmed</string>
+    <string name="flush_memory_cards_unknown">Recents cleanup unconfirmed</string>
+    <string name="flush_memory_requested">File cache flush requested.</string>
+    <string name="flush_memory_unavailable">File cache control unavailable or read-only.</string>
+    <string name="flush_memory_unconfirmed">Couldn’t confirm the file cache flush.</string>
+    <string name="flush_memory_failed">Couldn’t flush file caches.</string>
     <string name="tab_scheduler">Scheduler</string>
     <string name="tab_misc">Miscellaneous</string>
     <string name="tab_custom">Custom tunables</string>

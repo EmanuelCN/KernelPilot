@@ -62,6 +62,10 @@ object Parse {
             } else null
         }?.toList() ?: emptyList()
 
+    /** Use the same estimate on the dashboard and before and after a memory flush. */
+    fun availableMemoryKb(values: Map<String, Long>): Long? =
+        values["MemAvailable"] ?: values["MemFree"]?.let { it + (values["Cached"] ?: 0) }
+
     /** /proc/meminfo -> map of key to kB. */
     fun meminfo(raw: String?): Map<String, Long> {
         if (raw == null) return emptyMap()

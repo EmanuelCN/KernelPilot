@@ -24,8 +24,10 @@ import io.github.kernelpilot.data.PersistentNodeGuard
 import io.github.kernelpilot.data.QuickTiles
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.SettingsBackup
+import io.github.kernelpilot.kernel.BackgroundCleanup
 import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Bus
+import io.github.kernelpilot.kernel.CleanupCounts
 import io.github.kernelpilot.kernel.Ufs
 import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.Cpu
@@ -35,6 +37,7 @@ import io.github.kernelpilot.kernel.KernelInfo
 import io.github.kernelpilot.kernel.KernelModules
 import io.github.kernelpilot.kernel.MediaTek
 import io.github.kernelpilot.kernel.Memory
+import io.github.kernelpilot.kernel.MemoryFlush
 import io.github.kernelpilot.kernel.Misc
 import io.github.kernelpilot.kernel.PropertyEditor
 import io.github.kernelpilot.kernel.Sched
@@ -105,6 +108,11 @@ class AppGraph(context: Context) {
         gedExecutable = gedExecutable,
     )
     val tunables = TunableRepository(io)
+    internal val memoryFlush by lazy {
+        MemoryFlush(io) {
+            if (fixturePrefix.isEmpty()) BackgroundCleanup.request(app, priv) else CleanupCounts(null, null)
+        }
+    }
     internal val prefetch = DestinationPrefetch()
     internal val kernelModules = KernelModules.Repository(priv)
     val settings = Settings(app)

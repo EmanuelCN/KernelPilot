@@ -415,7 +415,7 @@ class Monitor(
     private val memoryStream = stream(READ, onResume = { memRing.clear(); zswapRing.clear() }) { demand ->
         val graph = demand and HISTORY != 0
         val m = Parse.meminfo(reads.read(MEMINFO)["/proc/meminfo"])
-        val total = m["MemTotal"]; val avail = m["MemAvailable"] ?: m["MemFree"]?.let { it + (m["Cached"] ?: 0) }
+        val total = m["MemTotal"]; val avail = Parse.availableMemoryKb(m)
         memRing.add(SystemClock.elapsedRealtime(), if (total != null && avail != null && total > 0) (total - avail).toFloat() / total * 100f else Float.NaN, intervalMs.value)
         val pool = m["Zswap"]?.times(1024)
         val stored = m["Zswapped"]?.times(1024)

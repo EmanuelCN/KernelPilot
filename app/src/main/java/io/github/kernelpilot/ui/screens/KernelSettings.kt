@@ -2,28 +2,45 @@ package io.github.kernelpilot.ui.screens
 
 import androidx.compose.animation.EnterExitState
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.shell.Lane
+import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.ui.components.SubmenuScaffold
 import io.github.kernelpilot.ui.components.ExpressiveTabs
@@ -32,11 +49,14 @@ import io.github.kernelpilot.kernel.Block
 import io.github.kernelpilot.kernel.Cgroups
 import io.github.kernelpilot.kernel.MediaTek
 import io.github.kernelpilot.kernel.Memory
+import io.github.kernelpilot.kernel.MemoryFlush
 import io.github.kernelpilot.kernel.Sched
 import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.ui.TunablesViewModel
+import io.github.kernelpilot.ui.components.AppDialog
 import io.github.kernelpilot.ui.components.Notice
+import io.github.kernelpilot.ui.components.Panel
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.TunableGroupAction
@@ -52,6 +72,8 @@ import io.github.kernelpilot.ui.nav.PpmTunables
 import io.github.kernelpilot.ui.nav.Route
 import io.github.kernelpilot.ui.nav.SchedulerTunables
 import io.github.kernelpilot.ui.kernelSectionSpecs
+import io.github.kernelpilot.ui.theme.Space
+import kotlinx.coroutines.launch
 
 internal val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
@@ -84,14 +106,7 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
                     KernelPage.GPU -> GpuSettingsTab(inner)
                     KernelPage.DDR -> MemoryHardwareTab(inner)
                     KernelPage.IO -> IoTab(inner)
-                    KernelPage.MEMORY -> {
-                        val vm = viewModel(key = "mem") {
-                            TunablesViewModel("mem", restoreAdapters = { stored ->
-                                Memory.zramSpecs(graph.io) + stored.filter { it.id.startsWith("vm.") }
-                            }) { graph.kernelSectionSpecs("mem") }
-                        }
-                        TunableList(vm, inner)
-                    }
+                    KernelPage.MEMORY -> MemoryTab(inner)
                     KernelPage.SCHEDULER -> SchedulerTab(inner)
                     KernelPage.MISC -> MiscTab(inner)
                     else -> {
@@ -107,6 +122,83 @@ fun KernelSettingsScreen(modifier: Modifier = Modifier, initialTab: Int = Kernel
             }
         }
     }
+}
+
+@Composable
+private fun MemoryTab(pad: PaddingValues) {
+    val vm = viewModel(key = "mem") {
+        TunablesViewModel("mem", restoreAdapters = { stored ->
+            Memory.zramSpecs(graph.io) + stored.filter { it.id.startsWith("vm.") }
+        }) { graph.kernelSectionSpecs("mem") }
+    }
+    // Keep the first key stable while root resolves. Inserting a header above
+    // existing rows makes LazyColumn preserve the old first row instead.
+    TunableList(vm, pad, showEmpty = false, header = {
+        item(R.string.flush_memory) { MemoryCleanupPanel() }
+    })
+}
+
+@Composable
+private fun MemoryCleanupPanel() {
+    val root by graph.priv.state.collectAsStateWithLifecycle()
+    val flush = graph.memoryFlush
+    val busy by flush.busy.collectAsStateWithLifecycle()
+    val report by flush.report.collectAsStateWithLifecycle()
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val enabled = root == RootState.GRANTED && !busy
+
+    Panel(stringResource(R.string.memory_cleanup), Icons.Rounded.Memory,
+        modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.xs)) {
+        val latest = report
+        if (!busy && latest != null) {
+            val delta = latest.changeMiB
+            Text(
+                if (delta == null) stringResource(R.string.flush_memory_no_reading)
+                else stringResource(R.string.flush_memory_change, requireNotNull(latest.beforeMiB), requireNotNull(latest.afterMiB), delta),
+                style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.primary,
+            )
+            val processes = latest.apps.processes?.let { pluralStringResource(R.plurals.flush_memory_processes, it, it) }
+                ?: stringResource(R.string.flush_memory_processes_unknown)
+            val cards = latest.apps.cards?.let { pluralStringResource(R.plurals.flush_memory_cards, it, it) }
+                ?: stringResource(R.string.flush_memory_cards_unknown)
+            val cache = stringResource(when (latest.cache) {
+                MemoryFlush.Cache.REQUESTED -> R.string.flush_memory_requested
+                MemoryFlush.Cache.NO_ROOT -> R.string.root_required_message
+                MemoryFlush.Cache.UNAVAILABLE -> R.string.flush_memory_unavailable
+                MemoryFlush.Cache.UNCONFIRMED -> R.string.flush_memory_unconfirmed
+                MemoryFlush.Cache.FAILED -> R.string.flush_memory_failed
+            })
+            Text("$processes · $cards\n$cache", modifier = Modifier.padding(top = Space.xs),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            val hint = when (root) {
+                RootState.GRANTED, RootState.UNKNOWN, RootState.CHECKING -> R.string.flush_memory_summary
+                else -> R.string.root_required_message
+            }
+            Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Button(onClick = { confirm = true }, enabled = enabled, shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.padding(top = Space.m).fillMaxWidth()) {
+            if (busy) CircularProgressIndicator(Modifier.size(ButtonDefaults.IconSize), strokeWidth = Space.xxs)
+            else Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(ButtonDefaults.IconSize))
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+            Text(stringResource(if (busy) R.string.flush_memory_running else R.string.flush_memory))
+        }
+    }
+    if (confirm && enabled) AppDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(stringResource(R.string.flush_memory)) },
+        text = { Text(stringResource(R.string.flush_memory_prompt)) },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = {
+            Button(onClick = {
+                confirm = false
+                // Keep the measurement and report if the user leaves this tab.
+                graph.scope.launch { flush.request() }
+            }) { Text(stringResource(R.string.flush_memory)) }
+        },
+    )
 }
 
 @Composable
