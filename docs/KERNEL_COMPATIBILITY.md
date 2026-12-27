@@ -13,6 +13,12 @@ and hotplug controls depend on the driver. KernelPilot loads readable
 tunables from the active governor's per-policy or global directory.
 Qualcomm core control is available when the kernel exposes its attributes.
 
+On Exynos, the monitor follows each cpufreq policy, including both middle
+groups on ten-core devices. CPU temperature selection recognizes LITTLE,
+MID, MID0, MID1, MIDL, MIDH and BIG. G3D is a GPU sensor. When Android
+blocks a thermal directory listing, the reader checks thermal zones 0
+through 63 and keeps the ones with readable names.
+
 ## Storage, VM and common controls
 
 Storage tuning uses the block queue ABI. Scheduler-specific values

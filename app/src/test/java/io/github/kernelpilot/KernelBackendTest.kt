@@ -59,6 +59,22 @@ class KernelBackendTest {
         assertEquals(3187200L, t.clusters.last().maxKhz)
     }
 
+    @Test fun exynos2400KeepsBothMiddlePoliciesAndTheTenthCore() = runTest {
+        k.file("${Cpu.BASE}/possible", "0-9")
+        policy(0, "0 1 2 3", listOf(400000, 1959000))
+        policy(4, "4 5 6", listOf(672000, 2592000))
+        policy(7, "7 8", listOf(672000, 2900000))
+        policy(9, "9", listOf(672000, 3210000))
+
+        val topology = Cpu.topology(k.io())
+        assertEquals((0..9).toList(), topology.possible)
+        assertEquals(listOf(0, 0, 0, 0, 4, 4, 4, 7, 7, 9).map { "policy$it" },
+            topology.possible.map { topology.clusterOf(it)?.key })
+        assertEquals(listOf("Little", "Mid", "Big", "Prime"), topology.clusters.map { it.name })
+        assertEquals(listOf(0, 4, 7, 9).map { "cpu.policy$it.max" },
+            topology.clusters.flatMap(Cpu::freqSpecs).filter { it.isMax }.map { it.id })
+    }
+
     @Test fun hotplugWritesLockedCpuAndRestoresReadOnlyMode() = runTest {
         val path = Cpu.onlinePath(7)
         k.file(path, "0", writable = false)

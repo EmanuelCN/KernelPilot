@@ -511,8 +511,8 @@ object Thermal {
         fun has(vararg labels: String) = labels.any { it in tokens }
         return when {
             unit != Unit.CELSIUS || has("battery", "batt", "bcl", "ibat", "vbat", "mtktsbattery", "mtktsbat") -> Category.BATTERY
-            has("gpu", "gpuss", "gpucore", "adreno", "mali", "mtktsgpu") -> Category.GPU
-            has("cpu", "cpuss", "mtktscpu") || tokens.any(cpuCluster::matches) -> Category.CPU
+            has("gpu", "gpuss", "gpucore", "adreno", "mali", "g3d", "mtktsgpu") -> Category.GPU
+            cpuJunction.matches(name) || has("cpu", "cpuss", "mtktscpu") || tokens.any(cpuCluster::matches) -> Category.CPU
             has("ddr", "dram", "lpddr", "ddrss", "mem", "memory", "mif", "mtktsdram") -> Category.MEMORY
             has("camera", "cam") -> Category.CAMERA
             has("modem", "mdmss", "mmw", "pa", "rf", "sdr", "mtktsmd") ||
@@ -524,17 +524,24 @@ object Thermal {
     }
 
     suspend fun zones(io: KernelIo): List<Zone> {
-        val dirs = io.list("/sys/class/thermal").filter { it.startsWith("thermal_zone") }
-        val types = io.readMany(dirs.map { "/sys/class/thermal/$it/type" })
-        return dirs.mapNotNull { d ->
-            val idx = d.removePrefix("thermal_zone").toIntOrNull() ?: return@mapNotNull null
-            Zone(idx, types["/sys/class/thermal/$d/type"] ?: d, "/sys/class/thermal/$d/temp")
-        }.sortedBy { it.index }
+        val base = "/sys/class/thermal"
+        val listed = io.list(base).filter { it.startsWith("thermal_zone") }
+            .mapNotNull { it.removePrefix("thermal_zone").toIntOrNull() }.sorted()
+        // SELinux may allow reading known files without listing their parent.
+        val indices = listed.ifEmpty { (0..63).toList() }
+        val types = io.readMany(indices.map { "$base/thermal_zone$it/type" })
+        return indices.mapNotNull { index ->
+            val dir = "thermal_zone$index"
+            val type = types["$base/$dir/type"]?.takeIf { it.isNotBlank() }
+            if (listed.isEmpty() && type == null) return@mapNotNull null
+            Zone(index, type ?: dir, "$base/$dir/temp")
+        }
     }
 
     // The numbered Qualcomm TSENS zones are used with and without a -thermal suffix.
+    // Exynos 2400 calls its two middle clusters MIDL and MIDH.
     private val cpuJunction = Regex(
-        """(?:cpu\d+(?:[-_](?:top|bottom))?|cpu[-_]\d+(?:[-_]\d+)+|cpuss[-_]\d+|(?:big|mid|little|apc)\d*)(?:[-_]thermal)?|mtktscpu""",
+        """(?:cpu\d+(?:[-_](?:top|bottom))?|cpu[-_]\d+(?:[-_]\d+)+|cpuss[-_]\d+|(?:big|mid|little|apc)\d*|mid[lh])(?:[-_]thermal)?|mtktscpu""",
         RegexOption.IGNORE_CASE,
     )
     private val cpuThermistor = Regex("""cpu[-_]therm""", RegexOption.IGNORE_CASE)

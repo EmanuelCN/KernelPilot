@@ -1,6 +1,8 @@
 package io.github.kernelpilot
 
 import io.github.kernelpilot.kernel.Thermal
+import io.github.kernelpilot.monitor.CpuTemperatureReader
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -22,5 +24,37 @@ class PerfMonTemperatureTest {
         assertEquals(junctions, selected(*junctions.toTypedArray(), "cpu_therm"))
         assertEquals(listOf("cpu_therm"), selected("cpu_therm", "cpu-hw-trip-0", "soc_max"))
         assertEquals(emptyList<String>(), selected("cpu-hw-trip", "cpu_hw_trip_0", "cpu-trip-thermal"))
+    }
+
+    @Test fun exynosClusterAndGpuSensorsUseTheSameCategoriesAsTheMonitor() {
+        val cpu = listOf("LITTLE", "MIDL", "MIDH", "BIG", "mid0", "MID1_THERMAL", "midl-thermal")
+        assertEquals(cpu, selected(*cpu.toTypedArray(), "G3D", "MIF", "soc_max", "midnight", "big-trip"))
+        for (type in cpu) assertEquals(Thermal.Category.CPU, Thermal.Zone(0, type, "").category)
+        for (type in listOf("G3D", "g3d_thermal")) {
+            assertEquals(Thermal.Category.GPU, Thermal.Zone(0, type, "").category)
+        }
+    }
+
+    @Test fun blockedThermalListingProbesOnlyBoundedNamedZonesAndReadsHottestCluster() = runTest {
+        val kernel = FakeKernel()
+        try {
+            fun sensor(index: Int, name: String, raw: Int) {
+                val dir = "/sys/class/thermal/thermal_zone$index"
+                kernel.file("$dir/type", name).file("$dir/temp", raw.toString())
+            }
+            sensor(0, "BIG", 44000)
+            sensor(3, "G3D", 83000)
+            sensor(4, "", 54000)
+            sensor(63, "MIDH", 59000)
+            sensor(64, "LITTLE", 67000)
+            val shell = HostShell { if (it.startsWith("ls -1 ")) "exit 1" else it }
+            val io = kernel.io(shell, direct = false)
+            val zones = Thermal.zones(io)
+            assertEquals(listOf(0, 3, 63), zones.map { it.index })
+            assertEquals(59f, requireNotNull(CpuTemperatureReader(io, zones = { zones }).read()), 0f)
+            assertEquals(listOf(0, 3, 4, 63, 64), Thermal.zones(kernel.io()).map { it.index })
+        } finally {
+            kernel.cleanup()
+        }
     }
 }
