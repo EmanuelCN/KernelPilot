@@ -5,7 +5,8 @@ import android.content.Intent
 import android.os.BatteryManager
 import android.view.Display
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import io.github.kernelpilot.boot.finishMonitorBroadcast
+import io.github.kernelpilot.boot.finishBootBroadcast
+import io.github.kernelpilot.core.SpecialUseAccess
 import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.BatterySession
@@ -343,10 +344,10 @@ class BatteryMonitorTest {
     @Test fun onlySpecialUsePermissionDenialsCanRequestRootRecovery() {
         val message = "Starting FGS with type specialUse requires permissions: " +
             "all of the permissions [android.permission.FOREGROUND_SERVICE_SPECIAL_USE]"
-        assertTrue(MonitorAccess.specialUseDenied(SecurityException(message)))
-        assertFalse(MonitorAccess.specialUseDenied(IllegalStateException(message)))
-        assertFalse(MonitorAccess.specialUseDenied(SecurityException("Requires android.permission.FOREGROUND_SERVICE")))
-        assertFalse(MonitorAccess.specialUseDenied(SecurityException()))
+        assertTrue(SpecialUseAccess.denied(SecurityException(message)))
+        assertFalse(SpecialUseAccess.denied(IllegalStateException(message)))
+        assertFalse(SpecialUseAccess.denied(SecurityException("Requires android.permission.FOREGROUND_SERVICE")))
+        assertFalse(SpecialUseAccess.denied(SecurityException()))
     }
 
     @Test fun adbSetupTargetsTheInstalledPackageInItsAndroidProfile() {
@@ -464,7 +465,7 @@ class BatteryMonitorTest {
         val replies = mutableListOf<(Int) -> Unit>()
         var finishes = 0
         val start = launch { setup.start(setup.begin(), false, { replies += it }) { repair.await() } }
-        val broadcast = launch { finishMonitorBroadcast(start) { finishes++ } }
+        val broadcast = launch { finishBootBroadcast(start) { finishes++ } }
         testScheduler.runCurrent()
         assertEquals(0, finishes)
         replies.single()(MonitorStartIpc.ACCESS_DENIED)
@@ -485,7 +486,7 @@ class BatteryMonitorTest {
         setup.denied(setup.begin())
         var finishes = 0
         val start = launch { setup.start(setup.begin(check = true), false, {}) { error("Unexpected repair") } }
-        val broadcast = launch { finishMonitorBroadcast(start) { finishes++ } }
+        val broadcast = launch { finishBootBroadcast(start) { finishes++ } }
         testScheduler.advanceTimeBy(7_999)
         assertEquals(0, finishes)
         broadcast.join()
@@ -584,26 +585,26 @@ class BatteryMonitorTest {
             if (++attempts > 1) assertTrue(modes.isEmpty())
             reply(MonitorStartIpc.ACCESS_DENIED)
         }) {
-            MonitorAccess.recover(shell, 1_010_123, { modes.removeFirst() }, { true })
+            SpecialUseAccess.recover(shell, 1_010_123, { modes.removeFirst() }, { true })
         }
         assertEquals(2, attempts)
         assertEquals(MonitorSetup.NEEDED, setup.status.value)
         assertEquals(listOf("cmd appops set 1010123 FOREGROUND_SERVICE_SPECIAL_USE allow"), shell.log)
 
         // A second request that raced the first one can retry without another write.
-        assertTrue(MonitorAccess.recover(shell, 1_010_123, { AppOpsManager.MODE_ALLOWED }, { true }))
+        assertTrue(SpecialUseAccess.recover(shell, 1_010_123, { AppOpsManager.MODE_ALLOWED }, { true }))
         assertEquals(1, shell.log.size)
     }
 
     @Test fun rootRecoverySkipsUnavailableAccessAndDisabledMonitors() = runTest {
         val shell = HostShell(root = false, intercept = { "exit 0" })
         val denied = { AppOpsManager.MODE_ERRORED }
-        assertFalse(MonitorAccess.recover(shell, 10123, denied, { true }))
+        assertFalse(SpecialUseAccess.recover(shell, 10123, denied, { true }))
         shell.grant()
-        assertFalse(MonitorAccess.recover(shell, 10123, denied, { false }))
-        assertFalse(MonitorAccess.recover(shell, 10123, { null }, { true }))
+        assertFalse(SpecialUseAccess.recover(shell, 10123, denied, { false }))
+        assertFalse(SpecialUseAccess.recover(shell, 10123, { null }, { true }))
         assertTrue(shell.log.isEmpty())
-        assertFalse(MonitorAccess.recover(shell, 10123, denied, { true }))
+        assertFalse(SpecialUseAccess.recover(shell, 10123, denied, { true }))
         assertEquals(1, shell.log.size)
     }
 
@@ -612,12 +613,12 @@ class BatteryMonitorTest {
         val deniedThenAllowed = { shell: HostShell ->
             if (shell.log.isEmpty()) AppOpsManager.MODE_DEFAULT else AppOpsManager.MODE_ALLOWED
         }
-        assertFalse(MonitorAccess.recover(failed, 10123, { deniedThenAllowed(failed) }, { true }))
+        assertFalse(SpecialUseAccess.recover(failed, 10123, { deniedThenAllowed(failed) }, { true }))
         assertEquals(1, failed.log.size)
 
         var enabled = true
         val disabled = HostShell(intercept = { enabled = false; "exit 0" })
-        assertFalse(MonitorAccess.recover(disabled, 10123, { deniedThenAllowed(disabled) }, { enabled }))
+        assertFalse(SpecialUseAccess.recover(disabled, 10123, { deniedThenAllowed(disabled) }, { enabled }))
         assertFalse(enabled)
     }
 

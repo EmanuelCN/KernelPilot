@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.ServiceStartNotAllowedException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,13 +12,17 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.kernelpilot.MainActivity
 import io.github.kernelpilot.R
+import io.github.kernelpilot.core.SpecialUseAccess
 import io.github.kernelpilot.core.io.WriteOutcome
+import io.github.kernelpilot.core.shell.Privileged
+import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.Accent
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.data.pendingBootAlert
@@ -26,7 +31,6 @@ import io.github.kernelpilot.initGraph
 import io.github.kernelpilot.launcherIconAccent
 import io.github.kernelpilot.kernel.Eem
 import io.github.kernelpilot.kernel.Props
-import io.github.kernelpilot.monitor.MonitorAccess
 import io.github.kernelpilot.monitor.MonitorService
 import io.github.kernelpilot.ui.validCustomPath
 import kotlinx.coroutines.CancellationException
@@ -113,15 +117,60 @@ internal object BootDisabledAlert {
     }
 }
 
-internal suspend fun finishMonitorBroadcast(start: Job, finish: () -> Unit) {
+internal suspend fun finishBootBroadcast(monitor: Job, boot: Job? = null, finish: () -> Unit) {
     try {
         // Leave headroom for the broadcast deadline. A slow root session can
         // continue independently after we release the broadcast.
-        if (withTimeoutOrNull(8_000L) { start.join() } == null) {
-            Log.w("BootApply", "Monitor startup is still pending after the broadcast wait")
+        val finished = withTimeoutOrNull(8_000L) {
+            monitor.join()
+            boot?.join()
+            true
+        }
+        if (finished == null) {
+            Log.w("BootApply", "Service startup is still pending after the broadcast wait")
         }
     } finally {
         finish()
+    }
+}
+
+private const val EXTRA_BOOT_RETRIED = "io.github.kernelpilot.extra.BOOT_RETRIED"
+
+private suspend fun startBootForeground(app: Context, retried: Boolean = false, start: (Boolean) -> Unit): Boolean {
+    if (Build.VERSION.SDK_INT >= 34) {
+        return startBootForeground(retried, { recoverBootAccess(app) }, start)
+    }
+    // Older releases have no specialUse permission to repair.
+    start(false)
+    return true
+}
+
+/** The system can reject the launch or the service's own foreground promotion. */
+@RequiresApi(34)
+internal suspend fun startBootForeground(
+    retried: Boolean,
+    recover: suspend () -> Boolean,
+    start: (retry: Boolean) -> Unit,
+): Boolean {
+    var retry = retried
+    while (true) {
+        try {
+            start(retry)
+            return true
+        } catch (e: RuntimeException) {
+            if (e !is SecurityException && e !is ServiceStartNotAllowedException) throw e
+            Log.w("BootApply", "Boot foreground start denied", e)
+            if (retry || !SpecialUseAccess.denied(e)) return false
+        }
+        try {
+            if (!recover()) return false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("BootApply", "Could not restore boot foreground access", e)
+            return false
+        }
+        retry = true
     }
 }
 
@@ -131,15 +180,23 @@ class BootReceiver : BroadcastReceiver() {
         if (!boot && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         initGraph(context)
         val pending = goAsync()
-        val start = MonitorService.startIfEnabled(context)
+        val monitor = MonitorService.startIfEnabled(context)
+        val app = context.applicationContext
+        val apply = if (boot) graph.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                startBootForeground(app) { retry ->
+                    val request = Intent(app, BootApplyService::class.java)
+                    if (retry) request.putExtra(EXTRA_BOOT_RETRIED, true)
+                    ContextCompat.startForegroundService(app, request)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.w("BootApply", "Could not start boot apply", e)
+            }
+        } else null
         graph.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            finishMonitorBroadcast(start, pending::finish)
-        }
-        if (!boot) return
-        try {
-            ContextCompat.startForegroundService(context, Intent(context, BootApplyService::class.java))
-        } catch (e: RuntimeException) {
-            Log.w("BootApply", "Could not start boot apply", e)
+            finishBootBroadcast(monitor, apply, pending::finish)
         }
     }
 }
@@ -177,6 +234,59 @@ object BootGuard {
 internal fun bootApplyDelaySeconds(configured: Int, settlingEem: Boolean): Int =
     configured.coerceIn(if (settlingEem) 30 else 0, 300)
 
+private suspend fun loadGuard() = graph.settings.let { s ->
+    BootGuardState(s.get(Settings.bootEnabled), s.get(Settings.bootInProgress), s.get(Settings.bootStrikes))
+}
+
+private suspend fun nextBootGuard(app: Context, imported: Boolean): BootGuardState? {
+    val previous = loadGuard()
+    val (guard, proceed) = BootGuard.onBoot(previous, graph.settings.get(Settings.bootProtection) || imported)
+    if (proceed) return guard
+    if (previous.enabled && !guard.enabled) {
+        graph.settings.disableBootAfterRestarts(guard.strikes, app.getString(R.string.boot_guard_reason, guard.strikes))
+    }
+    return null
+}
+
+@RequiresApi(34)
+private suspend fun recoverBootAccess(app: Context): Boolean = withContext(Dispatchers.IO) {
+    fun hasSettings() = graph.boot.value.values.isNotEmpty() || graph.props.value.props.values.any { it.onBoot }
+    if (!graph.settings.get(Settings.bootEnabled)) return@withContext false
+    if (!hasSettings() && graph.scripts.bootSnapshot().isEmpty()) return@withContext false
+    // Avoid re-reading and hashing scripts on every root availability check.
+    suspend fun enabled() = graph.settings.get(Settings.bootEnabled) &&
+        (hasSettings() || graph.tiles.value.bootScripts.isNotEmpty())
+    // Only runApply persists a continuing guard. A retry must not count the
+    // previous boot twice or let a disabled boot plan repair the AppOp.
+    nextBootGuard(app, graph.boot.value.imported.isNotEmpty()) ?: return@withContext false
+    recoverBootAccess(graph.priv, ::enabled) {
+        SpecialUseAccess.recover(app, graph.priv, ::enabled)
+    }
+}
+
+internal suspend fun recoverBootAccess(
+    root: Privileged,
+    enabled: suspend () -> Boolean,
+    repair: suspend () -> Boolean,
+): Boolean {
+    // The root manager may still be starting. Do not retry an explicit denial
+    // or hold the shared AppOps lock while waiting for it to appear.
+    if (!enabled()) return false
+    var ready = root.ensure()
+    for (attempt in 1 until 12) {
+        if (ready) break
+        if (root.state.value == RootState.DENIED) return false
+        delay(5_000)
+        if (!enabled() || root.state.value == RootState.DENIED) return false
+        ready = root.request()
+    }
+    if (!ready || !enabled() || skipBoot(root)) return false
+    return repair()
+}
+
+private suspend fun skipBoot(root: Privileged) =
+    root.run("[ -e /data/local/tmp/kernelpilot_noboot ]").ok
+
 /**
  * Applies opt-in boot settings after a delay, guarded by [BootGuard]. The user can cancel while
  * waiting; once writing starts the job runs to the end of the observation period (cancelling
@@ -201,22 +311,15 @@ class BootApplyService : Service() {
             }
             return START_NOT_STICKY
         }
-        try {
-            startFg(getString(R.string.boot_waiting), cancellable = true)
-        } catch (e: SecurityException) {
-            if (Build.VERSION.SDK_INT < 34 || !MonitorAccess.specialUseDenied(e)) throw e
-            // The same boot broadcast also starts the battery monitor, which may
-            // run with a battery exemption even when specialUse is unavailable.
-            Log.w("BootApply", "Android denied foreground access, skipping boot apply", e)
-            stopSelfResult(startId)
-            return START_NOT_STICKY
+        if (job == null) job = scope.launch(Dispatchers.Main.immediate) {
+            val retried = intent?.getBooleanExtra(EXTRA_BOOT_RETRIED, false) == true
+            val started = startBootForeground(applicationContext, retried) {
+                startFg(getString(R.string.boot_waiting), cancellable = true)
+            }
+            if (started) withContext(Dispatchers.Default) { runApply() }
+            else stopSelf()
         }
-        if (job == null) job = scope.launch { runApply() }
         return START_NOT_STICKY
-    }
-
-    private suspend fun loadGuard() = graph.settings.let { s ->
-        BootGuardState(s.get(Settings.bootEnabled), s.get(Settings.bootInProgress), s.get(Settings.bootStrikes))
     }
 
     private suspend fun saveGuard(g: BootGuardState) = graph.settings.let { s ->
@@ -240,22 +343,14 @@ class BootApplyService : Service() {
         val initialScripts = graph.scripts.bootSnapshot()
         if (initialBoot.values.isEmpty() && initialProps.isEmpty() && initialScripts.isEmpty()) { done(null); return }
 
-        val previous = loadGuard()
-        val (guard, proceed) = BootGuard.onBoot(previous,
-            s.get(Settings.bootProtection) || initialBoot.imported.isNotEmpty())
-        if (!proceed) {
-            if (previous.enabled && !guard.enabled) {
-                s.disableBootAfterRestarts(guard.strikes, getString(R.string.boot_guard_reason, guard.strikes))
-            }
-            done(null); return
-        }
+        val guard = nextBootGuard(this, initialBoot.imported.isNotEmpty()) ?: return done(null)
         saveGuard(guard)
 
         // Root managers can take a while after BOOT_COMPLETED.
         var root = false
         repeat(12) { if (!root) { root = graph.priv.request(); if (!root) delay(5000) } }
         if (!root) { alert(getString(R.string.boot_title), getString(R.string.boot_no_root)); done(null); return }
-        if (graph.priv.run("[ -e /data/local/tmp/kernelpilot_noboot ]").ok) {
+        if (skipBoot(graph.priv)) {
             alert(getString(R.string.boot_title), getString(R.string.boot_skipped_file)); done(null); return
         }
 

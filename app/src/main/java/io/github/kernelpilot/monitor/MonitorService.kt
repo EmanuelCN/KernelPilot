@@ -24,7 +24,6 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.PowerManager
-import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.Settings.Global
@@ -38,6 +37,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
 import io.github.kernelpilot.R
 import io.github.kernelpilot.boot.Channels
+import io.github.kernelpilot.core.SpecialUseAccess
 import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.core.shell.Lane
@@ -1152,7 +1152,7 @@ class MonitorService : Service() {
             val restricted = Build.VERSION.SDK_INT >= 31 && e is ServiceStartNotAllowedException
             if (e !is SecurityException && !restricted) throw e
             Log.w(TAG, "Foreground start denied", e)
-            val accessDenied = Build.VERSION.SDK_INT >= 34 && MonitorAccess.specialUseDenied(e)
+            val accessDenied = Build.VERSION.SDK_INT >= 34 && SpecialUseAccess.denied(e)
             MonitorStartIpc.report(intent, if (accessDenied) MonitorStartIpc.ACCESS_DENIED else MonitorStartIpc.START_RESTRICTED)
             false
         }
@@ -1175,13 +1175,10 @@ class MonitorService : Service() {
                 }
             }) {
                 monitorAttempt({ Log.w(TAG, "Could not restore monitor access", it) }) {
-                    MonitorAccess.recover(graph.priv, Process.myUid(),
-                        mode = { MonitorAccess.mode(app) },
-                        enabled = {
-                            setup.active(id) && if (action == ACTION_RESET_BATTERY_STATS)
-                                settings.get(Settings.batteryService) else anyEnabled(settings)
-                        },
-                    )
+                    SpecialUseAccess.recover(app, graph.priv) {
+                        setup.active(id) && if (action == ACTION_RESET_BATTERY_STATS)
+                            settings.get(Settings.batteryService) else anyEnabled(settings)
+                    }
                 } == true
             }
         }

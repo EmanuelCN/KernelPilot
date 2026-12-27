@@ -1,22 +1,13 @@
 package io.github.kernelpilot.monitor
 
-import android.Manifest
-import android.app.AppOpsManager
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.PowerManager
-import android.os.Process
 import android.util.Log
 import androidx.annotation.RequiresApi
-import io.github.kernelpilot.core.shell.Lane
-import io.github.kernelpilot.core.shell.Privileged
-import io.github.kernelpilot.core.shell.onLane
+import io.github.kernelpilot.core.SpecialUseAccess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class MonitorSetup { CLEAR, NEEDED, LATER, SETTINGS_OPEN, SETTINGS_UNAVAILABLE, CHECKING, FAILED }
@@ -104,7 +95,6 @@ internal class MonitorSetupState {
 
 internal object MonitorAccess {
     private const val TAG = "BatteryMonitor"
-    private val repair = Mutex()
     val setup = MonitorSetupState()
 
     fun adbCommand(packageName: String, uid: Int): String =
@@ -124,52 +114,7 @@ internal object MonitorAccess {
             promote()
             MonitorMode.FOREGROUND
         } catch (e: SecurityException) {
-            if (!regularStart || !specialUseDenied(e) || !exempt()) throw e
+            if (!regularStart || !SpecialUseAccess.denied(e) || !exempt()) throw e
             MonitorMode.EXEMPT
         }
-
-    @RequiresApi(34)
-    fun specialUseDenied(error: RuntimeException): Boolean =
-        error is SecurityException && error.message?.contains(Manifest.permission.FOREGROUND_SERVICE_SPECIAL_USE) == true
-
-    @RequiresApi(34)
-    fun mode(app: Context): Int? {
-        val permission = Manifest.permission.FOREGROUND_SERVICE_SPECIAL_USE
-        val op = AppOpsManager.permissionToOp(permission) ?: return null
-        val ops = app.getSystemService(AppOpsManager::class.java) ?: return null
-        @Suppress("DEPRECATION")
-        val mode = if (Build.VERSION.SDK_INT >= 36) ops.checkOpRawNoThrow(op, Process.myUid(), app.packageName, null)
-            else ops.unsafeCheckOpRawNoThrow(op, Process.myUid(), app.packageName)
-        if (mode == AppOpsManager.MODE_DEFAULT) {
-            // In default mode Android falls back to the installed permission grant.
-            val granted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-            Log.i(TAG, "Default specialUse mode, permission granted=$granted")
-        }
-        return mode
-    }
-
-    /** Only called after Android explicitly refused this app's specialUse permission. */
-    suspend fun recover(
-        root: Privileged,
-        uid: Int,
-        mode: () -> Int?,
-        enabled: suspend () -> Boolean,
-    ): Boolean = repair.withLock {
-        if (!enabled()) return@withLock false
-        val before = mode() ?: return@withLock false
-        if (before != AppOpsManager.MODE_ALLOWED) {
-            if (!root.ensure() || !enabled()) return@withLock false
-            // This AppOp is UID-scoped. The full process UID includes the Android user.
-            val result = onLane(Lane.INTERACTIVE) {
-                root.run("cmd appops set $uid FOREGROUND_SERVICE_SPECIAL_USE allow", timeoutMs = 3_000)
-            }
-            val after = mode()
-            if (!result.ok || after != AppOpsManager.MODE_ALLOWED) {
-                Log.w(TAG, "Could not allow specialUse (mode $before -> $after, exit ${result.code})")
-                return@withLock false
-            }
-            Log.i(TAG, "Allowed specialUse for the monitor (previous mode $before)")
-        }
-        enabled()
-    }
 }
