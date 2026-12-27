@@ -751,35 +751,43 @@ class KernelIo(
         return writeAndRead(path, value, false, String::trim, script)
     }
 
-    internal suspend fun isXiaomiThermalProfileWritable(): Boolean {
-        if (!priv.isRoot) return false
-        val node = q(file(XIAOMI_THERMAL_SELECTOR).path)
-        val mode = priv.run("stat -L -c '%a' $node").takeIf { it.ok }?.text?.trim()?.toIntOrNull(8) ?: return false
-        return mode and 0b010_010_010 != 0 && XIAOMI_THERMAL_SELECTOR in writable(listOf(XIAOMI_THERMAL_SELECTOR))
-    }
-
-    /** Selects a Xiaomi stock thermal profile through its kernel driver. */
-    internal suspend fun writeXiaomiThermalProfile(value: String, allowModeWorkaround: Boolean = true): WriteOutcome {
-        val profileId = requireNotNull(value.toIntOrNull()?.takeIf { it >= -1 }).toString()
-        if (!allowModeWorkaround) {
-            if (!isXiaomiThermalProfileWritable()) return WriteOutcome.Failed("Thermal selector is read-only")
-            return write(XIAOMI_THERMAL_SELECTOR, profileId)
-        }
-        val script = """
-            (
-                node=${q(prefix + XIAOMI_THERMAL_SELECTOR)}
-                info=${'$'}(stat -L -c '%a:%u' "${'$'}node") || exit 1
-                mode=${'$'}{info%%:*}
-                case "${'$'}info" in
-                    4[04][04]:0|4[04][04]:1000) ;;
-                    *) printf '%s\n' ${q(profileId)} >"${'$'}node"; exit ${'$'}? ;;
-                esac
-
-                # Only relax permissions on the actual kernel attribute behind the class link.
-                if [ ! -f "${'$'}node" ] || [ -L "${'$'}node" ] ||
-                    [ "${'$'}(readlink -f "${'$'}node")" != ${q(prefix + "/sys/devices/virtual/thermal/thermal_message/sconfig")} ]; then
+    // Probe and write with the same checks. Only the known kernel attribute may
+    // use the temporary mode change, and the probe never changes permissions.
+    private fun thermalSelectorAccess() = """
+        node=${q(prefix + XIAOMI_THERMAL_SELECTOR)}
+        [ -f "${'$'}node" ] && [ ! -L "${'$'}node" ] || exit 1
+        info=${'$'}(stat -L -c '%a:%u' "${'$'}node") || exit 1
+        mode=${'$'}{info%%:*}
+        case "${'$'}info" in
+            4[04][04]:0|4[04][04]:1000)
+                if [ "${'$'}(readlink -f "${'$'}node")" != ${q(prefix + "/sys/devices/virtual/thermal/thermal_message/sconfig")} ]; then
                     echo 'Permission denied: could not verify the Xiaomi thermal selector' >&2
                     exit 1
+                fi
+                adjust=1 ;;
+            *)
+                # Check the octal mode digits directly, including on shells that
+                # interpret a leading zero as decimal in arithmetic expressions.
+                case "${'$'}mode" in
+                    *[2367]??|*[2367]?|*[2367]) [ -w "${'$'}node" ] || exit 1 ;;
+                    *) exit 1 ;;
+                esac
+                adjust=0 ;;
+        esac
+    """.trimIndent()
+
+    internal suspend fun isXiaomiThermalProfileWritable(): Boolean =
+        priv.isRoot && priv.run("(\n${thermalSelectorAccess()}\n)").ok
+
+    /** Selects a Xiaomi stock thermal profile through its kernel driver. */
+    internal suspend fun writeXiaomiThermalProfile(value: String): WriteOutcome {
+        val profileId = requireNotNull(value.toIntOrNull()?.takeIf { it >= -1 }).toString()
+        val script = """
+            (
+                ${thermalSelectorAccess()}
+                if [ "${'$'}adjust" = 0 ]; then
+                    printf '%s\n' ${q(profileId)} >"${'$'}node"
+                    exit ${'$'}?
                 fi
                 restore() {
                     if chmod "${'$'}mode" "${'$'}node"; then

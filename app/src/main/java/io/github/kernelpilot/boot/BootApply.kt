@@ -408,7 +408,9 @@ class BootApplyService : Service() {
                 else -> failed++
             }
         }
-        graph.tunables.applyAll(entries, includeManual = true, portableIds = portableIds) { _, out -> count(out) }
+        var thermalDeferred = false
+        graph.tunables.applyAll(entries, includeManual = true, portableIds = portableIds,
+            onThermalDeferred = { thermalDeferred = true }) { _, out -> count(out) }
         for (name in props.keys) {
             when (graph.propertyEditor.applyOnBoot(name)) {
                 Props.Result.Ok -> applied++
@@ -440,6 +442,7 @@ class BootApplyService : Service() {
             append(getString(R.string.boot_summary, applied, overridden, failed, missing))
             if (requested > 0) append("\n").append(
                 resources.getQuantityString(R.plurals.boot_eem_requests, requested, requested, matching))
+            if (thermalDeferred) append("\n").append(getString(R.string.boot_thermal_deferred))
             if (skipped > 0) append("\n").append(getString(R.string.boot_eem_skipped))
             if (scripts.isNotEmpty()) append("\n").append(getString(R.string.boot_script_summary,
                 scriptsRun, scriptsFailed, scripts.size - scriptsRun - scriptsFailed))

@@ -2,11 +2,15 @@ package io.github.kernelpilot
 
 import io.github.kernelpilot.core.io.WriteOutcome
 import io.github.kernelpilot.core.shell.q
+import io.github.kernelpilot.data.AppProfile
+import io.github.kernelpilot.data.BootConfig
 import io.github.kernelpilot.kernel.Availability
 import io.github.kernelpilot.kernel.Misc
 import io.github.kernelpilot.kernel.TunableRepository
+import io.github.kernelpilot.kernel.Validation
 import io.github.kernelpilot.kernel.ValueKind
 import io.github.kernelpilot.kernel.XiaomiThermalProfiles
+import io.github.kernelpilot.profiles.ProfileApplier
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import javax.crypto.Cipher
@@ -82,7 +86,14 @@ class XiaomiThermalProfilesTest {
             assertEquals(Availability.WRITABLE, item.availability)
             assertEquals("15", item.display)
             assertTrue(item.choices.isEmpty())
-            assertFalse(item.canApplyOnBoot)
+            assertTrue(item.canApplyOnBoot)
+            assertTrue(item.showsBootControl(false))
+            assertTrue(repo.validatePortable(item, "15", boot = true) is Validation.Invalid)
+            val boot = BootConfig().withValue(spec.id, item.value)
+            fixture.file(spec.path, "0")
+            repo.applyAll(listOf(spec to boot.values.getValue(spec.id)), includeManual = true)
+            assertEquals("15", fixture.read(spec.path))
+            assertTrue(boot.withValue(spec.id, null).values.isEmpty())
 
             for (invalid in listOf("-2", "2147483648", "unknown")) {
                 assertTrue(repo.apply(spec, invalid) is WriteOutcome.Failed)
@@ -124,6 +135,49 @@ class XiaomiThermalProfilesTest {
         }
     }
 
+    @Test fun namedBootChoiceMustStillBeAvailableAndWritable() = runTest {
+        val selector = XiaomiThermalProfiles.selector
+        val fixture = stockProfileFixture().file(selector, "18")
+        try {
+            val shell = HostShell()
+            val io = fixture.io(shell)
+            val repo = TunableRepository(io)
+            val first = Misc.specs(io, kernelAtLeast518 = true).single { it.id == XiaomiThermalProfiles.tunableId }
+            val row = repo.load(listOf(first)).single()
+            assertTrue(row.canApplyOnBoot)
+            val saved = BootConfig().withValue(first.id, row.value)
+            fixture.file(selector, "0")
+            val outcomes = mutableListOf<WriteOutcome>()
+            suspend fun replay() {
+                val current = Misc.specs(io, kernelAtLeast518 = true).single { it.id == first.id }
+                repo.applyAll(listOf(current to saved.values.getValue(current.id)), includeManual = true) { _, out ->
+                    outcomes += out
+                }
+            }
+            replay()
+            assertEquals(WriteOutcome.Applied("18"), outcomes.single())
+            fixture.file(selector, "0")
+            fixture.file("/vendor/etc/thermal-map.conf", "[0:thermal-normal.conf]")
+            replay()
+            assertTrue(outcomes.last() is WriteOutcome.Failed)
+            assertEquals("0", fixture.read(selector))
+
+            fixture.file(selector, "0", writable = false)
+            shell.log.clear()
+            assertNull(XiaomiThermalProfiles.profileSpec(io))
+            assertFalse(repo.load(listOf(first)).single().canApplyOnBoot)
+            repo.applyAll(listOf(first to "18"), includeManual = true) { _, out -> outcomes += out }
+            assertTrue(outcomes.last() is WriteOutcome.Failed)
+            assertTrue(shell.log.none { "chmod u+w" in it })
+            assertEquals("0", fixture.read(selector))
+            shell.revoke()
+            assertNull(XiaomiThermalProfiles.profileSpec(io))
+            assertFalse(repo.load(listOf(first)).single().canApplyOnBoot)
+        } finally {
+            fixture.cleanup()
+        }
+    }
+
     @Test fun readOnlySelectorRestoresPermissionsBeforeWritingAndAfterAFailedOpen() = runTest {
         val fixture = stockProfileFixture()
         try {
@@ -137,7 +191,7 @@ class XiaomiThermalProfilesTest {
             Files.createSymbolicLink(io.file("/sys/class/thermal/thermal_message").toPath(), node.parent)
             var rejectOpen = false
             val shell = HostShell { script ->
-                if ("chmod u+w" !in script) script else {
+                if ("stat -L -c '%a:%u'" !in script) script else {
                     val transaction = if (rejectOpen)
                         script.replace("} 3>\"${'$'}node\"", "} 3>\"${'$'}node/invalid\"")
                     else script
@@ -154,7 +208,18 @@ class XiaomiThermalProfilesTest {
             val access = fixture.io(shell)
             val spec = XiaomiThermalProfiles.spec(access, "goya")!!
             val repo = TunableRepository(access)
-            assertEquals(WriteOutcome.Applied("18"), repo.apply(spec, "18"))
+            val appSpec = requireNotNull(XiaomiThermalProfiles.profileSpec(access))
+            assertTrue(repo.load(listOf(spec)).single().canApplyOnBoot)
+            assertTrue(shell.log.none { "chmod u+w" in it })
+            repo.applyAll(listOf(spec to "18"), includeManual = true)
+            assertEquals("18", fixture.read(selector))
+            assertEquals(original, Files.getPosixFilePermissions(node))
+            val applier = ProfileApplier(repo, shell, { listOf(appSpec) })
+            assertTrue(applier.apply(AppProfile("Normal", mapOf(spec.id to "0"))))
+            assertEquals("0", fixture.read(selector))
+            assertEquals(original, Files.getPosixFilePermissions(node))
+            applier.restore()
+            assertEquals("18", fixture.read(selector))
             assertEquals(original, Files.getPosixFilePermissions(node))
 
             rejectOpen = true

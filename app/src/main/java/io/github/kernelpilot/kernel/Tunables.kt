@@ -8,6 +8,8 @@ import io.github.kernelpilot.core.parse.Parse
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.onLane
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -84,10 +86,8 @@ data class TunableSpec(
     /** Setting can be included in boot or profile automation. */
     val allowBoot: Boolean = true,
     val writeOnly: Boolean = false,
-    /** A custom writer uses the node's existing permissions. */
+    /** Check whether the custom writer can access this path before offering changes. */
     val requiresWritablePath: Boolean = false,
-    /** Available to reversible per-app profiles while excluded from apply on boot. */
-    val perAppOnly: Boolean = false,
 ) {
     override fun equals(other: Any?) = other is TunableSpec && other.id == id && other.path == path
     override fun hashCode() = id.hashCode() * 31 + path.hashCode()
@@ -119,6 +119,7 @@ data class Tunable(
     val canApplyOnBoot: Boolean get() = spec.allowBoot && !spec.deferred &&
         NodePolicy.allowsBoot(spec.path) && availability == Availability.WRITABLE &&
         value != null && !value.contains('\n') && !value.contains('\u0000') &&
+        (spec.id != XiaomiThermalProfiles.tunableId || choices.isEmpty() || value in choices) &&
         (spec.range?.let { range -> value.toLongOrNull()?.let { it in range } == true } ?: true)
 
     fun showsBootControl(armed: Boolean): Boolean =
@@ -173,10 +174,31 @@ sealed interface Validation {
     data class Invalid(val reason: String) : Validation
 }
 
-/** Loads, validates and applies tunables. Stateless apart from [io]. */
+/** Loads, validates and applies tunables. */
 class TunableRepository(val io: KernelIo) {
+    // Boot apply and the accessibility service share this repository. A delayed boot
+    // request must become the restore target if an app already owns the selector.
+    private val thermalLock = Mutex()
+    private var thermalOverride = false
+    private var deferredThermal: String? = null
 
-    /** Live values, supported values and writability; one root round trip (shared with discovery inside a [KernelIo.batch]). */
+    internal suspend fun <T> thermalTransition(
+        originals: MutableMap<String, Pair<TunableSpec, String>>,
+        block: suspend () -> T,
+    ): T = thermalLock.withLock {
+        val id = XiaomiThermalProfiles.tunableId
+        deferredThermal?.let { value ->
+            originals[id]?.let { originals[id] = it.first to value }
+            deferredThermal = null
+        }
+        try {
+            block()
+        } finally {
+            thermalOverride = id in originals
+        }
+    }
+
+    /** Read live values and capabilities together with discovery inside a [KernelIo.batch]. */
     suspend fun load(specs: List<TunableSpec>, extra: Collection<String> = emptyList()): List<Tunable> = io.batch {
         withContext(Dispatchers.IO) {
             if (specs.isEmpty()) return@withContext emptyList()
@@ -188,10 +210,20 @@ class TunableRepository(val io: KernelIo) {
             val values = HashMap(io.readMany(otherPaths, classified = true))
             if (waltPaths.isNotEmpty()) values.putAll(io.readMany(waltPaths, bounded = true, classified = true))
             live.forEach { s -> s.reader?.let { values[s.path + "#" + s.id] = it.read(io) } }
-            val writable = io.writable(live.filter { !it.readOnly && (it.writer == null || it.writeOnly || it.requiresWritablePath) }.map { it.path })
+            var checkThermal = false
+            val writable = io.writable(live.mapNotNull {
+                when {
+                    it.readOnly -> null
+                    it.id == XiaomiThermalProfiles.tunableId -> { checkThermal = true; null }
+                    it.writer == null || it.writeOnly || it.requiresWritablePath -> it.path
+                    else -> null
+                }
+            })
+            val thermalWritable = checkThermal && io.isXiaomiThermalProfileWritable()
             specs.map { s ->
                 val raw = if (s.reader != null) values[s.path + "#" + s.id] else values[s.path]
-                build(s, raw, values[s.choicesPath], s.path in writable)
+                val canWrite = if (s.id == XiaomiThermalProfiles.tunableId) thermalWritable else s.path in writable
+                build(s, raw, values[s.choicesPath], canWrite)
             }
         }
     }
@@ -271,6 +303,9 @@ class TunableRepository(val io: KernelIo) {
         if (t.availability != Availability.WRITABLE || t.value == null ||
             !NodePolicy.allowsBoot(t.spec.path) || t.spec.deferred || t.spec.writeOnly ||
             io.guard.quarantined(t.spec.path)) return Validation.Invalid("Interface unavailable or read-only")
+        // Numeric thermal IDs are ROM-specific. Require a matching entry for boot imports.
+        if (boot && t.spec.id == XiaomiThermalProfiles.tunableId && value !in t.choices)
+            return Validation.Invalid("Target does not advertise this thermal profile")
         val verified = when (t.spec.kind) {
             ValueKind.CHOICE, ValueKind.BRACKET, ValueKind.TEXT -> t.choices.isNotEmpty() && value in t.choices
             ValueKind.FREQ -> t.choices.isNotEmpty() && value in t.choices ||
@@ -328,12 +363,27 @@ class TunableRepository(val io: KernelIo) {
         includeManual: Boolean = false,
         perApp: Boolean = false,
         portableIds: Set<String> = emptySet(),
+        onThermalDeferred: () -> Unit = {},
         onResult: (TunableSpec, WriteOutcome) -> Unit = { _, _ -> },
     ) {
-        val automatic = entries.filter { (spec, _) -> (spec.allowBoot || perApp && spec.perAppOnly) &&
+        val automatic = entries.filter { (spec, _) -> spec.allowBoot &&
             !spec.readOnly && (!spec.deferred || includeManual) && NodePolicy.allowsBoot(spec.path) }
         suspend fun write(spec: TunableSpec, value: String) = onLane(Lane.INTERACTIVE) {
             io.fresh { applyFresh(spec, value, perApp, portable = spec.id in portableIds, boot = includeManual) }
+        }
+        suspend fun bootThermal(spec: TunableSpec, value: String) = thermalLock.withLock {
+            if (!thermalOverride) return@withLock write(spec, value)
+            val item = io.fresh { load(listOf(spec)).single() }
+            val valid = if (spec.id in portableIds) validatePortable(item, value, boot = true) else validate(item, value)
+            when {
+                item.availability != Availability.WRITABLE -> WriteOutcome.Failed("Thermal selector is unavailable")
+                valid is Validation.Invalid -> WriteOutcome.Failed(valid.reason)
+                else -> {
+                    deferredThermal = value
+                    onThermalDeferred()
+                    null
+                }
+            }
         }
         val byId = automatic.associateBy { it.first.id }
         val done = HashSet<String>()
@@ -365,8 +415,9 @@ class TunableRepository(val io: KernelIo) {
                         else loadManual(spec, requireWriteMode = spec.id.startsWith("custom:")).first
                     if (verified?.canApplyOnBoot == true) applyManual(verified, value)
                     else WriteOutcome.Failed("Could not verify a writable value")
-                } else write(spec, value)
-                onResult(spec, output)
+                } else if (includeManual && spec.id == XiaomiThermalProfiles.tunableId) bootThermal(spec, value)
+                else write(spec, value)
+                if (output != null) onResult(spec, output)
                 done += spec.id
             }
         }

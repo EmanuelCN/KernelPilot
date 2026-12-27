@@ -1,5 +1,6 @@
 package io.github.kernelpilot
 
+import io.github.kernelpilot.core.io.WriteOutcome
 import io.github.kernelpilot.data.AppJson
 import io.github.kernelpilot.data.AppProfile
 import io.github.kernelpilot.data.ProfilesConfig
@@ -19,6 +20,7 @@ import org.junit.Test
 
 class PerAppProfilesTest {
     @Test fun kernelSettingsResolveOnlyTheirHardwareGroup() {
+        assertEquals(ProfileControls.THERMAL, ProfileControls.forId(XiaomiThermalProfiles.tunableId))
         assertEquals(ProfileControls.CPU, ProfileControls.forId("cpu.policy0.max"))
         assertEquals(ProfileControls.CPU, ProfileControls.forId("cpu.7.online"))
         assertEquals(ProfileControls.GPU, ProfileControls.forId("gpu.min"))
@@ -77,6 +79,51 @@ class PerAppProfilesTest {
         }
     }
 
+    @Test fun delayedBootKeepsTheAppOverrideUntilTheLastProfileExits() = runTest {
+        val selector = XiaomiThermalProfiles.selector
+        val fixture = FakeKernel().file(selector, "0")
+            .file("/vendor/etc/thermal-map.conf", "[0:thermal-normal.conf] [15:thermal-camera.conf] [18:thermal-tgame.conf]")
+            .file("/vendor/etc/thermal-normal.conf", "")
+            .file("/vendor/etc/thermal-camera.conf", "")
+            .file("/vendor/etc/thermal-tgame.conf", "")
+        try {
+            val io = fixture.io()
+            val repo = TunableRepository(io)
+            val spec = requireNotNull(XiaomiThermalProfiles.profileSpec(io))
+            val applier = ProfileApplier(repo, io.priv, { listOf(spec) })
+            val game = AppProfile("Game", mapOf(spec.id to "18"))
+            val camera = AppProfile("Camera", mapOf(spec.id to "15"))
+            assertTrue(applier.apply(game))
+            var deferred = 0
+            val results = mutableListOf<WriteOutcome>()
+            suspend fun boot(value: String) = repo.applyAll(listOf(spec to value), includeManual = true,
+                onThermalDeferred = { deferred++ }) { _, result -> results += result }
+
+            boot("15")
+            assertEquals(1, deferred)
+            assertTrue(results.isEmpty())
+            assertEquals("18", fixture.read(selector))
+            boot("37")
+            assertTrue(results.single() is WriteOutcome.Failed)
+            assertEquals(1, deferred)
+            assertTrue(applier.apply(camera))
+            assertTrue(applier.apply(game))
+            assertEquals("18", fixture.read(selector))
+            applier.restore()
+            assertEquals("15", fixture.read(selector))
+            assertFalse(applier.needsRestore)
+
+            boot("0")
+            assertEquals(WriteOutcome.Applied("0"), results.last())
+            assertEquals("0", fixture.read(selector))
+            assertTrue(applier.apply(game))
+            assertTrue(applier.apply(AppProfile("No override")))
+            assertEquals("0", fixture.read(selector))
+        } finally {
+            fixture.cleanup()
+        }
+    }
+
     @Test fun thermalUsesTheMenuWriterAndRestoresAnUnlistedOriginal() = runTest {
         val selector = XiaomiThermalProfiles.selector
         val fixture = FakeKernel()
@@ -87,15 +134,15 @@ class PerAppProfilesTest {
         try {
             var reject = false
             val shell = HostShell { script ->
-                if (reject && script.startsWith("printf") && "'18'" in script) "exit 1" else script
+                if (reject && "printf" in script && "'18'" in script) "exit 1" else script
             }
             val io = fixture.io(shell)
             val spec = requireNotNull(XiaomiThermalProfiles.profileSpec(io))
             val repo = TunableRepository(io)
             val applier = ProfileApplier(repo, shell, { listOf(spec) })
-            assertFalse(spec.allowBoot)
-            repo.applyAll(listOf(spec to "18"))
-            assertEquals("42", fixture.read(selector))
+            assertTrue(spec.allowBoot)
+            // This original is valid for restoration but the ROM does not offer it as a choice.
+            assertFalse(repo.load(listOf(spec)).single().canApplyOnBoot)
             assertTrue(applier.apply(AppProfile("A", mapOf(spec.id to "18"))))
             assertEquals("18", fixture.read(selector))
             assertTrue(applier.apply(AppProfile("B", mapOf(spec.id to "0"))))

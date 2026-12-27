@@ -68,7 +68,7 @@ internal enum class ProfileControls {
         BUS -> Bus.specs(graph.io, graph.monitor.busNodes()).filter { it.kind == ValueKind.FREQ }
         THERMAL -> listOfNotNull(XiaomiThermalProfiles.profileSpec(graph.io))
         IO -> Block.profileSchedulerSpecs(graph.io)
-    }.filter { (it.allowBoot || it.perAppOnly) && !it.readOnly && !it.deferred && !it.writeOnly }
+    }.filter { it.allowBoot && !it.readOnly && !it.deferred && !it.writeOnly }
 
     private fun visible(t: Tunable) = t.availability == Availability.WRITABLE && t.value != null &&
         (this != BUS || t.value in t.choices) && (this != IO || Block.hasActiveScheduler(t))

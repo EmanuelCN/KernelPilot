@@ -115,10 +115,21 @@ determines the effective voltage.
 
 ## Xiaomi thermal profiles
 
-Profile names come from the firmware mappings. A compatible writable
-thermal selector can expose numeric requests when names are unavailable.
-The app omits missing or inaccessible selectors and reports driver
-write or readback failures.
+Kernel settings → Miscellaneous lists the profiles supplied by the ROM.
+When names are unavailable, a compatible selector accepts numeric IDs.
+Choose a profile and enable Apply on boot to request it after a restart.
+The global boot switch, delay and boot guard apply. Imported boot values
+must match a profile advertised by the target ROM.
+
+Per-app profiles → Thermal overrides the current selection while an
+assigned app is active. If the boot delay expires during an override,
+KernelPilot waits until the override ends to restore the boot selection.
+The ROM can still switch profiles independently.
+
+Both paths use the same checked Xiaomi selector as the manual editor.
+For a known read-only mode on the kernel attribute owned by root or
+the system, the writer restores the original permissions before sending
+the profile ID. KernelPilot checks the active ID after writing.
 
 ## Monitoring and saved controls
 

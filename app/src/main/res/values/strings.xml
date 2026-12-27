@@ -903,6 +903,7 @@
         <item quantity="one">%1$d EEM request accepted, %2$d matched the kernel cache.</item>
         <item quantity="other">%1$d EEM requests accepted, %2$d matched the kernel cache.</item>
     </plurals>
+    <string name="boot_thermal_deferred">The saved thermal profile will take effect when the active app override ends.</string>
     <string name="boot_eem_skipped">EEM requests skipped because Android did not report boot completion.</string>
     <string name="boot_cancelled">Cancelled for this boot</string>
     <string name="boot_no_root">Root was not granted; nothing was applied.</string>

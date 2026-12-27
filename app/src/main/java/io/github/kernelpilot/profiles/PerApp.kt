@@ -202,30 +202,10 @@ internal class ProfileApplier(
             else -> specs()
         }
         val selected = p.kernel.keys.mapNotNull(all::get).filter {
-            (it.allowBoot || it.perAppOnly) && !it.readOnly && !it.deferred && NodePolicy.allowsBoot(it.path)
+            it.allowBoot && !it.readOnly && !it.deferred && NodePolicy.allowsBoot(it.path)
         }
-        val entries = tunables.load(selected).mapNotNull { t ->
-            val id = t.spec.id
-            val baseline = t.value ?: return@mapNotNull null
-            val saved = p.kernel.getValue(id)
-            val target = if (p.imported) saved else t.spec.migrateSaved(saved)
-            val validation = if (p.imported) tunables.validatePortable(t, target) else tunables.validate(t, target)
-            if (t.availability != Availability.WRITABLE || validation != Validation.Ok ||
-                Block.isSchedulerId(id) && t.choices.size < 2) return@mapNotNull null
-            baseKernel.putIfAbsent(id, XiaomiThermalProfiles.restoreSpec(t.spec) to baseline)
-            t.spec to target
-        }
+        val applied = withThermalOverride(XiaomiThermalProfiles.tunableId in p.kernel) { applyKernel(p, selected) }
         val wanted = SpecialSettings.fields(p.special) - SpecialSettings.Field.REFRESH_RATE
-        val leaving = baseKernel.keys - entries.map { it.first.id }.toSet()
-        val failed = mutableSetOf<String>()
-        // Order new limits and restored limits together when a profile overrides only one side.
-        val portableIds = if (p.imported) entries.mapTo(HashSet()) { it.first.id } else emptySet()
-        tunables.applyAll(entries + leaving.map(baseKernel::getValue), perApp = true, portableIds = portableIds) { spec, outcome ->
-            if (spec.id in leaving && outcome is WriteOutcome.Applied) baseKernel.remove(spec.id)
-            if (outcome !is WriteOutcome.Applied) failed += spec.id
-        }
-        // A failed overlapping override must not leave the outgoing profile's value in place.
-        restoreKernel(failed - leaving)
         restoreSpecial(baseSpecial.keys - wanted)
         val current = if (wanted.isEmpty()) emptyMap()
             else SpecialSettings.restoreCommands(SpecialSettings.snapshot(priv), wanted, sdk)
@@ -243,11 +223,40 @@ internal class ProfileApplier(
         val rateApplied = refreshRate?.apply(p.special.refreshRateHz, p.special.forceRefreshRate)
             ?: (p.special.refreshRateHz == null)
         active = p.name
-        return failed.isEmpty() && entries.size == p.kernel.size && specialApplied && rateApplied && baseSpecial.keys.all { it in wanted }
+        return applied && specialApplied && rateApplied && baseSpecial.keys.all { it in wanted }
+    }
+
+    private suspend fun <T> withThermalOverride(entering: Boolean, block: suspend () -> T): T =
+        if (entering || XiaomiThermalProfiles.tunableId in baseKernel) tunables.thermalTransition(baseKernel, block)
+        else block()
+
+    private suspend fun applyKernel(p: AppProfile, selected: List<TunableSpec>): Boolean {
+        val entries = tunables.load(selected).mapNotNull { t ->
+            val id = t.spec.id
+            val baseline = t.value ?: return@mapNotNull null
+            val saved = p.kernel.getValue(id)
+            val target = if (p.imported) saved else t.spec.migrateSaved(saved)
+            val validation = if (p.imported) tunables.validatePortable(t, target) else tunables.validate(t, target)
+            if (t.availability != Availability.WRITABLE || validation != Validation.Ok ||
+                Block.isSchedulerId(id) && t.choices.size < 2) return@mapNotNull null
+            baseKernel.putIfAbsent(id, XiaomiThermalProfiles.restoreSpec(t.spec) to baseline)
+            t.spec to target
+        }
+        val leaving = baseKernel.keys - entries.map { it.first.id }.toSet()
+        val failed = mutableSetOf<String>()
+        // Order new limits and restored limits together when a profile overrides only one side.
+        val portableIds = if (p.imported) entries.mapTo(HashSet()) { it.first.id } else emptySet()
+        tunables.applyAll(entries + leaving.map(baseKernel::getValue), perApp = true, portableIds = portableIds) { spec, outcome ->
+            if (spec.id in leaving && outcome is WriteOutcome.Applied) baseKernel.remove(spec.id)
+            if (outcome !is WriteOutcome.Applied) failed += spec.id
+        }
+        // A failed overlapping override must not leave the outgoing profile's value in place.
+        restoreKernel(failed - leaving)
+        return failed.isEmpty() && entries.size == p.kernel.size
     }
 
     suspend fun restore() {
-        restoreKernel(baseKernel.keys.toSet())
+        withThermalOverride(entering = false) { restoreKernel(baseKernel.keys.toSet()) }
         restoreSpecial(baseSpecial.keys.toSet())
         refreshRate?.apply(null)
         active = null

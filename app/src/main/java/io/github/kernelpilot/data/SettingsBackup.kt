@@ -543,7 +543,7 @@ internal class SettingsBackup(private val graph: AppGraph) {
                     val fallback = if (missing.isEmpty()) emptyList() else known
                         ?: graph.discoverAll().also { known = it }
                     val specs = (groups + fallback).distinctBy { it.id }.filter {
-                        it.id in ids && (it.allowBoot || perApp && it.perAppOnly) && !it.deferred &&
+                        it.id in ids && it.allowBoot && !it.deferred &&
                             !it.readOnly && !it.writeOnly
                     }
                     graph.tunables.load(specs).associateBy { it.spec.id }
