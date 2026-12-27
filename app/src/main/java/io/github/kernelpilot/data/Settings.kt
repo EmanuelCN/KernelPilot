@@ -107,6 +107,10 @@ class Settings(context: Context) {
     suspend fun <T> get(p: Pref<T>): T = flow(p).first()
     suspend fun <T> set(p: Pref<T>, v: T) { ds.edit { it[p.key] = v } }
 
+    internal suspend fun <T> update(p: Pref<T>, change: (T) -> T) {
+        ds.edit { it[p.key] = change(it[p.key] ?: p.default) }
+    }
+
     internal suspend fun setKernelLogFolder(uri: String, enable: Boolean) {
         ds.edit {
             it[kernelLogFolder.key] = uri

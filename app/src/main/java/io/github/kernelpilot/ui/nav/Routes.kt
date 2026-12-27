@@ -44,6 +44,7 @@ internal data class SearchLanding(
 @Serializable data object BatteryApps : Route
 @Serializable data object BatteryDetails : Route
 @Serializable data object BatteryPower : Route
+@Serializable data object ChargingSettings : Route
 @Serializable data object BatterySessions : Route
 @Serializable data object BatterySettings : Route
 @Serializable data class GovernorParams(val clusterKey: String) : Route

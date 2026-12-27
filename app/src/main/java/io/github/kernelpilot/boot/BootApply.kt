@@ -284,7 +284,7 @@ internal suspend fun recoverBootAccess(
     return repair()
 }
 
-private suspend fun skipBoot(root: Privileged) =
+internal suspend fun skipBoot(root: Privileged) =
     root.run("[ -e /data/local/tmp/kernelpilot_noboot ]").ok
 
 /**

@@ -90,6 +90,7 @@ import io.github.kernelpilot.ui.screens.BatteryPowerScreen
 import io.github.kernelpilot.ui.screens.BatterySelection
 import io.github.kernelpilot.ui.screens.BatterySessionsScreen
 import io.github.kernelpilot.ui.screens.BatterySettingsDestination
+import io.github.kernelpilot.ui.screens.ChargingSettingsScreen
 import io.github.kernelpilot.ui.screens.MonitorSetupPrompt
 import io.github.kernelpilot.ui.screens.BusControlScreen
 import io.github.kernelpilot.ui.screens.CgroupsScreen
@@ -154,7 +155,7 @@ private fun NavKey.destination(): Route = when (this) {
 }
 
 private fun Route?.isBatteryDestination() = when (this) {
-    BatteryMonitor, BatteryApps, BatteryDetails, BatteryPower, BatterySessions, BatterySettings -> true
+    BatteryMonitor, BatteryApps, BatteryDetails, BatteryPower, ChargingSettings, BatterySessions, BatterySettings -> true
     else -> false
 }
 
@@ -349,6 +350,7 @@ internal fun AppShell(
         entry<BatteryApps> { BatteryAppsScreen() }
         entry<BatteryDetails> { BatteryDetailsDestination() }
         entry<BatteryPower> { BatteryPowerScreen() }
+        entry<ChargingSettings> { ChargingSettingsScreen() }
         entry<BatterySessions> { BatterySessionsScreen(onSelected = goBack) }
         entry<BatterySettings> { BatterySettingsDestination() }
         entry<GovernorParams> { GovernorParamsScreen(it.clusterKey) }

@@ -252,7 +252,7 @@
         </service>
         <service android:name=".monitor.MonitorService" android:exported="false"
             android:process=":battery_monitor" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Battery statistics and CPU temperature notification" />
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Battery statistics, user-selected charging controls and CPU temperature notification" />
         </service>
         <service android:name=".flash.FlashService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a user-started partition backup, restore or flash running to completion" />
@@ -278,6 +278,12 @@
         <receiver android:name=".scripts.ScriptTilesUpdated" android:exported="false">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
+
+        <service android:name=".monitor.ChargingTileService" android:exported="true"
+            android:icon="@drawable/ic_qs_battery" android:label="@string/charge_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
 
         <service android:name=".monitor.PerfMonTileService" android:exported="true"
             android:icon="@drawable/ic_qs_perfmon" android:label="@string/perfmon_qs_label"

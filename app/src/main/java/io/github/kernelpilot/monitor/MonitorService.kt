@@ -42,6 +42,7 @@ import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.parse.Format
 import io.github.kernelpilot.core.shell.Lane
 import io.github.kernelpilot.core.shell.LibsuPrivileged
+import io.github.kernelpilot.core.shell.RootState
 import io.github.kernelpilot.data.BatterySession
 import io.github.kernelpilot.data.JsonStore
 import io.github.kernelpilot.data.Pref
@@ -88,6 +89,7 @@ data class BatteryNow(
     val level: Float, val status: Int, val plugged: Int, val tempC: Float?, val voltageMv: Int?,
     /** Positive while charging, negative while discharging, in µA. */
     val currentUa: Int?,
+    val longLife: Boolean = false,
 ) {
     val currentMa get() = currentUa?.div(1000)
     val watts: Double? get() = voltageMv?.takeIf { it > 0 }?.let { mv ->
@@ -155,8 +157,11 @@ object BatteryReader {
         val plugged = sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)
         val status = normalizedStatus(sticky.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN), plugged)
         val temp = sticky.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }?.let { it / 10f }
+        // The public extra uses the Health HAL BatteryChargingState values (LONG_LIFE = 4).
+        val longLife = Build.VERSION.SDK_INT >= 34 && plugged > 0 &&
+            sticky.getIntExtra(BatteryManager.EXTRA_CHARGING_STATUS, 0) == 4
         return BatteryNow(level * 100f / scale, status, plugged, temp,
-            voltageMv(sticky.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)), null)
+            voltageMv(sticky.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)), null, longLife)
     }
 
     /** BATTERY_PROPERTY_CURRENT_NOW as the HAL reports it; the unit is not trusted (see [CurrentScale]). */
@@ -454,8 +459,7 @@ internal object MonitorStartIpc {
 }
 
 /**
- * Service behind the battery monitor and the CPU temperature notification.
- * It only runs when one of those features is enabled.
+ * The battery monitor, charge controls and CPU notification share one service.
  */
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -471,6 +475,7 @@ class MonitorService : Service() {
     private val temperatureRoot by lazy { LibsuPrivileged() }
     private val temperatureReader by lazy { CpuTemperatureReader(KernelIo(temperatureRoot)) }
     private val events = BatteryMonitorEvents()
+    private val chargeChecks = Channel<Unit>(Channel.CONFLATED)
     private val verifyNotification = AtomicBoolean()
     private val sampleCpu = MutableStateFlow(false)
     private val batteryReads = Channel<CompletableDeferred<BatteryRead?>?>(Channel.CONFLATED)
@@ -516,6 +521,7 @@ class MonitorService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action == Intent.ACTION_BATTERY_CHANGED) {
                 BatteryReader.state(i)?.let(events::updateBattery)
+                if (activeFlags.value?.charge?.needsService == true) chargeChecks.trySend(Unit)
                 return
             }
             if (Build.VERSION.SDK_INT >= 28 && (i.action == NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED ||
@@ -530,7 +536,7 @@ class MonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder = sessionMessenger.binder
 
     @Volatile private var mode: MonitorMode? = null
-    private var lastStartId = 0
+    @Volatile private var lastStartId = 0
     private val notificationLock = Any()
     private val refreshPost = AtomicBoolean()
 
@@ -538,7 +544,7 @@ class MonitorService : Service() {
         Log.i(TAG, "Monitor started in $mode mode")
         val notifications = Channel<Unit>(Channel.CONFLATED)
         val updates = MonitorNotificationUpdates {
-            if (activeFlags.value?.run { battery || temp } == true) {
+            if (activeFlags.value?.running == true) {
                 notificationQueuedAt = SystemClock.elapsedRealtime()
                 notifications.trySend(Unit)
             }
@@ -575,15 +581,43 @@ class MonitorService : Service() {
                 Flags(value(Settings.batteryService), value(Settings.tempNotification), value(Settings.batteryIcon),
                     value(Settings.chargingWatts), value(Settings.fahrenheit), value(Settings.batteryFahrenheit),
                     value(Settings.resetOnReboot), value(Settings.resetOnPlug), value(Settings.resetAtLevelEnabled),
-                    value(Settings.resetLevel), value(Settings.idleDrainAlert), value(Settings.idleDrainThreshold))
+                    value(Settings.resetLevel), value(Settings.idleDrainAlert), value(Settings.idleDrainThreshold), prefs.charging())
             }.distinctUntilChanged().collect {
+                val charging = activeFlags.value?.charge?.needsService == true
                 activeFlags.value = it
+                if (charging && !it.running) {
+                    val start = lastStartId
+                    if (attempt("check charging shutdown") { anyEnabled(settings) } == false) stopSelfResult(start)
+                }
                 if (!it.battery) {
                     lastCurrent = null
                     lastGauge = null
                     batteryReads.trySend(null)
                 }
                 events.offer(null)
+            }
+        }
+        // A slow charger driver or root prompt must never hold up statistics or notifications.
+        scope.launch(Dispatchers.IO) {
+            val controller by lazy {
+                ChargeController(ChargingHardware(KernelIo(temperatureRoot))) { before, after ->
+                    var matched = false
+                    settings.updateCharging { current ->
+                        matched = current == before
+                        if (matched) after else current
+                    }
+                    matched
+                }
+            }
+            for (check in chargeChecks) attempt("manage charging") {
+                val flags = activeFlags.value ?: return@attempt
+                if (!flags.charge.needsService) return@attempt
+                if (!flags.battery) events.refreshBattery { BatteryReader.batteryIntent(this@MonitorService)?.let(BatteryReader::state) }
+                val sample = events.battery?.takeIf { it.plugged >= 0 }?.let {
+                    ChargeSample(it.plugged > 0, it.level, it.tempC, events.screenOn ?: readScreenState(), SystemClock.elapsedRealtime())
+                }
+                val prefs = settings.monitorPreferences.first()
+                controller.reconcile(prefs.charging(), sample, prefs[Settings.bootEnabled.key] ?: Settings.bootEnabled.default)
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -689,7 +723,7 @@ class MonitorService : Service() {
                 .collect { accent ->
                     attempt("publish notification") {
                         val active = activeFlags.value ?: return@attempt
-                        if (!active.battery && !active.temp) return@attempt
+                        if (!active.running) return@attempt
                         val screenOn = events.screenOn == true
                         val now = SystemClock.elapsedRealtime()
                         if (!updates.ready(now, verifyNotification.getAndSet(false), enabled = {
@@ -829,11 +863,16 @@ class MonitorService : Service() {
                 val prefs = settings.monitorPreferences.first()
                 val temp = prefs[Settings.tempNotification.key] ?: Settings.tempNotification.default
                 val battery = prefs[Settings.batteryService.key] ?: Settings.batteryService.default
-                if (!battery && !temp) {
+                val charge = prefs.charging()
+                if (!battery && !temp && !charge.needsService) {
                     stopSelfResult(startId)
                 } else {
-                    if (temp) {
-                        scope.launch { attempt("refresh CPU monitor access") { temperatureRoot.onForeground() } }
+                    if (temp || charge.needsService) {
+                        scope.launch { attempt("refresh monitor access") {
+                            if (charge.needsService && temperatureRoot.state.value == RootState.DENIED &&
+                                intent?.action == ACTION_RETRY_CHARGING) temperatureRoot.request() else temperatureRoot.onForeground()
+                            if (charge.needsService) chargeChecks.trySend(Unit)
+                        } }
                     }
                     if (intent?.action == ACTION_RESET_BATTERY_STATS) activeFlags.filterNotNull().first()
                     events.offer(intent?.action)
@@ -941,6 +980,7 @@ class MonitorService : Service() {
         val action = event.action
         val active = activeFlags.value ?: return
         screenReads.trySend(Unit)
+        if (active.charge.needsService) chargeChecks.trySend(Unit)
         val interactive = event.screenOn == true
         val screenChanged = wasInteractive != event.screenOn
         wasInteractive = event.screenOn
@@ -1017,17 +1057,24 @@ class MonitorService : Service() {
     private data class Flags(
         val battery: Boolean, val temp: Boolean, val icon: Boolean, val watts: Boolean, val fahr: Boolean, val batteryFahr: Boolean,
         val resetOnReboot: Boolean, val resetOnPlug: Boolean, val resetAtLevel: Boolean, val resetLevel: Int,
-        val idleAlert: Boolean, val idleThreshold: Float,
-    )
+        val idleAlert: Boolean, val idleThreshold: Float, val charge: ChargeState,
+    ) {
+        val running get() = battery || temp || charge.needsService
+    }
 
     private fun notificationContent(b: BatteryNow?, cpuTemp: Float?, f: Flags): MonitorNotificationContent {
         val s = batterySession.value
         val bf = f.batteryFahr; val fahr = f.fahr
+        val chargeStatus = f.charge.takeIf { it.needsService }?.let { getString(it.statusLabel) }
         if (f.battery && b != null) {
             val ma = b.currentMa?.let(::abs)
             val watts = b.notificationWatts?.takeIf { f.watts }?.let { String.format(Locale.US, "%.1f", it) }
             fun status(expanded: Boolean) = when {
                 b.full -> getString(R.string.battery_status_full)
+                // Some drivers report DISCHARGING before the first current sample and at zero current.
+                b.plugged > 0 && (ma == null || ma == 0) && f.charge.claim?.verified == true &&
+                    f.charge.control?.levels == false ->
+                    getString(if (ma == null) R.string.battery_plugged_in else R.string.battery_status_not_charging)
                 b.status == BatteryManager.BATTERY_STATUS_NOT_CHARGING && (ma == null || ma == 0) ->
                     getString(R.string.battery_status_not_charging)
                 b.status == BatteryManager.BATTERY_STATUS_UNKNOWN -> getString(R.string.battery_status_unknown)
@@ -1059,13 +1106,13 @@ class MonitorService : Service() {
             return MonitorNotificationContent(
                 title = "$prefix${status(expanded = false)}$suffix",
                 expandedTitle = "$prefix${status(expanded = true)}$suffix",
-                body = text,
+                body = if (chargeStatus != null) "$chargeStatus\n$text" else text,
                 iconLevel = b.level.toInt().takeIf { f.icon },
             )
         }
         val title = if (f.temp) getString(R.string.cpu_temperature_value, Format.temperature(cpuTemp, fahr))
-        else getString(R.string.battery_status_unknown)
-        return MonitorNotificationContent(title)
+        else chargeStatus ?: getString(R.string.battery_status_unknown)
+        return MonitorNotificationContent(title, body = chargeStatus.takeIf { f.temp })
     }
 
     private fun buildNotification(content: MonitorNotificationContent, accent: Accent = launcherIconAccent.value): Notification {
@@ -1115,6 +1162,7 @@ class MonitorService : Service() {
     companion object {
         private const val TAG = "BatteryMonitor"
         private const val EXTRA_REGULAR_START = "io.github.kernelpilot.extra.REGULAR_MONITOR_START"
+        private const val ACTION_RETRY_CHARGING = "io.github.kernelpilot.action.RETRY_CHARGING"
         private const val DIAGNOSTIC_INTERVAL_MS = 60_000L
         private const val SNAPSHOT_MS = 60 * 60_000L
         private const val SNAPSHOT_MIN_MS = 10 * 60_000L
@@ -1141,7 +1189,7 @@ class MonitorService : Service() {
             settings.observe { prefs ->
                 val battery = prefs[Settings.batteryService.key] ?: Settings.batteryService.default
                 val temperature = prefs[Settings.tempNotification.key] ?: Settings.tempNotification.default
-                battery || temperature
+                battery || temperature || prefs.charging().needsService
             }.first()
 
         internal inline fun tryForegroundStart(intent: Intent? = null, start: () -> Unit): Boolean = try {
@@ -1183,13 +1231,13 @@ class MonitorService : Service() {
             }
         }
 
-        private suspend fun updateStart(app: Context, id: Long) {
+        private suspend fun updateStart(app: Context, id: Long, retryCharging: Boolean) {
             val setup = MonitorAccess.setup
             monitorAttempt({
                 setup.checkFailed(id)
                 Log.w(TAG, "Could not start or stop the battery monitor", it)
             }) {
-                if (anyEnabled(Settings(app))) requestStart(app, id)
+                if (anyEnabled(Settings(app))) requestStart(app, id, ACTION_RETRY_CHARGING.takeIf { retryCharging })
                 else if (setup.clear(id)) {
                     // A killed regular service can leave a post without an onDestroy callback.
                     if (!app.stopService(Intent(app, MonitorService::class.java)) && Build.VERSION.SDK_INT >= 34 &&
@@ -1209,10 +1257,10 @@ class MonitorService : Service() {
             }
         }
 
-        fun startIfEnabled(ctx: Context, check: Boolean = false): Job {
+        fun startIfEnabled(ctx: Context, check: Boolean = false, retryCharging: Boolean = false): Job {
             val app = ctx.applicationContext
             val id = MonitorAccess.setup.begin(check)
-            return lifecycleScope.launch { updateStart(app, id) }
+            return lifecycleScope.launch { updateStart(app, id, retryCharging) }
         }
     }
 }

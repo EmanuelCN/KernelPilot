@@ -141,6 +141,41 @@ Insertion and removal require root and supported kernel commands. The
 kernel controls module format, compatibility and signature policy.
 Module operations can change the set of discoverable interfaces.
 
+## Charging settings
+
+Battery Monitor → Charging settings checks for readable, writable
+interfaces after root access is granted. Rules start off. Active rules
+use the monitor service even when battery history recording is off.
+Allow it to run in the background. Android can delay or interrupt the
+service, so keep the device's own temperature protections enabled.
+
+Smart charging defaults to stopping at 80% and resuming at 75%. On
+drivers with a pause switch, a separate temperature rule can hold
+charging until the battery stays at least 2 °C below the cutoff for
+10 seconds. One-time charge to 100% lifts the level and screen rules until
+unplugged. The temperature rule and the driver's own limits still apply.
+Pixel drivers with a start/stop pair manage the levels in the kernel.
+KernelPilot leaves an existing lower stop level alone.
+
+Pausing stops battery charging. Bypass also lets the charger power the
+phone. KernelPilot offers bypass on dedicated bypass drivers and on Sony
+drivers with `lrc_charge_disable`, which requests zero battery charging
+current while leaving input available. The battery may still help under
+heavy load. Samsung slate mode is labeled as a pause because some drivers
+cut input power and run the phone on battery instead.
+
+On supported devices, choose Until unplugged for this session or While
+the screen is on for an automatic rule. The Quick Settings tile controls
+Until unplugged. A successful readback confirms the driver setting.
+Actual power flow depends on the device, charger, and load.
+
+Before a change, KernelPilot saves the control, original values and boot
+ID locally. It checks the values on restart, retries failed restores and
+offers manual recovery in Charging settings. Turn off the rules and
+restore charging before removing root, clearing app data or uninstalling.
+Automatic rules survive a reboot only with Apply on boot enabled.
+Charging controls and recovery data stay out of exported settings.
+
 ## Battery monitoring and attribution
 
 The foreground service records up to seven days of local history.

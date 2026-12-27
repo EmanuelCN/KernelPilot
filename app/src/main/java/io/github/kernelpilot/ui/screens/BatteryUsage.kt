@@ -72,6 +72,7 @@ import io.github.kernelpilot.ui.nav.BatteryDetails
 import io.github.kernelpilot.ui.nav.BatteryPower
 import io.github.kernelpilot.ui.nav.BatterySessions
 import io.github.kernelpilot.ui.nav.BatterySettings
+import io.github.kernelpilot.ui.nav.ChargingSettings
 import io.github.kernelpilot.ui.nav.Route
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -152,6 +153,7 @@ import io.github.kernelpilot.monitor.StatsSnapshot
 import io.github.kernelpilot.monitor.StatsSnapshotStore
 import io.github.kernelpilot.monitor.UidStat
 import io.github.kernelpilot.monitor.chargingHistory
+import io.github.kernelpilot.monitor.charging
 import io.github.kernelpilot.ui.components.submenuInsets
 import io.github.kernelpilot.ui.components.SubmenuHeading
 import io.github.kernelpilot.ui.components.AppSheet
@@ -202,15 +204,17 @@ internal data class UsageData(
 )
 
 /** Wake the history reader on a real charge transition, without polling it at the live meter rate. */
-private fun chargingState(ctx: Context): Flow<Boolean> = callbackFlow {
+private fun chargingState(ctx: Context): Flow<Boolean> = batteryStates(ctx).map { it?.charging == true }.distinctUntilChanged()
+
+internal fun batteryStates(ctx: Context): Flow<BatteryNow?> = callbackFlow {
     val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            BatteryReader.state(intent)?.let { trySend(it.charging) }
+            BatteryReader.state(intent)?.let { trySend(it) }
         }
     }
     val sticky = ContextCompat.registerReceiver(ctx, receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
         ContextCompat.RECEIVER_NOT_EXPORTED)
-    trySend(sticky?.let(BatteryReader::state)?.charging == true)
+    trySend(sticky?.let(BatteryReader::state))
     awaitClose { ctx.unregisterReceiver(receiver) }
 }.distinctUntilChanged()
 
@@ -378,6 +382,11 @@ internal fun rememberBatteryView(): BatteryView? {
 @Composable
 internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modifier) {
     val view = rememberBatteryView()
+    val root by graph.priv.state.collectAsStateWithLifecycle()
+    if (root == RootState.GRANTED) LaunchedEffect(Unit) {
+        val active = graph.settingsSnapshot.value?.charging()?.takeIf { it.needsService }
+        graph.chargingDiscovery.refresh(active?.path, prefetch = true)
+    }
     val monitorSetup by MonitorAccess.setup.status.collectAsStateWithLifecycle()
     val preference by graph.settings.flow(Settings.batteryPeriod)
         .collectAsStateWithLifecycle(Settings.batteryPeriod.default)
@@ -433,6 +442,7 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
                     Triple(Icons.Rounded.BarChart, R.string.app_usage, BatteryApps),
                     Triple(Icons.AutoMirrored.Rounded.List, R.string.detailed_stats, BatteryDetails),
                     Triple(Icons.Rounded.Bolt, R.string.power_estimates, BatteryPower),
+                    Triple(Icons.Rounded.BatteryChargingFull, R.string.charging_settings, ChargingSettings),
                     Triple(Icons.Rounded.History, R.string.charging_history, BatterySessions),
                 )
                 rows.forEachIndexed { index, (icon, label, route) ->

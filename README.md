@@ -25,6 +25,9 @@ views show available CPU, GPU, memory, storage, thermal and power readings.
   compatible AnyKernel3 packages.
 - Track battery sessions, app drain and wakelocks where Android or
   the kernel supplies the necessary data.
+- Set stop and resume levels in Battery Monitor → Charging settings.
+  Supported rooted devices can also pause charging when hot or request
+  bypass power while the screen is on.
 - Display selected telemetry over other apps through PerfMon, or
   record per-app frame timing and hardware telemetry for analysis and
   comparison.

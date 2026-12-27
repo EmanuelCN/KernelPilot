@@ -45,6 +45,8 @@ import io.github.kernelpilot.monitor.Monitor
 import io.github.kernelpilot.monitor.recording.PerformanceRecorder
 import io.github.kernelpilot.monitor.BatteryUsage
 import io.github.kernelpilot.monitor.BatteryStatsAccess
+import io.github.kernelpilot.monitor.ChargingDiscovery
+import io.github.kernelpilot.monitor.ChargingHardware
 import io.github.kernelpilot.flash.BootSlotControl
 import io.github.kernelpilot.flash.Flasher
 import io.github.kernelpilot.scripts.Scripts
@@ -112,6 +114,7 @@ class AppGraph(context: Context) {
         "$kernelIdentity\u0000$bootCount\u0000$moduleNames"
     }
     val batteryUsage = BatteryUsage(priv, adb = { BatteryStatsAccess.adbGranted(app) })
+    internal val chargingDiscovery = ChargingDiscovery(ChargingHardware(io)::detect)
     private val bootctlExecutable = File(app.applicationInfo.nativeLibraryDir, "libkernelpilot_bootctl.so").takeIf(File::isFile)
     val flasher = Flasher(app, priv)
     val flashOps = FlashOps(app, scope) { flasher.logsDir }
@@ -210,6 +213,7 @@ class AppGraph(context: Context) {
                 monitor.invalidate()
                 sections.clear()
                 bootSlots.invalidateCapabilities()
+                chargingDiscovery.invalidate()
             }
         }
     }

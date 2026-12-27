@@ -103,6 +103,7 @@ internal val floatingShortcuts = buildList {
     add(ShortcutDestination("battery_apps", BatteryApps, R.string.app_usage, Icons.Rounded.Apps, BatteryMonitor))
     add(ShortcutDestination("battery_details", BatteryDetails, R.string.detailed_stats, Icons.Rounded.BatteryFull, BatteryMonitor))
     add(ShortcutDestination("battery_power", BatteryPower, R.string.power_estimates, Icons.Rounded.BatteryChargingFull, BatteryMonitor))
+    add(ShortcutDestination("charging_settings", ChargingSettings, R.string.charging_settings, Icons.Rounded.ElectricBolt, BatteryMonitor))
     add(ShortcutDestination("battery_sessions", BatterySessions, R.string.charging_history, Icons.Rounded.History, BatteryMonitor))
     add(ShortcutDestination("battery_settings", BatterySettings, R.string.battery_monitor_settings, Icons.Rounded.BatterySaver, BatteryMonitor))
     add(ShortcutDestination("manual_flasher", ManualFlasher, R.string.manual_flasher, Icons.Rounded.UploadFile, Flasher))

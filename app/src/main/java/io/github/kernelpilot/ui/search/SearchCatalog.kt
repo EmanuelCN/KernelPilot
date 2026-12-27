@@ -186,6 +186,8 @@ internal fun AppGraph.appSearchEntries(): List<SearchEntry> = Catalog(this).appl
         keywords = "battery app usage")
     add(battery, R.string.detailed_stats, BatteryDetails, stats, keywords = "battery level screen on idle discharge")
     add(battery, R.string.power_estimates, BatteryPower, stats, keywords = "battery drain energy watts")
+    add(battery, R.string.charging_settings, ChargingSettings, stats, aliases = "smart charging bypass charging",
+        keywords = "battery limit stop resume thermal cutoff pause screen slate mode")
     add(battery, R.string.charging_history, BatterySessions, stats, aliases = "charging sessions", keywords = "charge discharge history")
     add(battery, R.string.battery_monitor_settings, BatterySettings, stats)
     add(battery, R.string.battery_level, BatteryMonitor, stats, anchor = "graph", keywords = "state of charge soc graph")
