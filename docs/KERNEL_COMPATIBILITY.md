@@ -69,10 +69,17 @@ and KGSL `gpuclk` report Hz. Native `*_clock_mhz` attributes use MHz.
 The driver can expose its maximum frequency and GMU constraints
 separately from the configurable frequency limits.
 
-Pixel Mali uses vendor scaling attributes where present. Samsung
-Exynos supplies a vendor GPU directory on supported kernels. Other
-Mali, Xclipse and PowerVR implementations can use standard GPU devfreq
-where available. Vendor clock values are normalized for display.
+Pixel Mali uses vendor scaling attributes where present. Exynos Mali
+controls can be split between `/sys/kernel/gpu`, the platform device and
+devfreq. KernelPilot reads the frequency column of a voltage table and
+uses the control's native units when writing. Legacy kernels can expose
+frequency hints and the interactive governor's high-speed clock, load
+threshold and delay in governor samples.
+
+Samsung Xclipse can expose clocks and governors under an `sgpu` devfreq
+device or its `interface` directory. Load can come from utilization, a
+busy/total time pair or DRM `gpu_busy_percent`. Other Mali and PowerVR
+implementations can use standard GPU devfreq where available.
 
 MediaTek legacy GPUFREQ accepts fixed clocks in kHz on supported
 drivers. GED min and max frequencies use indices and need a compatible

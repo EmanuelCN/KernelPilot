@@ -374,7 +374,7 @@ class Monitor(
         val detailed = demand and DETAILS != 0
         val plan = gpuPlan?.takeIf { it.nodes === n } ?: GpuPlan(n).also { gpuPlan = it }
         val v = reads.read(if (detailed) plan.detailed else plan.current)
-        val load = plan.utilizationPaths.firstNotNullOfOrNull { Gpu.parseBusy(n, it, v[it]) }
+        val load = Gpu.readBusy(n, v)
         val stackClock = Gpu.stackClock(v[Gpu.STATUS])
         val split = Gpu.hasStackDomain(n, v[Gpu.STATUS])
         val clocks = if (split) listOf(Gpu.STATUS) else plan.frequencyPaths

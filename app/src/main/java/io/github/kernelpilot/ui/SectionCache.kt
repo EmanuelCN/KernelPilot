@@ -47,7 +47,7 @@ class SectionCache(file: File, private val scope: CoroutineScope, private val id
         key == "corectl" -> 1
         key == "misc" -> 4
         key == "sched" -> 5
-        key == "gpu" -> 4
+        key == "gpu" || key == "provider:gpu-v2" -> 5
         key == "provider:gpu" -> 4
         key == "mem" -> 4
         key.startsWith("gov_") -> 2
