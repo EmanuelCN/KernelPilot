@@ -151,12 +151,14 @@ object MediaTek {
             powerPolicySpec(io)?.let(specs::add)
         }
         fun capTable(values: Map<String, String?>, index: Int): Map<String, Long> {
-            // The older GED cap used GPU working indices, even when the new floor uses the stack.
-            if (modernLimits.hasGoyaLimiters()) {
+            // Dual-buck GED caps use TARGET_DEFAULT (STACK), even when both tables have
+            // the same number of levels. Only fall back to GPU indices on older layouts.
+            val table = gedTable(values, index)
+            if (table.isEmpty() && modernLimits.hasGoyaLimiters()) {
                 val gpu = orderedOpps(values[OPP])
                 if (gpu.isNotEmpty() && values[counts[index]]?.toIntOrNull() == gpu.size) return gpu
             }
-            return gedTable(values, index)
+            return table
         }
         val hasGedBridge = v2Table(raw) == null && io.hasGedHelper && io.exists(GED_BRIDGE)
         val floorIndex = floors.indices.firstOrNull { i ->

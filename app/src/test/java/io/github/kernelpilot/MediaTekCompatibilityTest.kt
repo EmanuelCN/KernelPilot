@@ -147,6 +147,10 @@ class MediaTekCompatibilityTest {
         val cap = controls.single { it.id == "mtk.ged.cap" }
         assertEquals(limits, spec.path)
         assertEquals("850 MHz", spec.valueLabels["1"])
+        assertEquals("850 MHz", cap.valueLabels["1"])
+        // Equal row counts alone cannot identify the target of GED's ceiling.
+        kernel.file(MediaTek.OPP, kernel.read(MediaTek.OPP) + "\n[2] freq: 350000, volt: 65000")
+        assertEquals("850 MHz", MediaTek.specs(io).single { it.id == "mtk.ged.cap" }.valueLabels["1"])
         assertEquals("2", repo.load(listOf(spec)).single().value)
         assertFalse(spec.allowBoot)
         assertEquals(WriteOutcome.Applied("1"), repo.apply(spec, "1"))
