@@ -35,6 +35,20 @@ class PerfMonTemperatureTest {
         }
     }
 
+    @Test fun dimensityCoreSensorsTakePriorityOverSocAndExcludeSharedBlocks() {
+        for (cores in listOf(
+            listOf("cpu-little-core0", "cpu-medium-core4-0", "cpu-big-core7-1"),
+            listOf("cpu-little0-2-0", "cpu-medium6-1-2", "cpu-big7-4-3"),
+        )) {
+            assertEquals(cores, selected("soc_max", "cpu_therm", *cores.toTypedArray(), "cpu-dsu0",
+                "cpu-dsu-4-1", "cpu-cme-1-0", "cpu-big7-4-3-crit", "gpu0"))
+        }
+        for (type in listOf("gpu0", "gpu1", "gpu2", "GPU0-thermal")) {
+            assertEquals(Thermal.Category.GPU, Thermal.Zone(0, type, "").category)
+        }
+        assertEquals(Thermal.Category.OTHER, Thermal.Zone(0, "gpu0-crit", "").category)
+    }
+
     @Test fun blockedThermalListingProbesOnlyBoundedNamedZonesAndReadsHottestCluster() = runTest {
         val kernel = FakeKernel()
         try {

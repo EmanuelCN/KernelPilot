@@ -489,6 +489,7 @@ object Thermal {
 
     private val sensorTokens = Regex("[^a-z0-9]+")
     private val pmic = Regex("pm[a-z]*[0-9].*")
+    private val numberedGpu = Regex("""gpu\d+(?:[-_]thermal)?""")
     private val cpuCluster = Regex("(?:cpu|cluster|apc)\\d*")
     private val radio = Regex("(?:sdr|mmw|pa)\\d*")
     private val batteryLimit = Regex("pm[a-z]*[0-9][a-z0-9-]*-bcl-lvl[0-9]+")
@@ -511,7 +512,7 @@ object Thermal {
         fun has(vararg labels: String) = labels.any { it in tokens }
         return when {
             unit != Unit.CELSIUS || has("battery", "batt", "bcl", "ibat", "vbat", "mtktsbattery", "mtktsbat") -> Category.BATTERY
-            has("gpu", "gpuss", "gpucore", "adreno", "mali", "g3d", "mtktsgpu") -> Category.GPU
+            numberedGpu.matches(name) || has("gpu", "gpuss", "gpucore", "adreno", "mali", "g3d", "mtktsgpu") -> Category.GPU
             cpuJunction.matches(name) || has("cpu", "cpuss", "mtktscpu") || tokens.any(cpuCluster::matches) -> Category.CPU
             has("ddr", "dram", "lpddr", "ddrss", "mem", "memory", "mif", "mtktsdram") -> Category.MEMORY
             has("camera", "cam") -> Category.CAMERA
@@ -540,8 +541,11 @@ object Thermal {
 
     // The numbered Qualcomm TSENS zones are used with and without a -thermal suffix.
     // Exynos 2400 calls its two middle clusters MIDL and MIDH.
+    // MediaTek names individual cores cpu-medium-core4-0 or cpu-medium4-3-0.
     private val cpuJunction = Regex(
-        """(?:cpu\d+(?:[-_](?:top|bottom))?|cpu[-_]\d+(?:[-_]\d+)+|cpuss[-_]\d+|(?:big|mid|little|apc)\d*|mid[lh])(?:[-_]thermal)?|mtktscpu""",
+        """(?:cpu\d+(?:[-_](?:top|bottom))?|cpu[-_]\d+(?:[-_]\d+)+|cpuss[-_]\d+|""" +
+            """cpu[-_](?:little|medium|big)(?:[-_]core)?\d+(?:[-_]\d+){0,2}|""" +
+            """(?:big|mid|little|apc)\d*|mid[lh])(?:[-_]thermal)?|mtktscpu""",
         RegexOption.IGNORE_CASE,
     )
     private val cpuThermistor = Regex("""cpu[-_]therm""", RegexOption.IGNORE_CASE)
