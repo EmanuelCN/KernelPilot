@@ -211,6 +211,98 @@ class RecordingTest {
         assertTrue(FpsSource.gfxPresents(listOf("Flags,FrameCompleted", "0,80"), 100, includeDrawFlags = true).isEmpty())
     }
 
+    @Test fun frameTimelineFallbackAttributesAppLayersAlignsAnchorsAndHandlesGaps() {
+        val target = "com.example.game"
+        val history = AppFrameTimelineHistory(target)
+        val firstDump = listOf(
+            "Number of display frames : 3",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  1.00\t|\t  2.00\t|\t  10.00",
+            "    Layer - TX - StatusBar#79",
+            "    Token: 100",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  9.00\t|\t 10.00\t|\t  18.33",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 101",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "    Layer - TX - $target/$target.MainActivity#120",
+            "    Token: 102",
+            "    Is Buffer?: 0",
+            "    Present State : Presented",
+            "Display Frame 2",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 17.00\t|\t 18.00\t|\t  26.67",
+            "    Layer - TX - $target/$target.MainActivity#120",
+            "    Token: 103",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val startNs = 1_000_000_000L
+        val first = history.read(firstDump, nowNs = 1_030_000_000L, startNs = startNs, previousRead = startNs, limitNs = 1_025_000_000L)!!
+        assertEquals(AppFrameSource.FRAMETIMELINE, first.source)
+        assertEquals(8_333_333L, history.periodNs)
+        // Offset anchors frame 2 (26.67ms) at 1030ms; frame 1 (18.33ms) is native SurfaceView so UI frame 2 is skipped.
+        assertEquals(1_013_330_000L, first.fromNs)
+        assertEquals(listOf(1_021_660_000L), first.presents)
+
+        // Second dump shifts relative origin by -8.33ms with 2 anchors so token 101 rounds up by +10us.
+        val secondDump = listOf(
+            "Number of display frames : 3",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  0.00\t|\t  1.00\t|\t   1.67",
+            "    Layer - TX - StatusBar#79",
+            "    Token: 100",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  0.67\t|\t  1.67\t|\t  10.01",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 101",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 2",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  9.00\t|\t 10.00\t|\t  18.34",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123 [*]",
+            "    Token: 201",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val second = history.read(secondDump, nowNs = 1_040_000_000L, startNs = startNs, previousRead = 1_025_000_000L, limitNs = 1_035_000_000L)!!
+        assertEquals(1_025_000_000L, second.fromNs)
+        // Token 101 (1_021_670_000ns) is deduplicated despite +10us rounding; token 201 is emitted at aligned monotonic time.
+        assertEquals(listOf(1_030_000_000L), second.presents)
+
+        // Identical dump keeps timestamps frozen and emits no duplicate frames.
+        val idle = history.read(secondDump, nowNs = 2_000_000_000L, startNs = startNs, previousRead = 1_035_000_000L, limitNs = 1_950_000_000L)!!
+        assertTrue(idle.presents.isEmpty())
+
+        // Disjoint dump (no overlapping anchors) re-anchors onto nowNs and leaves a truthful coverage gap.
+        val disjointDump = listOf(
+            "Number of display frames : 1",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  1.00\t|\t  2.00\t|\t  10.00",
+            "    Layer - TX - $target/$target.MainActivity#120",
+            "    Token: 999",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val disjoint = history.read(disjointDump, nowNs = 2_500_000_000L, startNs = startNs, previousRead = 1_950_000_000L, limitNs = 2_505_000_000L)!!
+        assertEquals(2_500_000_000L, disjoint.fromNs)
+        assertEquals(listOf(2_500_000_000L), disjoint.presents)
+
+        // Missing header returns null so caller can fall back to gfxinfo.
+        assertNull(history.read(listOf("no header here"), nowNs = 2_600_000_000L, startNs = startNs, previousRead = 2_505_000_000L, limitNs = 2_550_000_000L))
+    }
+
     @Test fun captureStartsAtSessionCutoffAndDoesNotBridgeLostHistory() {
         val capture = FrameAccumulator(1000)
         val first = capture.append(900, 1030, listOf(999, 1000, 1010, 1010, 1025, 1030))!!
