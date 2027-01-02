@@ -316,8 +316,8 @@
     <string name="tab_memory">Memory</string>
     <string name="memory_cleanup">RAM cleanup</string>
     <string name="flush_memory">Flush memory</string>
-    <string name="flush_memory_summary">Close cached apps, remove their cards from Recents, and clear file caches.</string>
-    <string name="flush_memory_prompt">Close cached background apps and clear inactive cards from Recents for this user? Unsaved work may be lost. Apps with active services are skipped. Kernel Pilot will also save pending writes and clear system file caches where supported. Apps may load more slowly afterward.</string>
+    <string name="flush_memory_summary">Stop background user apps, clear their Recents cards, and flush file caches.</string>
+    <string name="flush_memory_prompt">Stop all background user apps in this profile and remove their cards from Recents? This can interrupt music, downloads, and other services. Unsaved work may be lost. Kernel Pilot will also flush file caches where supported. Apps may load more slowly afterward.</string>
     <string name="flush_memory_running">Flushing memory…</string>
     <string name="flush_memory_change">Available RAM · %1$d → %2$d MiB (%3$+d MiB)</string>
     <string name="flush_memory_no_reading">RAM change unavailable</string>

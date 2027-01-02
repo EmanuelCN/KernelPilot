@@ -31,13 +31,15 @@ Memory requires an explicit read because its read handler can reboot
 affected devices.
 
 Kernel settings → Memory → Flush memory is a one-time root action for
-benchmarks. After confirmation, KernelPilot asks Android to close cached
-background processes and removes inactive Recents cards for the current
-user. It skips active apps and services, the launcher, enabled keyboards,
-and KernelPilot. Save your work first because removing a task can discard
-unsaved state. The panel counts processes and cards that disappear from
-Android’s lists. Devices that restrict these checks can show unconfirmed
-results.
+benchmarks. After confirmation, KernelPilot stops background user apps in
+the current profile, including apps running services, and removes their
+Recents cards even if their processes have already exited. It skips system
+apps, visible apps, the launcher, enabled keyboards, KernelPilot, and apps
+sharing their UIDs. Save your work first. Playback and downloads can stop,
+and unsaved changes can be lost. Android can restart apps later.
+
+The panel counts processes and cards that disappear from Android’s lists.
+Devices that restrict these checks can show unconfirmed results.
 
 If `/proc/sys/vm/drop_caches` is writable, KernelPilot also runs `sync` and
 writes `3` once to release clean page cache and reclaimable slab objects

@@ -3,6 +3,7 @@ package io.github.kernelpilot.kernel
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Process
 import android.view.inputmethod.InputMethodManager
@@ -16,61 +17,75 @@ import kotlinx.coroutines.withContext
 internal data class CleanupCounts(val processes: Int?, val cards: Int?)
 
 internal object BackgroundCleanup {
-    data class App(val uid: Int, val pid: Int, val packages: Set<String>, val cached: Boolean)
+    data class Installed(val uid: Int, val pkg: String, val system: Boolean)
+    data class App(val uid: Int, val pid: Int, val packages: Set<String>, val importance: Int) {
+        val foreground get() = importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
     data class Card(val user: Int, val id: Int, val packages: Set<String>, val visible: Boolean)
 
     interface Manager {
         fun processes(): List<App>
         fun recents(user: Int): List<Card>
-        fun close(pkg: String, user: Int)
+        fun close(pkg: String, uid: Int)
         fun remove(id: Int)
     }
 
-    private const val USER_RANGE = 100_000
+    const val USER_RANGE = 100_000
 
-    /** Do not touch another profile, the current app, or packages hosting live services. */
-    fun run(manager: Manager, ownUid: Int, keep: Set<String>): CleanupCounts {
+    // Android also assigns ordinary app UIDs to preinstalled packages. Protect
+    // the whole UID if stopping it could affect a system or exempt package.
+    fun userApps(installed: List<Installed>, ownUid: Int, keep: Set<String>): Map<String, Int> =
+        installed.groupBy { it.uid }.filter { (uid, packages) ->
+            uid / USER_RANGE == ownUid / USER_RANGE && uid != ownUid && uid % USER_RANGE in 10_000..19_999 &&
+                packages.none { it.system || it.pkg in keep }
+        }.values.flatten().associate { it.pkg to it.uid }
+
+    fun run(manager: Manager, ownUid: Int, allowed: Map<String, Int>): CleanupCounts {
         val user = ownUid / USER_RANGE
         fun snapshot() = manager.processes().filter { it.uid / USER_RANGE == user }.also { apps ->
-            // A restricted/empty process list cannot establish that an app is inactive.
             check(apps.any { it.uid == ownUid })
         }
-        fun protected(apps: List<App>) = buildSet {
-            addAll(keep)
-            val active = apps.filter { !it.cached || it.uid == ownUid || it.uid % USER_RANGE !in 10_000..19_999 ||
-                it.packages.isEmpty() || it.packages.any(keep::contains) }.mapTo(HashSet()) { it.uid }
-            apps.filter { it.uid in active }.forEach { addAll(it.packages) }
+        fun cards() = manager.recents(user).filter { it.user == user && it.id >= 0 }
+        fun protected(apps: List<App>, tasks: List<Card>?) = buildSet {
+            for (app in apps) {
+                if (app.foreground || app.packages.none { allowed[it] == app.uid }) {
+                    add(app.uid)
+                }
+            }
+            tasks.orEmpty().filter { it.visible }.forEach { it.packages.mapNotNullTo(this, allowed::get) }
         }
 
-        fun cards() = manager.recents(user).filter { it.user == user && it.id >= 0 }
         val original = runCatching { cards() }.getOrNull()
         val before = snapshot()
-        val excluded = protected(before) + original.orEmpty().filter { it.visible }.flatMap { it.packages }
-        val candidates = before.filter { it.cached && it.packages.isNotEmpty() && it.packages.none(excluded::contains) }
-        val packages = candidates.flatMapTo(linkedSetOf()) { it.packages }
-        // Android checks process priority again at the time of each request.
+        val excluded = protected(before, original)
+        val candidates = before.filter { it.uid !in excluded }
+        val packages = candidates.flatMapTo(linkedSetOf()) { app ->
+            app.packages.filter { allowed[it] == app.uid }
+        }
+        // Capture task IDs before stopping apps. Android may remove some of
+        // their cards itself, while others can outlive every process.
+        val targets = original?.filter { card ->
+            !card.visible && card.packages.isNotEmpty() &&
+                card.packages.all { it in allowed && allowed[it] !in excluded }
+        }
         var closed = true
         for (pkg in packages) {
-            if (runCatching { manager.close(pkg, user) }.isFailure) closed = false
+            if (runCatching { manager.close(pkg, allowed.getValue(pkg)) }.isFailure) closed = false
         }
 
-        // Dead apps also leave cards behind. Never sweep a new or newly visible
-        // task if the user switches apps during cleanup.
-        val removed = if (original == null) null else runCatching {
+        val removed = if (targets == null) null else runCatching {
             val current = cards()
-            val blocked = excluded + protected(snapshot()) + current.filter { it.visible }.flatMap { it.packages }
-            val previous = original.associateBy { it.id }
-            val targets = current.filter { card ->
-                val prior = previous[card.id]
-                prior != null && !prior.visible && !card.visible && card.packages.isNotEmpty() &&
-                    card.packages.all { it in prior.packages } && prior.packages.none(blocked::contains)
-            }.mapTo(linkedSetOf()) { it.id }
+            val blocked = protected(snapshot(), current)
+            val previous = targets.associateBy { it.id }
             var complete = true
-            for (id in targets) {
-                if (runCatching { manager.remove(id) }.isFailure) complete = false
+            for (card in current) {
+                val prior = previous[card.id] ?: continue
+                if (card.visible || card.packages.isEmpty() || !prior.packages.containsAll(card.packages) ||
+                    prior.packages.any { allowed[it] in blocked }) continue
+                if (runCatching { manager.remove(card.id) }.isFailure) complete = false
             }
             val remaining = cards().mapTo(HashSet()) { it.id }
-            targets.count { it !in remaining }.takeIf { complete || it > 0 }
+            targets.count { it.id !in remaining }.takeIf { complete || it > 0 }
         }.getOrNull()
         val exited = runCatching {
             val live = snapshot().mapTo(HashSet()) { it.uid to it.pid }
@@ -84,8 +99,16 @@ internal object BackgroundCleanup {
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         context.packageManager.resolveActivity(home, 0)?.activityInfo?.packageName?.let(keep::add)
         context.getSystemService(InputMethodManager::class.java)?.enabledInputMethodList?.forEach { keep.add(it.packageName) }
+        val uid = Process.myUid()
+        val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        val installed = context.packageManager.getInstalledApplications(0).map {
+            Installed(it.uid, it.packageName, it.flags and systemFlags != 0)
+        }
+        val allowed = userApps(installed, uid, keep)
+        if (allowed.isEmpty()) return@withContext CleanupCounts(0, 0)
         val command = "CLASSPATH=${q(context.packageCodePath)} /system/bin/app_process /system/bin " +
-            "${MemoryCleanupHelper::class.java.name} ${Process.myUid()} " + keep.joinToString(" ") { q(it) }
+            "${MemoryCleanupHelper::class.java.name} $uid " +
+            allowed.entries.joinToString(" ") { (pkg, id) -> q("$id:$pkg") }
         val result = root.runLong(command, timeoutMs = 20_000)
         if (result.ok) parse(result.out) else CleanupCounts(null, null)
     }
@@ -105,7 +128,8 @@ internal object MemoryCleanupHelper {
     fun main(args: Array<String>) {
         val uid = args.firstOrNull()?.toIntOrNull() ?: return
         if (Process.myUid() != 0 || uid < 10_000 || args.size < 2) return
-        val counts = BackgroundCleanup.run(AndroidTasks(), uid, args.drop(1).toSet())
+        val allowed = args.drop(1).associate { it.substringAfter(':') to it.substringBefore(':').toInt() }
+        val counts = BackgroundCleanup.run(AndroidTasks(), uid, allowed)
         println("KP_CLEAN ${counts.processes ?: -1} ${counts.cards ?: -1}")
     }
 
@@ -120,22 +144,28 @@ internal object MemoryCleanupHelper {
         private val activity = if (Build.VERSION.SDK_INT >= 26) Service("ActivityManager")
             else Service("ActivityManagerNative", "getDefault")
         private val tasks by lazy { if (Build.VERSION.SDK_INT >= 29) Service("ActivityTaskManager") else activity }
-        private val kill by lazy { activity.api.getMethod("killBackgroundProcesses", String::class.java, Integer.TYPE) }
+        private val stop by lazy {
+            try { activity.api.getMethod("stopAppForUser", String::class.java, Integer.TYPE) }
+            catch (_: NoSuchMethodException) { null }
+        }
+        private val killUid by lazy { activity.api.getMethod("killUid", Integer.TYPE, Integer.TYPE, String::class.java) }
         private val remove by lazy { tasks.api.getMethod("removeTask", Integer.TYPE) }
-        private val cachedImportance = if (Build.VERSION.SDK_INT >= 26)
-            ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED else 400 // IMPORTANCE_BACKGROUND on Android 7
 
         override fun processes(): List<BackgroundCleanup.App> {
             val running = activity.api.getMethod("getRunningAppProcesses").invoke(activity.instance) as List<*>
             return running.map {
                 val process = it as ActivityManager.RunningAppProcessInfo
-                BackgroundCleanup.App(process.uid, process.pid, process.pkgList?.toSet().orEmpty(),
-                    process.importance >= cachedImportance)
+                BackgroundCleanup.App(process.uid, process.pid, process.pkgList?.toSet().orEmpty(), process.importance)
             }
         }
 
-        override fun close(pkg: String, user: Int) {
-            kill.invoke(activity.instance, pkg, user)
+        override fun close(pkg: String, uid: Int) {
+            // Android 13's Task Manager stops services without putting the
+            // package in the force-stopped state. Older releases can kill by UID.
+            val user = uid / BackgroundCleanup.USER_RANGE
+            val method = stop
+            if (method != null) method.invoke(activity.instance, pkg, user)
+            else killUid.invoke(activity.instance, uid % BackgroundCleanup.USER_RANGE, user, "RAM cleanup")
         }
 
         override fun recents(user: Int): List<BackgroundCleanup.Card> {
