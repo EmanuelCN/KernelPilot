@@ -46,6 +46,12 @@ fun MessagesEffect(vm: TunablesViewModel) {
 
 data class TunableGroupAction(val label: String, val after: (Tunable) -> Boolean, val open: () -> Unit)
 
+data class TunableGroupCard(
+    val remaining: List<Tunable>,
+    val showSectionHeader: Boolean = false,
+    val content: @Composable (firstInList: Boolean) -> Unit,
+)
+
 @Composable
 fun TunableList(
     vm: TunablesViewModel,
@@ -59,6 +65,7 @@ fun TunableList(
     title: String? = null,
     context: String? = null,
     groupAction: (String) -> TunableGroupAction? = { null },
+    groupCard: ((String, List<Tunable>) -> TunableGroupCard?)? = null,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val boot by vm.boot.collectAsStateWithLifecycle()
@@ -96,28 +103,37 @@ fun TunableList(
                 if (root == RootState.GRANTED) EmptyState(Icons.Rounded.SearchOff, emptyText)
                 else EmptyState(Icons.Rounded.Lock, stringResource(R.string.list_needs_root))
             }
-            groups.forEach { (group, items) ->
-                if (group.isNotBlank()) section(group, "h_$group")
+            groups.entries.forEachIndexed { groupIndex, (group, groupItems) ->
+                val card = groupCard?.invoke(group, groupItems)
+                val rows = card?.remaining ?: groupItems
+                if (group.isNotBlank() && (card == null || card.showSectionHeader)) section(group, "h_$group")
+                if (card != null) {
+                    item(key = "card_$group", contentType = "group_card") {
+                        card.content(groupIndex == 0)
+                    }
+                }
                 val action = groupAction(group)
-                val actionIndex = if (action == null) -1 else items.indexOfFirst(action.after).let { if (it < 0) items.size else it + 1 }
-                val count = items.size + if (action != null) 1 else 0
-                fun itemIndex(position: Int): Int = if (actionIndex >= 0 && position > actionIndex) position - 1 else position
-                items(count, key = { if (it == actionIndex) "action_$group" else items[itemIndex(it)].spec.id },
-                    contentType = { if (it == actionIndex) "group_action" else "tunable" }) { i ->
-                    if (i == actionIndex && action != null) {
-                        Segment(i, count, action.label, onClick = action.open,
-                            trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) })
-                    } else {
-                        val t = items[itemIndex(i)]
-                        val transition = if (t.spec.id == "zram.enabled") zramTransition else null
-                        val progress = transition?.let {
-                            stringResource(if (it) R.string.zram_enabling else R.string.zram_disabling)
+                val actionIndex = if (action == null) -1 else rows.indexOfFirst(action.after).let { if (it < 0) rows.size else it + 1 }
+                val count = rows.size + if (action != null) 1 else 0
+                if (count > 0) {
+                    fun itemIndex(position: Int): Int = if (actionIndex >= 0 && position > actionIndex) position - 1 else position
+                    items(count, key = { if (it == actionIndex) "action_$group" else rows[itemIndex(it)].spec.id },
+                        contentType = { if (it == actionIndex) "group_action" else "tunable" }) { i ->
+                        if (i == actionIndex && action != null) {
+                            Segment(i, count, action.label, onClick = action.open,
+                                trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) })
+                        } else {
+                            val t = rows[itemIndex(i)]
+                            val transition = if (t.spec.id == "zram.enabled") zramTransition else null
+                            val progress = transition?.let {
+                                stringResource(if (it) R.string.zram_enabling else R.string.zram_disabling)
+                            }
+                            TunableSegment(i, count, t, boot = t.spec.id in boot, onBoot = { vm.setBoot(t, it) },
+                                title = t.spec.kernelTweakName(formatNames, sharedPaths),
+                                onClick = { if (t.availability != Availability.REFRESHING) editing = t.spec.id }, progress = progress,
+                                enabled = zramTransition == null || !t.spec.id.startsWith("zram."),
+                                onApply = { vm.apply(t, it) })
                         }
-                        TunableSegment(i, count, t, boot = t.spec.id in boot, onBoot = { vm.setBoot(t, it) },
-                            title = t.spec.kernelTweakName(formatNames, sharedPaths),
-                            onClick = { if (t.availability != Availability.REFRESHING) editing = t.spec.id }, progress = progress,
-                            enabled = zramTransition == null || !t.spec.id.startsWith("zram."),
-                            onApply = { vm.apply(t, it) })
                     }
                 }
             }

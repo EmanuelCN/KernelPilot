@@ -1531,4 +1531,8 @@
     <string name="dashboard_asleep_percent">Asleep %1$d%%</string>
     <string name="dock_find_destination">Find a destination or setting</string>
     <string name="all_tabs">All tabs</string>
+    <string name="ddr_hardware_state">Hardware state</string>
+    <string name="bus_aggregated_freq">Aggregated freq</string>
+    <string name="bus_min_freq">Min freq</string>
+    <string name="bus_max_freq">Max freq</string>
 </resources>

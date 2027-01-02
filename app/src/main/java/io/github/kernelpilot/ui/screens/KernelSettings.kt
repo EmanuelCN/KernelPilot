@@ -1,7 +1,10 @@
 package io.github.kernelpilot.ui.screens
 
 import androidx.compose.animation.EnterExitState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -15,14 +18,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
@@ -60,6 +69,7 @@ import io.github.kernelpilot.ui.components.Panel
 import io.github.kernelpilot.ui.components.ScreenScaffold
 import io.github.kernelpilot.ui.components.Segment
 import io.github.kernelpilot.ui.components.TunableGroupAction
+import io.github.kernelpilot.ui.components.TunableGroupCard
 import io.github.kernelpilot.ui.components.TunableList
 import io.github.kernelpilot.ui.components.section
 import io.github.kernelpilot.ui.nav.EemTunables
@@ -318,11 +328,13 @@ fun SchedulerTunablesScreen(group: String) {
     SubmenuScaffold { padding -> TunableList(vm, padding, visible = items, title = title) }
 }
 
+private val hardwareStateGroups = setOf("DDR", "LLCC", "L3", "Secondary L3")
+
 @Composable
 private fun MemoryHardwareTab(padding: PaddingValues) {
     val vm = viewModel(key = "ddr") { TunablesViewModel("ddr") { graph.kernelSectionSpecs("ddr") } }
     val state by vm.state.collectAsStateWithLifecycle()
-    val items = remember(state.items) {
+    val ordered = remember(state.items) {
         val settings = state.items
         if (settings.none { it.spec.id.startsWith("ufs:") }) settings
         else settings.sortedBy {
@@ -333,7 +345,118 @@ private fun MemoryHardwareTab(padding: PaddingValues) {
             }
         }
     }
-    TunableList(vm, padding, visible = items)
+    TunableList(
+        vm,
+        padding,
+        visible = ordered,
+        groupCard = { group, items ->
+            if (group !in hardwareStateGroups) null
+            else {
+                val readOnly = items.filter { it.spec.readOnly || it.availability == Availability.READ_ONLY }
+                if (readOnly.size < 2) null
+                else {
+                    val readOnlyIds = readOnly.mapTo(HashSet()) { it.spec.id }
+                    val remaining = items.filterNot { it.spec.id in readOnlyIds }
+                    TunableGroupCard(remaining = remaining) { firstInList ->
+                        HardwareStateCard(
+                            domain = group,
+                            items = readOnly,
+                            firstInList = firstInList,
+                            hasFollowingRows = remaining.isNotEmpty(),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun hardwareStateLabel(item: io.github.kernelpilot.kernel.Tunable): String = when {
+    item.spec.id.endsWith(".current") && item.spec.label == "Aggregated frequency vote" ->
+        stringResource(R.string.bus_aggregated_freq)
+    item.spec.id.endsWith(".hw_min") || item.spec.label == "Hardware minimum" ->
+        stringResource(R.string.bus_min_freq)
+    item.spec.id.endsWith(".hw_max") || item.spec.label == "Hardware maximum" ->
+        stringResource(R.string.bus_max_freq)
+    else -> item.spec.label
+}
+
+@Composable
+private fun HardwareStateCard(
+    domain: String,
+    items: List<io.github.kernelpilot.kernel.Tunable>,
+    firstInList: Boolean,
+    hasFollowingRows: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val domainTitle = if (domain == "DDR") stringResource(R.string.tab_ddr) else domain
+    Surface(
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = Space.gutter)
+            .padding(
+                top = if (firstInList) Space.xs else Space.xl,
+                bottom = if (hasFollowingRows) Space.s else Space.xs,
+            ),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = colors.surfaceContainerHigh,
+        contentColor = colors.onSurface,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(Space.l),
+            verticalArrangement = Arrangement.spacedBy(Space.m),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "$domainTitle · ${stringResource(R.string.ddr_hardware_state)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    Icon(Icons.Rounded.Lock, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.read_only),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            items.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    row.forEachIndexed { index, item ->
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                            Text(
+                                hardwareStateLabel(item),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                item.display,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = if (index == 0) colors.primary else colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
 }
 
 @Composable
