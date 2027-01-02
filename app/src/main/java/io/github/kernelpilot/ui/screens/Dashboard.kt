@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BatteryFull
@@ -52,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
@@ -106,7 +106,10 @@ import io.github.kernelpilot.ui.nav.LocalNavigate
 import io.github.kernelpilot.ui.nav.sharedContainer
 import io.github.kernelpilot.ui.search.SearchLazyColumn
 import io.github.kernelpilot.ui.search.searchCardColor
+import io.github.kernelpilot.ui.theme.AppTheme
+import io.github.kernelpilot.ui.theme.LocalThemeAppearance
 import io.github.kernelpilot.ui.theme.Space
+import io.github.kernelpilot.ui.theme.ThemeAppearance
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
@@ -383,9 +386,13 @@ fun DashboardScreen() {
                     }
                 }
                 item("system", contentType = "dashboard_card") {
-                    DashboardCard(R.string.system, Icons.Rounded.PhoneAndroid) {
-                        val system = facts.value
-                        SystemMetadata(kernelVersion.value, system.wireguard, system.uptimeMs, system.deepSleepMs)
+                    val system = facts.value
+                    DashboardCard(
+                        title = R.string.system,
+                        icon = Icons.Rounded.PhoneAndroid,
+                        footer = { SystemBuildMetadata(kernelVersion.value, system.wireguard) },
+                    ) {
+                        SystemUptimeSummary(system.uptimeMs, system.deepSleepMs)
                     }
                 }
             }
@@ -406,67 +413,41 @@ private fun DashboardCard(
 ) {
     val shapes = MaterialTheme.shapes
     val colors = MaterialTheme.colorScheme
+    val appearance = LocalThemeAppearance.current
     val cardColor = searchCardColor(colors.surfaceContainer)
     val outerShape = shapes.extraLarge
     val click = if (onClick != null) Modifier.clip(outerShape).clickable(role = Role.Button, onClick = onClick) else Modifier
 
-    if (footer == null) {
-        Surface(
-            modifier.fillMaxWidth().then(click),
-            shape = outerShape,
-            color = cardColor,
-            contentColor = colors.onSurface,
-        ) {
+    Surface(
+        modifier.fillMaxWidth().then(click),
+        shape = outerShape,
+        color = cardColor,
+        contentColor = colors.onSurface,
+    ) {
+        Column(Modifier.fillMaxWidth()) {
             Column(
-                Modifier.padding(DashboardLayout.padding),
+                Modifier.fillMaxWidth().padding(DashboardLayout.padding),
                 verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap),
             ) {
-                DashboardCardHeader(title, icon, percentage, endDetail, showChevron = onClick != null)
+                DashboardCardHeader(
+                    title = title,
+                    icon = icon,
+                    percentage = percentage,
+                    endDetail = endDetail,
+                    showChevron = onClick != null,
+                )
                 content()
             }
-        }
-    } else {
-        val topShape = RoundedCornerShape(
-            topStart = outerShape.topStart,
-            topEnd = outerShape.topEnd,
-            bottomStart = shapes.extraSmall.bottomStart,
-            bottomEnd = shapes.extraSmall.bottomEnd,
-        )
-        val bottomShape = RoundedCornerShape(
-            topStart = shapes.extraSmall.topStart,
-            topEnd = shapes.extraSmall.topEnd,
-            bottomStart = outerShape.bottomStart,
-            bottomEnd = outerShape.bottomEnd,
-        )
-        Column(
-            modifier.fillMaxWidth().background(colors.surface, outerShape).then(click),
-            verticalArrangement = Arrangement.spacedBy(Space.segment),
-        ) {
-            Surface(
-                Modifier.fillMaxWidth(),
-                shape = topShape,
-                color = cardColor,
-                contentColor = colors.onSurface,
-            ) {
+            if (footer != null) {
+                val highlightStrength = if (appearance == ThemeAppearance.Light) 0.026f else 0.032f
+                val footerColor = lerp(cardColor, colors.onSurface, highlightStrength)
                 Column(
-                    Modifier.padding(DashboardLayout.padding),
-                    verticalArrangement = Arrangement.spacedBy(DashboardLayout.groupGap),
-                ) {
-                    DashboardCardHeader(title, icon, percentage, endDetail, showChevron = onClick != null)
-                    content()
-                }
-            }
-            Surface(
-                Modifier.fillMaxWidth(),
-                shape = bottomShape,
-                color = cardColor,
-                contentColor = colors.onSurface,
-            ) {
-                Column(
-                    Modifier.padding(
-                        horizontal = DashboardLayout.padding,
-                        vertical = DashboardLayout.footerVerticalPadding,
-                    ),
+                    Modifier.fillMaxWidth()
+                        .background(footerColor)
+                        .padding(
+                            horizontal = DashboardLayout.padding,
+                            vertical = DashboardLayout.footerVerticalPadding,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap),
                     content = footer,
                 )
@@ -676,11 +657,13 @@ private fun DashboardValue(
     emphasized: Boolean = true,
     mutedWeight: FontWeight = FontWeight.Normal,
     textAlign: TextAlign = TextAlign.Start,
+    waiting: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val unitSize = DashboardLayout.label.fontSize
-    val text = remember(value, unitSize, colors.onSurfaceVariant) {
-        val (lead, unit) = splitMetricUnit(value)
+    val display = if (waiting) "" else value
+    val text = remember(display, unitSize, colors.onSurfaceVariant) {
+        val (lead, unit) = splitMetricUnit(display)
         buildAnnotatedString {
             append(lead)
             if (unit != null) {
@@ -692,7 +675,7 @@ private fun DashboardValue(
     }
     Text(
         text,
-        modifier,
+        modifier.revealInitialValue(waiting),
         textAlign = textAlign,
         color = if (emphasized) colors.onSurface else colors.onSurfaceVariant,
         style = DashboardLayout.value.copy(
@@ -734,6 +717,13 @@ private fun MemoryReadings(ram: MemoryUse, ramPending: Boolean, zram: MemoryUse?
 @Composable
 private fun MemoryReading(use: MemoryUse, pending: Boolean, showPercent: Boolean, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
+    val fraction = use.fraction ?: 0f
+    // Follow active dynamic/theme palette: intensify RAM tone as usage rises, and distinguish ZRAM with the chart alternate role.
+    val accent = if (use.title == R.string.tab_zram) {
+        lerp(colors.secondary, AppTheme.ext.chartAlternate, 0.45f + 0.55f * fraction)
+    } else {
+        lerp(colors.secondary, colors.primary, 0.35f + 0.65f * fraction)
+    }
     Column(
         modifier.semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(DashboardLayout.barGap),
@@ -749,12 +739,12 @@ private fun MemoryReading(use: MemoryUse, pending: Boolean, showPercent: Boolean
                     DashboardText(
                         pct,
                         style = DashboardLayout.label.copy(fontFeatureSettings = "tnum"),
-                        color = colors.primary,
+                        color = accent,
                     )
                 }
             }
         }
-        UsageIndicator(use.fraction)
+        UsageIndicator(use.fraction, barColor = accent)
         DashboardValue(
             value = if (pending) "" else use.summary,
             modifier = Modifier.revealInitialValue(pending),
@@ -763,12 +753,12 @@ private fun MemoryReading(use: MemoryUse, pending: Boolean, showPercent: Boolean
 }
 
 @Composable
-private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier) {
+private fun UsageIndicator(fraction: Float?, modifier: Modifier = Modifier, barColor: Color = Color.Unspecified) {
     val colors = MaterialTheme.colorScheme
     LinearProgressIndicator(
         progress = { fraction ?: 0f },
         modifier = modifier.fillMaxWidth().height(DashboardLayout.indicator).clearAndSetSemantics {},
-        color = colors.primary,
+        color = if (barColor == Color.Unspecified) colors.primary else barColor,
         trackColor = colors.surfaceContainerHighest,
         gapSize = 0.dp,
         drawStopIndicator = {},
@@ -906,12 +896,60 @@ private fun BatteryReadings(battery: BatteryFacts?, fahrenheit: Boolean) {
 }
 
 @Composable
-private fun SystemMetadata(version: String?, wireguard: String?, uptimeMs: Long?, deepSleepMs: Long?) {
+private fun SystemUptimeSummary(uptimeMs: Long?, deepSleepMs: Long?) {
+    val uptime = Format.duration(uptimeMs, compact = true)
+    val deepSleep = remember(deepSleepMs) { Format.duration(deepSleepMs, compact = true) }
+    val asleepFraction = if (uptimeMs != null && deepSleepMs != null && uptimeMs > 0L) {
+        (deepSleepMs.toFloat() / uptimeMs.toFloat()).coerceIn(0f, 1f)
+    } else null
+    val awakeFraction = asleepFraction?.let { (1f - it).coerceIn(0f, 1f) }
+    val awakePercent = awakeFraction?.let { (it * 100f).roundToInt() }
+    val asleepPercent = awakePercent?.let { 100 - it }
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(
+                Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap),
+            ) {
+                MetricLabel(stringResource(R.string.uptime))
+                DashboardValue(uptime, waiting = uptimeMs == null)
+            }
+            Column(
+                Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(DashboardLayout.labelGap),
+            ) {
+                MetricLabel(stringResource(R.string.deep_sleep))
+                DashboardValue(deepSleep, textAlign = TextAlign.End, waiting = deepSleepMs == null)
+            }
+        }
+        UsageIndicator(awakeFraction)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DashboardText(
+                awakePercent?.let { stringResource(R.string.dashboard_awake_percent, it) } ?: "—",
+                style = DashboardLayout.meta.copy(fontFeatureSettings = "tnum"),
+                color = colors.onSurfaceVariant,
+            )
+            DashboardText(
+                asleepPercent?.let { stringResource(R.string.dashboard_asleep_percent, it) } ?: "—",
+                style = DashboardLayout.meta.copy(fontFeatureSettings = "tnum"),
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SystemBuildMetadata(version: String?, wireguard: String?) {
     val release = remember { System.getProperty("os.version") }
     val rawKernel = version ?: release.orEmpty()
     val kernel = remember(rawKernel) { KernelInfo.buildDetails(rawKernel) }
-    val uptime = Format.duration(uptimeMs, compact = true)
-    val deepSleep = remember(deepSleepMs) { Format.duration(deepSleepMs, compact = true) }
     val rows = buildList {
         add(stringResource(R.string.kernel) to (release ?: kernel.release ?: "—"))
         val clang = kernel.clang?.let { version -> kernel.clangName?.let { "$it $version" } ?: version }
@@ -922,8 +960,6 @@ private fun SystemMetadata(version: String?, wireguard: String?, uptimeMs: Long?
         }
         kernel.compiledOn?.let { add(stringResource(R.string.kernel_compiled_on) to it.replace('\n', ' ')) }
         wireguard?.let { add(stringResource(R.string.wireguard) to it) }
-        add(stringResource(R.string.uptime) to uptime)
-        add(stringResource(R.string.deep_sleep) to deepSleep)
     }
     LabelValueBlock(rows)
 }

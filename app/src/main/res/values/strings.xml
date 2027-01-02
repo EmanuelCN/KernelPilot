@@ -1526,6 +1526,9 @@
         <item quantity="other">Delete %d backups?</item>
     </plurals>
     <string name="backup_delete_many_text">This permanently deletes %1$s of saved backups.</string>
+    <string name="dashboard_wireguard">WireGuard %1$s</string>
+    <string name="dashboard_awake_percent">Awake %1$d%%</string>
+    <string name="dashboard_asleep_percent">Asleep %1$d%%</string>
     <string name="dock_find_destination">Find a destination or setting</string>
     <string name="all_tabs">All tabs</string>
 </resources>
