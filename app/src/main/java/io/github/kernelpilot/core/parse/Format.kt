@@ -14,6 +14,9 @@ object Format {
     fun gpuClock(khz: Long?, exact: Boolean = false): String =
         if (khz == 0L) "0 MHz" else mhzFromKhz(khz, exact)
 
+    fun gpuLoad(load: Float?): String =
+        if (load != null && load > 0f && load < 1f) "<1%" else percent(load)
+
     /** Compact number for dense grids: MHz, or kHz with unit when below 1 MHz. */
     fun shortFreq(khz: Long?): String = when {
         khz == null || khz <= 0 -> "—"

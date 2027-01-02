@@ -172,10 +172,6 @@ object Parse {
         return (n[0].toFloat() / n[1] * 100f).coerceIn(0f, 100f)
     }
 
-    /**
-     * MediaTek GED gpu_utilization prints "loading idle block" or "loading". Frequency nodes
-     * print "<opp> <kHz>". Returns the first number for utilisation.
-     */
     fun firstNumber(raw: String?): Float? = raw?.let { Regex("-?\\d+(\\.\\d+)?").find(it)?.value?.toFloatOrNull() }
 
     fun lastNumber(raw: String?): Long? = raw?.let { Regex("\\d+").findAll(it).lastOrNull()?.value?.toLongOrNull() }

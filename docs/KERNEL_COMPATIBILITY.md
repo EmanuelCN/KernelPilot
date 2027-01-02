@@ -97,6 +97,17 @@ device or its `interface` directory. Load can come from utilization, a
 busy/total time pair or DRM `gpu_busy_percent`. Other Mali and PowerVR
 implementations can use standard GPU devfreq where available.
 
+MediaTek's instantaneous GED load can read zero between frames. The
+monitor samples `gpu_sum_loading` alongside it and checks the change in
+time-weighted load over the elapsed interval. When these counters stall
+and zero readings persist, GED's `opp_logs` can report active milliseconds
+at each frequency. The monitor compares consecutive reports with the same
+frequency table and an advancing timestamp. It also checks available
+Mali, devfreq, and GED module readings. Reading Mali's
+`/proc/mtk_mali/gpu_utilization` advances the driver's sampling window,
+so KernelPilot uses its `ACTIVE` field only as a last resort. A clock
+change alone cannot establish GPU usage.
+
 MediaTek legacy GPUFREQ accepts fixed clocks in kHz on supported
 drivers. GED min and max frequencies use indices and need a compatible
 operating-point table and level count. DCS, KPI, FPSGO and FBT controls

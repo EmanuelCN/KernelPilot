@@ -8,7 +8,7 @@ import kotlinx.coroutines.delay
 
 /** Controls whose read/write contracts have been checked against public MediaTek drivers. */
 object MediaTek {
-    private val hal = listOf("/sys/kernel/ged/hal", "/sys/kernel/debug/ged/hal", "/d/ged/hal")
+    internal val hal = listOf("/sys/kernel/ged/hal", "/sys/kernel/debug/ged/hal", "/d/ged/hal")
     internal const val OPP = "/proc/gpufreqv2/gpu_working_opp_table"
     internal const val STACK_OPP = "/proc/gpufreqv2/stack_working_opp_table"
     internal const val LIMIT_TABLE = "/proc/gpufreqv2/limit_table"

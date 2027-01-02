@@ -356,11 +356,11 @@ class Monitor(
 
     private val gpuRing = Ring(60)
     private val gpuFrequencies = Ring(60)
-    private class GpuPlan(val nodes: GpuNodes) {
+    private class GpuPlan(val nodes: GpuNodes, val rooted: Boolean) {
         val frequencyPaths = nodes.frequencyPaths
-        val utilizationPaths = nodes.utilizationPaths
-        val current = (if (nodes.adapter == GpuAdapter.KGSL) listOfNotNull(nodes.curFreq)
-            else frequencyPaths) + utilizationPaths
+        val loadReader = Gpu.LoadReader(nodes)
+        val current = loadReader.paths + (if (nodes.adapter == GpuAdapter.KGSL) listOfNotNull(nodes.curFreq)
+            else frequencyPaths)
         val detailed = current + listOfNotNull(nodes.maxLimit, nodes.minLimit, nodes.thermalLimit, nodes.gmuConstraints)
     }
     private var gpuPlan: GpuPlan? = null
@@ -368,13 +368,18 @@ class Monitor(
     private val gpuStream = stream<GpuSample?>(onResume = {
         gpuRing.clear()
         gpuFrequencies.clear()
+        gpuPlan = null
     }) { demand ->
-        val n = gpuNodes() ?: return@stream null
+        val n = gpuNodes() ?: run {
+            gpuPlan = null
+            return@stream null
+        }
         val graph = demand and HISTORY != 0
         val detailed = demand and DETAILS != 0
-        val plan = gpuPlan?.takeIf { it.nodes === n } ?: GpuPlan(n).also { gpuPlan = it }
+        val plan = gpuPlan?.takeIf { it.nodes == n && it.rooted == gpuWasRoot }
+            ?: GpuPlan(n, gpuWasRoot).also { gpuPlan = it }
         val v = reads.read(if (detailed) plan.detailed else plan.current)
-        val load = Gpu.readBusy(n, v)
+        val load = plan.loadReader.read(v, reads::read)
         val stackClock = Gpu.stackClock(v[Gpu.STATUS])
         val split = Gpu.hasStackDomain(n, v[Gpu.STATUS])
         val clocks = if (split) listOf(Gpu.STATUS) else plan.frequencyPaths
@@ -390,7 +395,8 @@ class Monitor(
                 else -> ReadIssue.IO
             }
         val missing = (frequency == null && plan.frequencyPaths.isNotEmpty()) ||
-            (load == null && plan.utilizationPaths.isNotEmpty())
+            (load == null && (n.utilizationPaths.isNotEmpty() || n.adapter == GpuAdapter.MEDIATEK_GED ||
+                n.adapter == GpuAdapter.SAMSUNG_GED))
         gpuMisses = if (missing) (gpuMisses + 1).coerceAtMost(3) else 0
         val limits = if (detailed) Gpu.monitorLimits(n, v) else null
         val now = SystemClock.elapsedRealtime()
@@ -398,7 +404,8 @@ class Monitor(
         gpuFrequencies.add(now, frequency?.toFloat() ?: Float.NaN, intervalMs.value)
         GpuSample(load, frequency, limits?.maxKhz, limits?.minKhz, gpuRing.published(graph),
             if (frequency == null) issue(clocks, n.frequencyIssue) else null,
-            if (load == null) issue(plan.utilizationPaths, n.utilizationIssue) else null, gpuFrequencies.published(graph),
+            if (load == null && !plan.loadReader.hasBaseline) issue(n.utilizationPaths, n.utilizationIssue) else null,
+            gpuFrequencies.published(graph),
             stackKhz = stack, stackMaxKhz = limits?.stackMaxKhz, stackMinKhz = limits?.stackMinKhz,
             supportedMinKhz = n.hardwareFrequencies.firstOrNull(), supportedMaxKhz = n.hardwareFrequencies.lastOrNull(),
             hasRequestedFloor = n.hasRequestedFloor, thermalMaxKhz = limits?.thermalMaxKhz)

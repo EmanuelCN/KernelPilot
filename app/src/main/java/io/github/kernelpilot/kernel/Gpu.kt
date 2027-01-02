@@ -173,9 +173,13 @@ object Gpu {
 
     internal const val STATUS = "/proc/gpufreqv2/gpufreq_status"
     internal const val LEGACY = "/proc/gpufreq/gpufreq_var_dump"
-    private val gedBases = listOf("/sys/kernel/ged/hal", "/sys/kernel/debug/ged/hal", "/d/ged/hal")
-    private val gedFrequencies = gedBases.map { "$it/current_freqency" }
-    private val gedUtilization = gedBases.map { "$it/gpu_utilization" }
+    private val gedFrequencies = MediaTek.hal.map { "$it/current_freqency" }
+    private val gedUtilization = MediaTek.hal.map { "$it/gpu_utilization" }
+    private val gedTotals = MediaTek.hal.map { "$it/gpu_sum_loading" }
+    private val gedOppLogs = MediaTek.hal.map { "$it/opp_logs" }
+    private const val GED_LOADING = "/sys/module/ged/parameters/gpu_loading"
+    private const val MALI_ACTIVE = "/proc/mtk_mali/gpu_utilization"
+    private val gedLoads = gedUtilization + gedTotals + GED_LOADING
 
     private val powerVrPlatformGlobs = listOf(
         "/sys/devices/platform/*.gpu*/devfreq/*/available_frequencies",
@@ -186,10 +190,16 @@ object Gpu {
         val base = "/sys/class/devfreq"
         val classDirs = io.list(base).filter(gpuDevfreqName::containsMatchIn).map { "$base/$it" }
         val vendorClocks = listOf(STATUS, LEGACY) + gedFrequencies
-        val gedPaths = vendorClocks + gedUtilization
+        val gedPaths = gedLoads + vendorClocks
         suspend fun hasGed(readings: Map<String, String?>): Boolean =
             gedPaths.any { readings[it] != null } || io.exists("/sys/kernel/ged/hal") || io.exists("/proc/gpufreqv2")
-        ExynosGpu.discover(io, classDirs) { hasGed(io.readMany(gedPaths)) }?.let { return it }
+        ExynosGpu.discover(io, classDirs) { hasGed(io.readMany(gedPaths)) }?.let { nodes ->
+            // Samsung's clock and limit interface can coexist with MediaTek load telemetry.
+            if (nodes.adapter != GpuAdapter.EXYNOS && nodes.adapter != GpuAdapter.MALI) return nodes
+            val loads = io.readMany(gedLoads)
+            return if (gedLoads.any { loads[it] != null } || io.exists(MALI_ACTIVE))
+                withMediaTekLoad(io, nodes, loads) else nodes
+        }
         val dirs = if (classDirs.isNotEmpty()) classDirs else io.scan(powerVrPlatformGlobs)
             .map { it.path.substringBeforeLast('/') }
             .distinct()
@@ -208,7 +218,7 @@ object Gpu {
             ?: dirs.firstOrNull { freqToSample("$it/target_freq", found["$it/target_freq"]) != null }
             ?: dirs.firstOrNull { found["$it/available_frequencies"] != null || found["$it/device/available_frequencies"] != null }
             ?: dirs.firstOrNull()
-        val mtk = hasGed(found)
+        val mtk = hasGed(found) || io.exists(MALI_ACTIVE)
         if (!mtk && d == null) return null
 
         val isPixelPowerVr = !mtk && d != null && (
@@ -231,7 +241,7 @@ object Gpu {
             (vendorClocks + listOfNotNull(current) + devfreqFallbacks).distinct()
         }
         val usableClocks = clockCandidates.filter { found[it] != null }
-        val loadCandidates = gedUtilization + listOfNotNull(d?.let { "$it/utilization" }, d?.let { "$it/load" }, "/sys/kernel/gpu/gpu_busy", LEGACY)
+        val loadCandidates = listOfNotNull(d?.let { "$it/utilization" }, d?.let { "$it/load" }, "/sys/kernel/gpu/gpu_busy", LEGACY)
         val usableLoad = loadCandidates.filter { found[it] != null && (it != LEGACY || legacyLoad.containsMatchIn(found[it].orEmpty())) }
         fun failure(paths: List<String>) = paths.mapNotNull(io::readIssue).firstOrNull { it == ReadIssue.PERMISSION }
         val adapter = when {
@@ -255,7 +265,7 @@ object Gpu {
             else "$it/available_frequencies"
         }
         val thermalLimit = d?.let { "$it/vote_manager/thermal_max_freq" }?.takeIf { found[it] != null }
-        return GpuNodes(
+        val nodes = GpuNodes(
             adapter, d?.substringAfterLast('/') ?: "GPU",
             curFreq = primary, maxLimit = d?.let { "$it/max_freq" }, minLimit = d?.let { "$it/min_freq" },
             available = available,
@@ -268,10 +278,42 @@ object Gpu {
             frequencyIssue = failure(clockCandidates), utilizationIssue = failure(loadCandidates),
             thermalLimit = thermalLimit,
         )
+        return if (mtk) withMediaTekLoad(io, nodes, found, d) else nodes
+    }
+
+    private suspend fun withMediaTekLoad(
+        io: KernelIo, nodes: GpuNodes, found: Map<String, String?>, df: String? = null,
+    ): GpuNodes {
+        val paths = buildList {
+            addAll(gedUtilization.filter { found[it] != null })
+            // The aliases can refer to the same counters. Track only one pair per sample.
+            gedTotals.firstOrNull { found[it] != null }?.let(::add)
+            addAll(nodes.utilizationPaths)
+            if (nodes.adapter == GpuAdapter.MEDIATEK_GED) {
+                // GED can own clocks and controls while Mali exports load on the parent device.
+                val devices = listOfNotNull(df?.let { "$it/device" }, "/sys/class/misc/mali0/device")
+                val percentages = devices.flatMap { listOf("$it/utilization", "$it/load") }
+                val pairs = (listOfNotNull(df) + devices).map { "$it/busy_time" to "$it/total_time" }
+                val values = io.readMany(percentages + pairs.flatMap { it.toList() })
+                addAll(percentages.filter { values[it] != null })
+                for ((busy, total) in pairs) {
+                    if (values[busy] != null && values[total] != null) { add(busy); add(total) }
+                }
+            }
+            if (found[GED_LOADING] != null) add(GED_LOADING)
+            // OPP logs walk the whole table and Mali's proc reader advances kbase's DVFS baseline.
+            val deferred = io.scan(gedOppLogs + MALI_ACTIVE).filter { it.readable }.map { it.path }
+            gedOppLogs.firstOrNull { it in deferred }?.let(::add)
+            if (MALI_ACTIVE in deferred) add(MALI_ACTIVE)
+        }
+        val issue = nodes.utilizationIssue ?: gedLoads.mapNotNull(io::readIssue).firstOrNull { it == ReadIssue.PERMISSION }
+        return nodes.copy(busy = paths.firstOrNull(), busyFallbacks = paths.drop(1), utilizationIssue = issue)
     }
 
     private val busyPercent = Regex("""([0-9]+(?:\.[0-9]+)?)\s*%?""")
     private val gedBusy = Regex("""(\d+)\s+\d+\s+\d+(?:\s+\d+)?""")
+    private val maliActive = Regex("""^ACTIVE=(\d+)(?:\s|$)""")
+    private val gedCounters = Regex("""(\d+)\s+(\d+)""")
     private val gpuOpp = Regex("""(?m)^\[GPU\s+OPP\]\s+Index:\s*\d+,\s*Freq:\s*(\d+)\b""")
     private val legacyOpp = Regex("""\bg_cur_(?:opp|gpu)_freq\s*[:=]\s*(\d+)\b""")
     private val stackOpp = Regex("""(?m)^\[STACK\s+OPP]\s+Index:\s*-?\d+,\s*Freq:\s*(\d+)\b""")
@@ -327,17 +369,88 @@ object Gpu {
 
     fun parseBusy(n: GpuNodes, raw: String?): Float? = parseBusy(n, n.busy, raw)
 
+    /** Only the sampling session owns counter history. Discovery metadata can outlive a reboot. */
+    internal class LoadReader(private val nodes: GpuNodes) {
+        private val counter = nodes.utilizationPaths.firstOrNull { it in gedTotals }
+        private val oppLog = nodes.utilizationPaths.firstOrNull { it in gedOppLogs }
+        private val mali = MALI_ACTIVE in nodes.utilizationPaths
+        private val primary = nodes.busy?.takeIf { it in gedUtilization }
+        private val passive = nodes.utilizationPaths.filterNot { it == MALI_ACTIVE || it == oppLog }
+        val paths = when {
+            primary != null -> listOfNotNull(primary, counter)
+            passive.isNotEmpty() -> passive
+            else -> listOfNotNull(nodes.busy)
+        }
+        private val alternatives = nodes.utilizationPaths.filterNot { it in paths || it == MALI_ACTIVE }
+        private val mediaTek = primary != null || counter != null || oppLog != null || mali || GED_LOADING in paths
+        private var previous: Pair<ULong, ULong>? = null
+        private var previousOpp: GedActiveTime? = null
+        private var lastZero = false
+        val hasBaseline get() = previous != null || previousOpp != null
+
+        // GED accumulates percent * time and elapsed time, not busy time and total time.
+        private fun interval(raw: String?): Float? {
+            val fields = raw?.trim()?.let(gedCounters::matchEntire)?.groupValues
+            val load = fields?.get(1)?.toULongOrNull()
+            val time = fields?.get(2)?.toULongOrNull()
+            val last = previous
+            previous = if (load != null && time != null) load to time else null
+            if (last == null || load == null || time == null || time <= last.second || load < last.first) return null
+            val percent = (load - last.first).toDouble() / (time - last.second).toDouble()
+            return percent.takeIf { it <= 100.0 }?.toFloat()
+        }
+
+        suspend fun read(
+            values: Map<String, String?>, fallback: suspend (Collection<String>) -> Map<String, String?>,
+        ): Float? {
+            if (!mediaTek) return readBusy(nodes, values)
+
+            // GED's snapshot can land between frames. Keep the time-weighted counters
+            // warm even on a successful read so the next zero covers exactly one interval.
+            val average = counter?.let { interval(values[it]) }
+            val snapshot = readBusy(nodes, values)
+            val repeatedZero = lastZero && snapshot == 0f
+            lastZero = snapshot == 0f
+            val direct = when {
+                primary != null && snapshot != null && snapshot > 0f -> snapshot
+                average != null -> average
+                !repeatedZero -> snapshot
+                else -> null
+            }
+            if (direct != null) {
+                previousOpp = null
+                return direct
+            }
+
+            // An isolated zero may be genuine idle. If zeros persist without a usable
+            // interval, check independent driver readings before accepting another zero.
+            val extra = if (alternatives.isEmpty()) values else fallback(alternatives)
+            if (oppLog != null) {
+                val last = previousOpp
+                val current = GedActiveTime.parse(extra[oppLog])
+                previousOpp = current
+                if (current != null && last != null) current.percentSince(last)?.let { return it }
+            }
+            val other = readBusy(nodes, extra, skipZero = repeatedZero)
+            if (other != null && other > 0f) return other
+            if (mali && MALI_ACTIVE !in paths) {
+                parseBusy(nodes, MALI_ACTIVE, fallback(listOf(MALI_ACTIVE))[MALI_ACTIVE])?.let { return it }
+            }
+            return other ?: snapshot
+        }
+    }
+
     /** A devfreq time pair is one sample. Neither counter alone is a percentage. */
-    internal fun readBusy(n: GpuNodes, values: Map<String, String?>): Float? {
+    internal fun readBusy(n: GpuNodes, values: Map<String, String?>, skipZero: Boolean = false): Float? {
         for ((index, path) in n.utilizationPaths.withIndex()) {
-            if (path.endsWith("/busy_time")) {
+            val load = if (path.endsWith("/busy_time")) {
                 val busy = values[path]?.toLongOrNull() ?: continue
                 val next = n.utilizationPaths.getOrNull(index + 1)?.takeIf { it.endsWith("/total_time") } ?: continue
                 val total = values[next]?.toLongOrNull() ?: continue
-                if (total > 0 && busy in 0..total) return (busy.toDouble() * 100 / total).toFloat()
-            } else {
-                parseBusy(n, path, values[path])?.let { return it }
-            }
+                if (total <= 0 || busy !in 0..total) continue
+                (busy.toDouble() * 100 / total).toFloat()
+            } else parseBusy(n, path, values[path]) ?: continue
+            if (!skipZero || load > 0f) return load
         }
         return null
     }
@@ -346,6 +459,8 @@ object Gpu {
         val text = raw?.trim() ?: return null
         return when {
             path?.endsWith("/busy_time") == true || path?.endsWith("/total_time") == true -> null
+            path in gedTotals || path in gedOppLogs -> null
+            path == MALI_ACTIVE -> maliActive.find(text)?.groupValues?.get(1)?.toFloatOrNull()
             path in gedUtilization -> (gedBusy.matchEntire(text) ?: busyPercent.matchEntire(text))
                 ?.groupValues?.get(1)?.toFloatOrNull()
             path == LEGACY -> legacyLoad.find(text)?.groupValues?.get(1)?.toFloatOrNull()

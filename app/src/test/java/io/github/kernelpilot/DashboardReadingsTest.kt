@@ -131,6 +131,27 @@ class DashboardReadingsTest {
         assertEquals(gpu(500000L), state.value)
     }
 
+    @Test fun returningToTheDashboardReplacesZeroLoadEvenAtTheSameGpuClock() = runTest {
+        val raw = MutableSharedFlow<GpuSample?>(replay = 1)
+        val state = raw.dashboardState(backgroundScope, null, MutableStateFlow(1000L), ::resumeDashboardGpu)
+        val idle = gpu(1200000L).copy(load = 0f)
+        val firstVisit = backgroundScope.launch { state.collect {} }
+        raw.emit(idle)
+        runCurrent()
+        assertEquals(0f, state.value?.load)
+        firstVisit.cancelAndJoin()
+        runCurrent()
+        raw.emit(idle.copy(load = 48f))
+        backgroundScope.launch { state.collect {} }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(48f, state.value?.load)
+        raw.emit(idle)
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(0f, state.value?.load)
+    }
+
     @Test fun aggregatedMemoryCombinesRamAndZramWhenPresent() {
         assertEquals(
             0.55f,

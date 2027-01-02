@@ -43,6 +43,7 @@ class SectionCacheTest {
                   "root:sched": {"identity":"kernel","specs":[${Json.encodeToString(walt)}],"restorable":true,"capturedAt":$capturedAt,"revision":4},
                   "root:misc": {"identity":"kernel","specs":[${Json.encodeToString(eem)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
                   "root:gpu": {"identity":"kernel","specs":[${Json.encodeToString(ppm)}],"restorable":true,"capturedAt":$capturedAt,"revision":3},
+                  "root:provider:gpu-v2": {"identity":"kernel","provider":"no-opp-log","restorable":false,"capturedAt":$capturedAt,"revision":6},
                   "root:provider:gpu": {"identity":"kernel","provider":"old-gpu","restorable":false,"capturedAt":$capturedAt},
                   "root:mem": {"identity":"kernel","specs":[${Json.encodeToString(memory)}],"restorable":true,"capturedAt":$capturedAt,"revision":2},
                   "root:ppm": {"identity":"kernel","specs":[${Json.encodeToString(ppm)}],"restorable":true,"capturedAt":$capturedAt}
@@ -56,6 +57,7 @@ class SectionCacheTest {
             assertEquals(listOf(ppm), cache.restore("ppm", true, "kernel", false))
             assertEquals(setOf("ppm"), cache.searchableSnapshots(rooted = true, identity = "kernel").keys)
             assertEquals("rediscovered-gpu", cache.provider("gpu", true, String.serializer()) { "rediscovered-gpu" })
+            assertEquals("with-load", cache.provider("gpu-v2", true, String.serializer()) { "with-load" })
         } finally {
             scope.cancel()
             directory.deleteRecursively()

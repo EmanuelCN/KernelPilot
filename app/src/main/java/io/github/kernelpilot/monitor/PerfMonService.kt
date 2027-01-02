@@ -794,7 +794,7 @@ class PerfMonService : Service() {
                 }
             }
             if (cfg.gpu && g != null) {
-                out += "GPU" to "${Format.gpuClock(g.freqKhz)} ${Format.percent(g.load)}"
+                out += "GPU" to "${Format.gpuClock(g.freqKhz)} ${Format.gpuLoad(g.load)}"
             }
             if (bus != null) {
                 if (cfg.bus) {

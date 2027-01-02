@@ -330,7 +330,7 @@ fun DashboardScreen() {
                         title = R.string.gpu,
                         icon = Icons.Rounded.ViewInAr,
                         modifier = Modifier.sharedContainer(gpuSettings, dashboardCard = true),
-                        percentage = gpu?.load?.let { Format.percent(it) },
+                        percentage = gpu?.load?.let(Format::gpuLoad),
                         onClick = { navigate(gpuSettings) },
                         footer = gpuSpec?.let { (hardware, version) -> { GpuIdentification(hardware, version) } },
                     ) {

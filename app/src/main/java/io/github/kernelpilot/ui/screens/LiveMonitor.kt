@@ -977,7 +977,7 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                             }
                         }
                     }
-                    MetricChartCard(stringResource(R.string.chart_gpu), gpuMetric(Format.percent(gpu.load), gpu.utilizationIssue),
+                    MetricChartCard(stringResource(R.string.chart_gpu), gpuMetric(Format.gpuLoad(gpu.load), gpu.utilizationIssue),
                         listOf(line(usage) { gpu.history }), ChartUnit.PERCENT, window,
                         details,
                         frequencyLine = ChartLine(frequency, clockColor) { gpu.frequencyHistory },
@@ -1004,7 +1004,7 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
                     if (hasGpu) item("gpu", span = { GridItemSpan(maxLineSpan) }, contentType = "compact_plot") {
                         val gpu = graphics.value?.value ?: return@item
                         CompactUtilizationPlot(
-                            stringResource(R.string.chart_gpu), gpuMetric(Format.percent(gpu.load), gpu.utilizationIssue),
+                            stringResource(R.string.chart_gpu), gpuMetric(Format.gpuLoad(gpu.load), gpu.utilizationIssue),
                             gpuMetric(Format.gpuClock(gpu.freqKhz), gpu.frequencyIssue), gpu.history, window, plotHeight = 82.dp, anchor = "gpu",
                         )
                     }
