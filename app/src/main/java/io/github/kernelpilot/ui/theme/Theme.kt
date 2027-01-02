@@ -168,8 +168,9 @@ internal fun KernelTheme(
             batteryPluggedIn = if (amoled) alternate else if (dark) Color(0xFFF2BD64) else Color(0xFF935A00),
             success = if (amoled) success.amoledAccent() else success,
             warning = if (amoled) warning.amoledAccent() else warning,
-            floatingNavigationContainer = if (amoled) scheme.surfaceContainerHighest
-                else lerp(scheme.surfaceContainerHigh, scheme.secondaryContainer, 0.6f),
+            floatingNavigationContainer = if (amoled) scheme.surfaceContainerHigh
+                else if (dark) scheme.surfaceContainer
+                else scheme.surfaceContainerHigh,
             mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
             monoSmall = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
         )

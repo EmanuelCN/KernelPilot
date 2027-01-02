@@ -173,7 +173,7 @@ internal val menuLabels = destinations.associate { it.route to it.label }
 internal val menuRoutes = menuLabels.keys
 internal val floatingNavigationColor: Color
     @Composable get() = AppTheme.ext.floatingNavigationContainer
-internal val toolbarHeight = 52.dp
+internal val toolbarHeight = 55.dp
 internal val toolbarBottomMargin = Space.s
 internal val toolbarClearance = toolbarHeight + toolbarBottomMargin + Space.xs
 internal val updateButtonClearance = 56.dp + Space.s
@@ -184,7 +184,7 @@ private val LightNavigationSpotShadow = Color.Black.copy(alpha = 0.42f)
 internal const val NavigationScrimAlpha = 0.36f
 
 /** The floating surface's corner radius: the pill's when collapsed, slightly tighter as the menu. */
-internal fun navigationCornerRadius(expansion: Float): Dp = toolbarHeight / 2 - 8.dp * expansion
+internal fun navigationCornerRadius(expansion: Float): Dp = toolbarHeight / 2 - 7.dp * expansion
 
 internal enum class NavigationExpansion { Collapsed, Expanded }
 
@@ -387,7 +387,7 @@ internal fun FloatingNavigation(
                                 DestinationGrid(
                                     currentRoute, menuReady, canSearch, onDestination,
                                     Modifier.fillMaxWidth().nestedScroll(menuScroll).verticalScroll(scroll)
-                                        .selectableGroup().padding(start = Space.s, end = Space.s, bottom = Space.xs),
+                                        .selectableGroup().padding(start = Space.m, end = Space.m, bottom = Space.s),
                                 )
                             }
                         },
@@ -406,11 +406,18 @@ internal fun FloatingNavigation(
                             if (revealed > 0) menu.placeRelative(0, if (reduced) revealed - menu.height else 0)
                         }
                     }
-                    val actionWidth = 56.dp
+                    val actionWidth = 50.dp
+                    val capsuleColor = if (appearance == ThemeAppearance.Light) {
+                        colors.surface
+                    } else {
+                        lerp(floatingNavigationColor, colors.onSurface, 0.08f)
+                    }
                     Row(
                         Modifier.fillMaxWidth().height(toolbarHeight).then(drag)
-                            .then(ToolbarAnchorElement(toolbarAnchor)),
+                            .then(ToolbarAnchorElement(toolbarAnchor))
+                            .padding(horizontal = Space.xs),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
                     ) {
                         val backAvailable = visible || canGoBack
                         val backProgress = animateFloatAsState(
@@ -418,7 +425,7 @@ internal fun FloatingNavigation(
                             animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
                             label = "Dock back availability",
                         )
-                        DockButton(if (visible) close else onBack, Modifier.width(actionWidth).height(48.dp),
+                        DockButton(if (visible) close else onBack, Modifier.width(actionWidth).height(46.dp),
                             PaddingValues(0.dp), enabled = backAvailable) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
@@ -433,21 +440,53 @@ internal fun FloatingNavigation(
                                 tint = colors.onSurface,
                             )
                         }
-                        DockButton(toggle, Modifier.weight(1f).height(48.dp).focusRequester(focus),
-                            PaddingValues(horizontal = Space.xs)) {
-                            Icon(current.icon, null, Modifier.size(19.dp))
-                            Text(stringResource(current.label), Modifier.weight(1f, fill = false).padding(horizontal = Space.s),
-                                style = MaterialTheme.typography.labelLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Icon(Icons.Rounded.KeyboardArrowUp, if (expanded) closeLabel else menuLabel,
-                                Modifier.size(20.dp).graphicsLayer {
-                                    if (reduced) scaleY = 1f - 2f * panel.expansion
-                                    else rotationZ = panel.expansion * 180f
-                                })
+                        Box(
+                            Modifier.weight(1f).height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (expanded) colors.secondaryContainer else capsuleColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val centerContent = if (expanded) colors.onSecondaryContainer else colors.onSurface
+                            DockButton(
+                                toggle,
+                                Modifier.fillMaxWidth().fillMaxHeight().focusRequester(focus),
+                                PaddingValues(horizontal = Space.m),
+                            ) {
+                                Icon(
+                                    current.icon,
+                                    null,
+                                    Modifier.size(18.dp),
+                                    tint = if (expanded) colors.onSecondaryContainer else colors.primary,
+                                )
+                                Text(
+                                    stringResource(current.label),
+                                    Modifier.weight(1f, fill = false).padding(horizontal = Space.s),
+                                    style = MaterialTheme.typography.labelLargeEmphasized,
+                                    color = centerContent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    Icons.Rounded.KeyboardArrowUp,
+                                    if (expanded) closeLabel else menuLabel,
+                                    Modifier.size(19.dp).graphicsLayer {
+                                        if (reduced) scaleY = 1f - 2f * panel.expansion
+                                        else rotationZ = panel.expansion * 180f
+                                    },
+                                    tint = centerContent,
+                                )
+                            }
                         }
                         val label = stringResource(R.string.open_shortcut, shortcut.label(LocalResources.current))
-                        DockButton({ onDestination(shortcut.route) }, Modifier.width(actionWidth).height(48.dp),
-                            PaddingValues(0.dp), enabled = shortcut.route != activeDestination) {
-                            Icon(shortcut.icon, label, Modifier.size(21.dp))
+                        val shortcutEnabled = shortcut.route != activeDestination
+                        DockButton({ onDestination(shortcut.route) }, Modifier.width(actionWidth).height(46.dp),
+                            PaddingValues(0.dp), enabled = shortcutEnabled) {
+                            Icon(
+                                shortcut.icon,
+                                label,
+                                Modifier.size(21.dp),
+                                tint = if (shortcutEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.42f),
+                            )
                         }
                     }
                 }
@@ -489,38 +528,23 @@ private fun DestinationGrid(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val tileColor = lerp(floatingNavigationColor, colors.onSurface, 0.06f)
-    val searchContainer = if (canSearch) tileColor else colors.secondaryContainer
-    val searchContent = if (canSearch) colors.onSurface else colors.onSecondaryContainer
+    val appearance = LocalThemeAppearance.current
+    val tileColor = if (appearance == ThemeAppearance.Light) {
+        lerp(floatingNavigationColor, colors.surface, 0.55f)
+    } else {
+        lerp(floatingNavigationColor, colors.onSurface, 0.055f)
+    }
+    val searchContainer = if (canSearch) lerp(tileColor, colors.onSurface, 0.04f) else colors.secondaryContainer
+    val searchContent = if (canSearch) colors.onSurfaceVariant else colors.onSecondaryContainer
     Layout(
         modifier = modifier,
         content = {
-            destinationGroups.forEachIndexed { index, (label, group) ->
-                Text(
-                    stringResource(label),
-                    Modifier.padding(start = Space.s, top = if (index == 0) 0.dp else Space.xs)
-                        .semantics { heading() },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
-                )
-                group.chunked(2).forEach { row ->
-                    Row(Modifier.layoutId(DestinationRow), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                        row.forEach { destination ->
-                            DestinationItem(
-                                destination, currentRoute == destination.route, enabled, tileColor,
-                                onClick = { onDestination(destination.route) },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
             FilledTonalButton(
                 onClick = { onDestination(TweakSearch) },
                 enabled = enabled && canSearch,
-                modifier = Modifier.fillMaxWidth().padding(top = Space.s).heightIn(min = 52.dp),
-                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth().padding(bottom = Space.s).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(50),
+                contentPadding = PaddingValues(horizontal = Space.l, vertical = Space.s),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = searchContainer,
                     contentColor = searchContent,
@@ -528,9 +552,45 @@ private fun DestinationGrid(
                     disabledContentColor = searchContent,
                 ),
             ) {
-                Icon(Icons.Rounded.Search, null, Modifier.size(22.dp))
-                Spacer(Modifier.width(Space.s))
-                Text(stringResource(R.string.search_title), style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Search, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(Space.m))
+                    Text(
+                        stringResource(R.string.dock_find_destination),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            destinationGroups.forEachIndexed { index, (label, group) ->
+                Text(
+                    stringResource(label),
+                    Modifier.padding(start = Space.xs, top = if (index == 0) Space.xs else Space.m, bottom = Space.xxs)
+                        .semantics { heading() },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                val rows = group.chunked(2)
+                rows.forEachIndexed { rowIndex, row ->
+                    Row(Modifier.layoutId(DestinationRow), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        row.forEachIndexed { colIndex, destination ->
+                            DestinationItem(
+                                destination,
+                                currentRoute == destination.route,
+                                enabled,
+                                tileColor,
+                                rowIndex = rowIndex,
+                                rowCount = rows.size,
+                                colIndex = colIndex,
+                                colCount = row.size,
+                                onClick = { onDestination(destination.route) },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         },
     ) { measurables, constraints ->
@@ -556,6 +616,10 @@ private fun DestinationItem(
     selected: Boolean,
     enabled: Boolean,
     tileColor: Color,
+    rowIndex: Int,
+    rowCount: Int,
+    colIndex: Int,
+    colCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -568,25 +632,39 @@ private fun DestinationItem(
         if (pressed) 1f else 0f, motion.fastSpatialSpec(), label = "Tile press",
     )
     val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
+    val iconColor = if (selected) colors.primary else colors.onSurfaceVariant
     val containerColor = if (selected) colors.secondaryContainer else tileColor
-    val shape = remember(shapes, selected) {
-        RoundedCornerShape(object : CornerSize {
+    val isTop = rowIndex == 0
+    val isBottom = rowIndex == rowCount - 1
+    val isStart = colIndex == 0
+    val isEnd = colIndex == colCount - 1
+    val shape = remember(shapes, isTop, isBottom, isStart, isEnd) {
+        val outer = shapes.extraLarge
+        val inner = shapes.small
+        val pressedCorner = shapes.medium
+        fun corner(isOuter: Boolean) = object : CornerSize {
             override fun toPx(shapeSize: Size, density: Density): Float {
-                val resting = (if (selected) shapes.extraLarge else shapes.large).topStart.toPx(shapeSize, density)
-                val pressedRadius = shapes.medium.topStart.toPx(shapeSize, density)
-                return lerp(resting, pressedRadius, press.value.coerceIn(0f, 1f))
+                val resting = (if (isOuter) outer else inner).topStart.toPx(shapeSize, density)
+                val target = pressedCorner.topStart.toPx(shapeSize, density)
+                return lerp(resting, target, press.value.coerceIn(0f, 1f))
             }
-        })
+        }
+        RoundedCornerShape(
+            topStart = corner(isTop && isStart),
+            topEnd = corner(isTop && isEnd),
+            bottomEnd = corner(isBottom && isEnd),
+            bottomStart = corner(isBottom && isStart),
+        )
     }
     Row(
-        modifier.heightIn(min = 48.dp).clip(shape)
-            .drawBehind { drawRect(lerp(containerColor, contentColor, 0.04f * press.value.coerceIn(0f, 1f))) }
+        modifier.heightIn(min = 52.dp).clip(shape)
+            .drawBehind { drawRect(lerp(containerColor, contentColor, 0.05f * press.value.coerceIn(0f, 1f))) }
             .selectable(selected, enabled = enabled, role = Role.Tab, interactionSource = interaction, onClick = onClick)
-            .padding(start = Space.m, end = Space.xs, top = Space.xxs, bottom = Space.xxs),
+            .padding(horizontal = Space.m, vertical = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s),
     ) {
-        Icon(destination.icon, null, Modifier.size(20.dp), tint = contentColor)
+        Icon(destination.icon, null, Modifier.size(20.dp), tint = iconColor)
         Text(
             stringResource(destination.label), Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelLarge, color = contentColor,
