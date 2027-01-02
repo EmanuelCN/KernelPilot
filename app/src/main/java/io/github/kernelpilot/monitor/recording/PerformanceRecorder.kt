@@ -178,7 +178,7 @@ internal class PerformanceRecorder(private val graph: AppGraph) {
                     val read = source.read(component, start, limit)
                     val batch = read?.let {
                         accumulator.append(maxOf(it.fromNs, nextCoverageStart), limit, it.presents,
-                            lastSource != null && lastSource != it.source)
+                            (lastSource != null && lastSource != it.source) || it.discontinuity)
                     }
                     if (batch != null) {
                         lastSource = read.source

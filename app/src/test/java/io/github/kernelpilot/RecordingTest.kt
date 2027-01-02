@@ -1,6 +1,11 @@
 package io.github.kernelpilot
 
 import androidx.datastore.preferences.core.preferencesOf
+import io.github.kernelpilot.core.shell.Lane
+import io.github.kernelpilot.core.shell.Privileged
+import io.github.kernelpilot.core.shell.RootState
+import io.github.kernelpilot.core.shell.ShellLane
+import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.data.RecordingOverlayAppearance
 import io.github.kernelpilot.data.Settings
 import io.github.kernelpilot.kernel.Bus
@@ -19,8 +24,11 @@ import io.github.kernelpilot.ui.screens.HardwareCategory
 import io.github.kernelpilot.ui.screens.busDomainLabel
 import io.github.kernelpilot.ui.screens.hardwarePlots
 import io.github.kernelpilot.monitor.recording.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.coroutines.coroutineContext
 
 class RecordingTest {
     @Test fun recordingAppearanceLoadsIndependentlyAndFitsSupportedBounds() {
@@ -248,6 +256,432 @@ class RecordingTest {
         assertEquals(12.5, stats.low01!!, 0.0001)
         assertEquals(20.0, stats.spreadMs!!, 0.0001)
         assertNull(FrameStats().averageFps)
+    }
+
+    @Test fun frameTimelineIsolatesDroppedFramesAlignsBoundariesAndKeepsSurfaceViewSticky() {
+        val target = "com.example.game"
+        val history = AppFrameTimelineHistory(target)
+        val startNs = 1_000_000_000L
+
+        // Initial dump establishes baseline without leaking pre-session frames.
+        // Includes a dropped/pending Display Frame right before a StatusBar-only frame to verify zero state leak.
+        val firstDump = listOf(
+            "Number of display frames : 4",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  1.00\t|\t  2.00\t|\t  10.00",
+            "    Layer - TX - StatusBar#79",
+            "    Token: 100",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  9.00\t|\t 10.00\t|\t  18.33",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 101",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "    Layer - TX - $target/$target.MainActivity#120",
+            "    Token: 102",
+            "    Is Buffer?: 0",
+            "    Present State : Presented",
+            "Display Frame 2",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 17.00\t|\t 18.00\t|\t  -1.00",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 999",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 3",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 17.00\t|\t 18.00\t|\t  26.67",
+            "    Layer - TX - StatusBar#79",
+            "    Token: 103",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val baseline = history.read(
+            firstDump,
+            beforeDumpNs = 1_100_000_000L,
+            afterDumpNs = 1_120_000_000L,
+            startNs = startNs,
+            previousRead = startNs,
+            limitNs = 1_050_000_000L,
+        )!!
+        assertEquals(AppFrameSource.FRAMETIMELINE, baseline.source)
+        assertEquals(8_333_333L, history.periodNs)
+        assertEquals(1_100_000_000L, baseline.fromNs)
+        assertTrue(baseline.presents.isEmpty())
+
+        // Second dump shifts relative origin by -8.33ms, adds two real SurfaceView frames after baseline
+        // (one right at limitNs - 5us to test +10us dedup on next poll, and one at limitNs + 5us to test -10us recovery).
+        val secondDump = listOf(
+            "Number of display frames : 4",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  0.00\t|\t  1.00\t|\t   1.67",
+            "    Layer - TX - StatusBar#79",
+            "    Token: 100",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  0.67\t|\t  1.67\t|\t  10.00",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 101",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 2",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 20.00\t|\t 22.00\t|\t  28.34",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123 [*]",
+            "    Token: 201",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 3",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 30.00\t|\t 32.00\t|\t  38.34",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 202",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        // offsetNs was 1_100_000_000 - 26_670_000 = 1_073_330_000; shift = +8_330_000 -> offsetNs = 1_081_660_000.
+        // Frame 2 -> 1_110_000_000, Frame 3 -> 1_120_000_000.
+        val limit2 = 1_110_005_000L
+        val second = history.read(
+            secondDump,
+            beforeDumpNs = 1_160_000_000L,
+            afterDumpNs = 1_180_000_000L,
+            startNs = startNs,
+            previousRead = startNs,
+            limitNs = limit2,
+        )!!
+        assertEquals(1_100_000_000L, second.fromNs)
+        assertEquals(listOf(1_110_000_000L, 1_120_000_000L), second.presents)
+        assertFalse(second.discontinuity)
+
+        // Third dump shifts token 201 up by +10us (crossing limit2!) — must be deduplicated, while token 202 stays emitted.
+        val thirdDump = listOf(
+            "Number of display frames : 3",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  0.00\t|\t  1.00\t|\t   1.67",
+            "    Layer - TX - StatusBar#79",
+            "    Token: 100",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 20.00\t|\t 22.00\t|\t  28.35",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 201",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 2",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 30.00\t|\t 32.00\t|\t  38.34",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 202",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val third = history.read(
+            thirdDump,
+            beforeDumpNs = 1_190_000_000L,
+            afterDumpNs = 1_205_000_000L,
+            startNs = startNs,
+            previousRead = limit2,
+            limitNs = 1_140_000_000L,
+        )!!
+        assertEquals(limit2, third.fromNs)
+        // Token 201 (1_110_010_000 > limit2) is deduplicated despite +10us rounding; token 202 is emitted once.
+        assertEquals(listOf(1_120_000_000L), third.presents)
+
+        // While SurfaceView stalls (falls out of the 64-frame ring) and only UI updates, sticky native
+        // refuses to substitute UI frames so the freeze is not masked.
+        val stalledDump = listOf(
+            "Number of display frames : 2",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 30.00\t|\t 32.00\t|\t  38.34",
+            "    Layer - TX - SurfaceView[$target/.MainActivity](BLAST)#123",
+            "    Token: 202",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 80.00\t|\t 82.00\t|\t  88.34",
+            "    Layer - TX - $target/$target.MainActivity#120",
+            "    Token: 300",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val stalled = history.read(
+            stalledDump,
+            beforeDumpNs = 1_250_000_000L,
+            afterDumpNs = 1_260_000_000L,
+            startNs = startNs,
+            previousRead = 1_140_000_000L,
+            limitNs = 1_200_000_000L,
+        )!!
+        assertTrue(stalled.presents.isEmpty())
+
+        // After Activity focus changes to a UI-only screen, UI presents are accepted with discontinuity=true
+        // so FrameAccumulator does not compute a bogus interval from the old SurfaceView frame.
+        history.onFocusChanged()
+        val uiMenuDump = listOf(
+            "Number of display frames : 2",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 80.00\t|\t 82.00\t|\t  88.34",
+            "    Layer - TX - $target/$target.MainActivity#120",
+            "    Token: 300",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 95.00\t|\t 97.00\t|\t 108.34",
+            "    Layer - TX - $target/$target.MenuActivity#140",
+            "    Token: 301",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val menu = history.read(
+            uiMenuDump,
+            beforeDumpNs = 1_310_000_000L,
+            afterDumpNs = 1_320_000_000L,
+            startNs = startNs,
+            previousRead = 1_200_000_000L,
+            limitNs = 1_260_000_000L,
+        )!!
+        assertEquals(listOf(1_170_000_000L, 1_190_000_000L), menu.presents)
+        // Token 301 is at 1_190_000_000 (< 1_200_000_000), test next menu frame in [1_200, 1_260):
+        val uiMenuDump2 = listOf(
+            "Number of display frames : 2",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 95.00\t|\t 97.00\t|\t 108.34",
+            "    Layer - TX - $target/$target.MenuActivity#140",
+            "    Token: 301",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 130.00\t|\t 132.00\t|\t 138.34",
+            "    Layer - TX - $target/$target.MenuActivity#140",
+            "    Token: 302",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val menu2 = history.read(
+            uiMenuDump2,
+            beforeDumpNs = 1_320_000_000L,
+            afterDumpNs = 1_330_000_000L,
+            startNs = startNs,
+            previousRead = 1_200_000_000L,
+            limitNs = 1_260_000_000L,
+        )!!
+        assertEquals(listOf(1_220_000_000L), menu2.presents.filter { it in menu2.fromNs until 1_260_000_000L })
+        assertTrue(menu2.discontinuity)
+
+        // Disjoint ring overflow re-anchors onto beforeDumpNs and sets discontinuity=true.
+        val disjointDump = listOf(
+            "Number of display frames : 2",
+            "Display Frame 0",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t  1.00\t|\t  2.00\t|\t  10.00",
+            "    Layer - TX - $target/$target.MenuActivity#140",
+            "    Token: 900",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   8.333333",
+            "Actual  \t|\t 100.00\t|\t 102.00\t|\t 110.00",
+            "    Layer - TX - $target/$target.MenuActivity#140",
+            "    Token: 901",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val disjoint = history.read(
+            disjointDump,
+            beforeDumpNs = 2_600_000_000L,
+            afterDumpNs = 2_620_000_000L,
+            startNs = startNs,
+            previousRead = 1_260_000_000L,
+            limitNs = 2_550_000_000L,
+        )!!
+        assertEquals(2_500_000_000L, disjoint.fromNs)
+        assertEquals(listOf(2_500_000_000L, 2_600_000_000L), disjoint.presents)
+        assertTrue(disjoint.discontinuity)
+
+        // Missing header returns null so caller can fall back to gfxinfo.
+        assertNull(history.read(listOf("Unknown option"), 2_700_000_000L, 2_710_000_000L, startNs, 2_550_000_000L, 2_650_000_000L))
+    }
+
+    @Test fun frameTimelineRebasesWhenStaleIdleBaselinePushesNewPresentsIntoFuture() {
+        val target = "com.example.app"
+        val history = AppFrameTimelineHistory(target)
+        val startNs = 10_000_000_000L
+
+        // Display was idle for 5s before recording started; Poll 1 anchors old frame at 10.10s.
+        val oldIdle = listOf(
+            "Number of display frames : 1",
+            "Display Frame 0",
+            "Vsync Period:   16.666667",
+            "Actual  \t|\t  1.00\t|\t  2.00\t|\t  10.00",
+            "    Layer - TX - $target/$target.MainActivity#10",
+            "    Token: 1",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        assertEquals(10_100_000_000L, history.read(oldIdle, 10_100_000_000L, 10_120_000_000L, startNs, startNs, 10_050_000_000L)!!.fromNs)
+
+        // Still idle on Poll 2 -> truthful 0-frame coverage.
+        val stillIdle = history.read(oldIdle, 10_350_000_000L, 10_370_000_000L, startNs, startNs, 10_300_000_000L)!!
+        assertTrue(stillIdle.presents.isEmpty())
+
+        // User taps at t=10.50s; because frame 0 was actually from 5s pre-session, frame 1 is at +5500ms relative.
+        val resumed = listOf(
+            "Number of display frames : 2",
+            "Display Frame 0",
+            "Vsync Period:   16.666667",
+            "Actual  \t|\t  1.00\t|\t  2.00\t|\t  10.00",
+            "    Layer - TX - $target/$target.MainActivity#10",
+            "    Token: 1",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+            "Display Frame 1",
+            "Vsync Period:   16.666667",
+            "Actual  \t|\t 5500.00\t|\t 5505.00\t|\t 5510.00",
+            "    Layer - TX - $target/$target.MainActivity#10",
+            "    Token: 2",
+            "    Is Buffer?: 1",
+            "    Present State : Presented",
+        )
+        val woke = history.read(resumed, 10_600_000_000L, 10_620_000_000L, startNs, 10_300_000_000L, 10_550_000_000L)!!
+        // Rebased onto beforeDumpNs (10.60s) instead of drifting to 15.60s; old pre-session frame 0 lands at 5.10s.
+        assertEquals(10_300_000_000L, woke.fromNs)
+        assertTrue(woke.presents.last() == 10_600_000_000L)
+    }
+
+    @Test fun appFrameSourceSupportsAndroid14EmptyListAndroid17LatencyAndLegacyBackoff() = runTest {
+        val pkg = "com.example.game"
+        val focus = "$pkg/.MainActivity"
+
+        // 1. Android 14 crDroid new SF frontend: --list returns empty, --frametimeline captures SurfaceView.
+        val crdroidShell = RecordingShell(listEmpty = true, timelineEnabled = true)
+        val crdroidSource = AppFrameSource(crdroidShell, pkg) { crdroidShell.now }
+        val startNs = 10_000_000_000L
+        val acc = FrameAccumulator(startNs)
+
+        crdroidShell.now = startNs + 100_000_000L
+        crdroidShell.timelineLines = timelineDump(pkg, listOf(10.0 to 1, 18.33 to 2))
+        val first = crdroidSource.read(focus, startNs, startNs + 50_000_000L)!!
+        assertEquals(AppFrameSource.FRAMETIMELINE, first.source)
+        assertNull(acc.append(first.fromNs, startNs + 50_000_000L, first.presents, first.discontinuity))
+        assertEquals(1, crdroidShell.listCalls)
+
+        // Next poll 250ms later: --list stays backed off (5s), FrameTimeline aligns and emits exact intervals.
+        crdroidShell.now = startNs + 350_000_000L
+        crdroidShell.timelineLines = timelineDump(pkg, listOf(10.0 to 2, 18.33 to 3, 26.67 to 4))
+        val second = crdroidSource.read(focus, startNs, startNs + 300_000_000L)!!
+        assertEquals(1, crdroidShell.listCalls)
+        val batch = acc.append(second.fromNs, startNs + 300_000_000L, second.presents, second.discontinuity)!!
+        assertEquals(2, batch.frames.size)
+        assertEquals(8_340_000L, batch.frames[1].intervalNs)
+
+        // 2. Android 17 working device: momentary idle start on --latency does NOT adopt FrameTimeline or mix providers.
+        val a17Shell = RecordingShell(
+            listLines = listOf("RequestedLayerState{SurfaceView[$pkg/.MainActivity](BLAST)#42 parentId=10}"),
+            latencyPresents = emptyList(),
+            timelineEnabled = true,
+        )
+        a17Shell.now = startNs + 100_000_000L
+        a17Shell.timelineLines = timelineDump("other.app", listOf(10.0 to 1, 18.33 to 2))
+        val a17Source = AppFrameSource(a17Shell, pkg) { a17Shell.now }
+        assertNull(a17Source.read(focus, startNs, startNs + 50_000_000L))
+        assertEquals(0, a17Shell.timelineCalls)
+        // App starts rendering -> --latency wins cleanly on the very next poll.
+        a17Shell.now = startNs + 300_000_000L
+        a17Shell.latencyPresents = listOf(startNs + 200_000_000L, startNs + 208_333_333L)
+        val a17Read = a17Source.read(focus, startNs, startNs + 250_000_000L)!!
+        assertEquals(AppFrameSource.LATENCY, a17Read.source)
+        assertEquals(0, a17Shell.timelineCalls)
+
+        // 3. Android 7-11 legacy device: empty --list + unsupported --frametimeline (grep exit 1) backs off and uses HWUI.
+        val legacyShell = RecordingShell(
+            listEmpty = true,
+            timelineEnabled = false,
+            gfxPresents = listOf(startNs + 10_000_000L, startNs + 26_666_667L),
+        )
+        val legacySource = AppFrameSource(legacyShell, pkg) { legacyShell.now }
+        legacyShell.now = startNs + 100_000_000L
+        val hwui1 = legacySource.read(focus, startNs, startNs + 50_000_000L)!!
+        assertEquals(AppFrameSource.HWUI, hwui1.source)
+        assertEquals(1, legacyShell.timelineCalls)
+        legacyShell.now = startNs + 350_000_000L
+        legacyShell.gfxPresents = listOf(startNs + 26_666_667L, startNs + 43_333_333L, startNs + 60_000_000L)
+        val hwui2 = legacySource.read(focus, startNs, startNs + 300_000_000L)!!
+        assertEquals(AppFrameSource.HWUI, hwui2.source)
+        // Backoff prevented hammering unsupported --frametimeline on poll 2.
+        assertEquals(1, legacyShell.timelineCalls)
+    }
+
+    private fun timelineDump(pkg: String, frames: List<Pair<Double, Int>>): List<String> = buildList {
+        add("Number of display frames : ${frames.size}")
+        frames.forEachIndexed { i, (ms, token) ->
+            add("Display Frame $i")
+            add("Vsync Period:   8.333333")
+            add("Actual  \t|\t  0.00\t|\t  1.00\t|\t  ${"%.2f".format(java.util.Locale.US, ms)}")
+            add("    Layer - TX - SurfaceView[$pkg/.MainActivity](BLAST)#123")
+            add("    Token: $token")
+            add("    Is Buffer?: 1")
+            add("    Present State : Presented")
+        }
+    }
+
+    private class RecordingShell(
+        private val listEmpty: Boolean = false,
+        private val listLines: List<String> = emptyList(),
+        var latencyPresents: List<Long> = emptyList(),
+        private val timelineEnabled: Boolean = false,
+        var timelineLines: List<String> = emptyList(),
+        var gfxPresents: List<Long> = emptyList(),
+    ) : Privileged {
+        override val state = MutableStateFlow(RootState.GRANTED)
+        override suspend fun ensure() = true
+        var now = 10_000_000_000L
+        var listCalls = 0
+        var timelineCalls = 0
+
+        override suspend fun run(script: String, timeoutMs: Long): ShellResult {
+            assertEquals(Lane.FPS, coroutineContext[ShellLane]?.lane)
+            return when {
+                "--list" in script -> {
+                    listCalls++
+                    ShellResult(0, if (listEmpty) emptyList() else listLines, emptyList())
+                }
+                "--latency" in script -> ShellResult(0, buildList {
+                    add("KP_LAYER_0")
+                    add("8333333")
+                    latencyPresents.forEach { add("0 $it 0") }
+                }, emptyList())
+                "--frametimeline" in script -> {
+                    timelineCalls++
+                    if (timelineEnabled) ShellResult(0, timelineLines, emptyList())
+                    else ShellResult(1, emptyList(), emptyList()) // grep exit 1 when unsupported
+                }
+                "gfxinfo" in script -> ShellResult(0, buildList {
+                    add("Flags,FrameCompleted,DisplayPresentTime")
+                    gfxPresents.forEach { add("0,$it,$it") }
+                }, emptyList())
+                else -> ShellResult(0, emptyList(), emptyList())
+            }
+        }
+
+        override suspend fun runLong(script: String, timeoutMs: Long, onLine: ((String) -> Unit)?): ShellResult =
+            error("Unexpected runLong")
     }
 
     @Test fun powerUsesTimestampsAndDoesNotExtrapolateOrBridgeCharging() {
