@@ -550,24 +550,49 @@ private fun ProcessResults(
                 verticalArrangement = Arrangement.spacedBy(Space.segment),
             ) {
                 item(key = "process-list-start", contentType = "anchor") { Spacer(Modifier.height(1.dp)) }
-                items(ranked, key = { it.listKey }, contentType = { "process" }) { row ->
+                itemsIndexed(ranked, key = { _, row -> row.listKey }, contentType = { _, _ -> "process" }) { index, row ->
+                    val colors = MaterialTheme.colorScheme
+                    val metaStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
                     Surface(
                         onClick = { onSelect(row) },
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = ListItemDefaults.segmentedShapes(index, ranked.size).shape,
+                        color = colors.surfaceContainer,
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m)) {
-                            Text(row.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val detailStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
-                            val detailColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            Row(Modifier.fillMaxWidth().padding(top = Space.xs),
-                                horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                                Text(stringResource(R.string.process_row_pid, row.pid), Modifier.weight(1f),
-                                    style = detailStyle, color = detailColor)
-                                Text(stringResource(R.string.process_row_cpu, Format.percent(row.cpu, 1)), Modifier.weight(1f),
-                                    style = detailStyle, color = detailColor)
-                                Text(stringResource(R.string.process_row_ram, Format.bytes(row.rssBytes)), Modifier.weight(1f),
-                                    style = detailStyle, color = detailColor)
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Space.m),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                                Text(
+                                    row.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${stringResource(R.string.process_row_pid, row.pid)} · ${row.state}",
+                                    style = metaStyle,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(Space.xxs),
+                            ) {
+                                Text(
+                                    Format.percent(row.cpu, 1),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = if (row.cpu > 0f) colors.primary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    Format.bytes(row.rssBytes),
+                                    style = metaStyle,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
