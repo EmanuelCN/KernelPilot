@@ -109,10 +109,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -409,12 +412,17 @@ internal fun BatteryOverview(onOpen: (Route) -> Unit, modifier: Modifier = Modif
         item("heading") { SubmenuHeading(stringResource(R.string.battery_monitor)) }
         if (monitorSetup == MonitorSetup.LATER) item("monitor-setup") { MonitorSetupNotice() }
         item("graph") {
-            Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
-                color = searchCardColor(MaterialTheme.colorScheme.surfaceContainer)) {
-                Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+            val colors = MaterialTheme.colorScheme
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = searchCardColor(colors.surfaceContainer),
+            ) {
+                Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.m)) {
                     ExpressiveTabs(
                         labels = Range.entries.map { if (it == Range.SESSION && charging) R.string.charging else it.label },
                         selectedIndex = range.ordinal.takeIf { visit.session == null },
+                        containerColor = colors.surfaceContainerHigh,
                     ) { index ->
                         BatterySelection.selectRange()
                         point = null
@@ -509,8 +517,11 @@ private fun OverviewMetrics(view: BatteryView?) {
     val average = (stats?.averageMw?.div(1000) ?: view?.sampledPower?.discharge?.takeIf { it.isNotEmpty() }?.average())
         ?.let { "~%.2f W".format(it) }
     val waiting = stats == null && view?.data?.android == null
-    Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             MetricPair {
                 Metric(R.string.battery_consumed, stats?.let { Format.percent(it.drained, 1) } ?: "—", Modifier.weight(1f).searchDetail(R.string.battery_consumed), waiting)
@@ -1079,8 +1090,11 @@ private fun LiveChargingSummary(fahrenheit: Boolean) {
 
 @Composable
 private fun ChargingMetrics(charge: ChargingHistory, monitoring: Boolean, fahrenheit: Boolean) {
-    Surface(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
         Column(Modifier.padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             MetricPair {
                 Metric(R.string.charging_active_duration, Format.duration(charge.activeMs), Modifier.weight(1f))
@@ -1184,7 +1198,14 @@ private fun BatteryHistoryChart(
         // Unclamped coordinates let the drawing clip a segment at the window boundary.
         fun x(t: Long) = ((t - from).toDouble() / span * plotW).toFloat()
         fun y(level: Float) = plotBottom - level.coerceIn(0f, 100f) / 100f * (plotBottom - pad)
-        val stroke = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round)
+        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+        val gridColor = activityColors.chartGrid.copy(alpha = activityColors.chartGrid.alpha * 0.45f)
+        val fillBrush = Brush.verticalGradient(
+            listOf(colors.primary.copy(alpha = 0.22f), colors.primary.copy(alpha = 0.02f)),
+            startY = pad,
+            endY = plotBottom,
+        )
         val screenTrack = Path()
         val pluggedTrack = Path()
         val plots = segments.asSequence().filter { it.end >= from && it.start <= to }
@@ -1237,13 +1258,17 @@ private fun BatteryHistoryChart(
                 HistoryPlot(line, area, pts.singleOrNull()?.let { Offset(x(it.wall), y(it.level)) })
             }.toList()
         onDrawBehind {
-            for (p in 0..100 step 25) {
+            for (p in 0..100 step 50) {
                 val gy = y(p.toFloat())
-                drawLine(activityColors.chartGrid, Offset(0f, gy), Offset(plotW, gy), 1.dp.toPx())
-                if (p % 50 == 0) {
-                    val text = percentages[p / 50]
-                    drawText(text, topLeft = Offset(plotW + Space.xs.toPx(), (gy - text.size.height / 2f).coerceAtLeast(0f)))
-                }
+                drawLine(
+                    gridColor,
+                    Offset(0f, gy),
+                    Offset(plotW, gy),
+                    1.dp.toPx(),
+                    pathEffect = if (p == 0) null else dash,
+                )
+                val text = percentages[p / 50]
+                drawText(text, topLeft = Offset(plotW + Space.xs.toPx(), (gy - text.size.height / 2f).coerceAtLeast(0f)))
             }
             if (showActivity) {
                 drawStrip(stripTop, stripHeight, plotW, colors.surfaceContainerHighest)
@@ -1253,9 +1278,9 @@ private fun BatteryHistoryChart(
                 drawPath(screenTrack, activityColors.batteryScreenOn)
                 drawPath(pluggedTrack, activityColors.batteryPluggedIn)
                 for (plot in plots) {
-                    drawPath(plot.area, colors.primary.copy(alpha = 0.14f))
+                    drawPath(plot.area, fillBrush)
                     drawPath(plot.line, colors.primary, style = stroke)
-                    plot.point?.let { drawCircle(colors.primary, 2.dp.toPx(), it) }
+                    plot.point?.let { drawCircle(colors.primary, 2.5.dp.toPx(), it) }
                 }
                 selectedRange.value?.let { (a, b) ->
                     val left = x(a)

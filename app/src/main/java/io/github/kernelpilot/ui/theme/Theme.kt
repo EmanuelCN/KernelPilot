@@ -157,6 +157,8 @@ internal fun KernelTheme(
     val reduceMotion = reduceAppMotion || systemRemovesAnimations
     val ext = remember(scheme, appearance) {
         val alternate = if (amoled) amoledChartAlternate(scheme) else scheme.tertiary
+        val screenOn = if (dark) Color(0xFF75B9FF) else Color(0xFF1765A1)
+        val pluggedIn = if (dark) Color(0xFFF2BD64) else Color(0xFF935A00)
         val success = if (dark) Color(0xFF7DDC9A) else Color(0xFF1E6B36)
         val warning = if (dark) Color(0xFFF5C26B) else Color(0xFF7A5900)
         Extended(
@@ -164,8 +166,8 @@ internal fun KernelTheme(
             chartAlternate = alternate,
             chartFill = scheme.primary.copy(alpha = if (amoled) 0.15f else 0.22f),
             chartGrid = scheme.outlineVariant.copy(alpha = if (amoled) 0.95f else 0.6f),
-            batteryScreenOn = if (amoled) scheme.primary else if (dark) Color(0xFF75B9FF) else Color(0xFF1765A1),
-            batteryPluggedIn = if (amoled) alternate else if (dark) Color(0xFFF2BD64) else Color(0xFF935A00),
+            batteryScreenOn = if (amoled) screenOn.amoledAccent() else screenOn,
+            batteryPluggedIn = if (amoled) pluggedIn.amoledAccent() else pluggedIn,
             success = if (amoled) success.amoledAccent() else success,
             warning = if (amoled) warning.amoledAccent() else warning,
             floatingNavigationContainer = if (amoled) scheme.surfaceContainerHigh
