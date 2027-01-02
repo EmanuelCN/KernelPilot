@@ -9,6 +9,7 @@ import io.github.kernelpilot.monitor.SamplingDemand
 import io.github.kernelpilot.monitor.Series
 import io.github.kernelpilot.monitor.nextSamplingDeadline
 import io.github.kernelpilot.monitor.recording.recordingMetrics
+import io.github.kernelpilot.ui.screens.dashboardMaxDataRate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.test.runTest
@@ -107,6 +108,7 @@ class SamplingDemandTest {
         val fixture = FakeKernel().file(rate, "DRAM data rate = 2133")
             .file(cci, "806000 KHz")
             .file("/sys/class/devfreq/mtk-dvfsrc-devfreq/cur_freq", "4266000000")
+            .file("/sys/kernel/helio-dvfsrc/dvfsrc_ddr_opp_table", "2133000000 8533000000")
         try {
             val io = fixture.io(direct = false)
             val nodes = requireNotNull(Bus.discover(io))
@@ -119,6 +121,12 @@ class SamplingDemandTest {
             assertFalse(nodes.copy(dataRatePath = null, clocks = emptyList()).hasReadings)
             val current = requireNotNull(monitor().busCurrentReadings.first())
             assertEquals(2133L, current.dataRate)
+            assertEquals(8533L, dashboardMaxDataRate(nodes, null))
+            assertEquals(8533L, dashboardMaxDataRate(nodes, current))
+            assertEquals(null, dashboardMaxDataRate(nodes, current.copy(dataRate = 9600L)))
+            val refreshed = current.copy(nodes = nodes.copy(maxDataRate = 10667L))
+            assertEquals(10667L, dashboardMaxDataRate(nodes, refreshed))
+            assertEquals(null, current.maxKhz)
             assertEquals(806000L, current.clocks[Bus.ClockDomain.CCI])
             assertSame(Series.EMPTY, current.history)
             assertEquals(mapOf("rate.memory" to 2133.0, "freq.bus.CCI" to 806000.0), current.recordingMetrics())
@@ -132,6 +140,7 @@ class SamplingDemandTest {
             val missing = requireNotNull(monitor().bus.first())
             assertTrue(requireNotNull(missing.nodes).hasPrimaryReading)
             assertEquals(rate, missing.nodes.dataRatePath)
+            assertEquals(8533L, dashboardMaxDataRate(nodes, missing))
             assertEquals(null, missing.dataRate)
             assertTrue(missing.history.values.single().isNaN())
             assertEquals(806000f, missing.clockHistories.getValue(Bus.ClockDomain.CCI).values.single(), 0f)

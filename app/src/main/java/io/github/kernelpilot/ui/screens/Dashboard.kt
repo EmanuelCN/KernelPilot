@@ -786,15 +786,17 @@ private fun InterconnectReadings(nodes: Bus.Nodes?, bus: BusSample?, ufs: List<U
     // Discovery defines the rows even when a sample temporarily lacks a reading.
     val rows = buildList {
         if (nodes?.hasPrimaryReading == true) {
-            val hasMax = !(nodes.isDvfsrc || (nodes.max == null && nodes.hardwareMax == null))
-            val max = if (!hasMax) null else bus?.maxKhz ?: if (nodes.isMif && nodes.hardwareMax == null) bus?.devfreqMax else nodes.hardwareMax
+            val max = bus?.maxKhz ?: if (nodes.isMif && nodes.hardwareMax == null) bus?.devfreqMax else nodes.hardwareMax
             val live = when {
                 nodes.dataRatePath != null -> bus?.dataRate?.let { stringResource(R.string.megatransfers_per_second, it) } ?: "—"
                 nodes.isBandwidth -> bus?.curKhz?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else -> Format.mhzFromKhz(bus?.curKhz, exact = true)
             }
             val maximum = when {
-                !hasMax -> null
+                nodes.dataRatePath != null -> dashboardMaxDataRate(nodes, bus)?.let {
+                    stringResource(R.string.megatransfers_per_second, it)
+                }
+                nodes.isDvfsrc || (nodes.max == null && nodes.hardwareMax == null) -> null
                 nodes.isBandwidth -> max?.let { stringResource(R.string.ddr_mbps, it) } ?: "—"
                 else -> Format.mhzFromKhz(max, exact = true)
             }

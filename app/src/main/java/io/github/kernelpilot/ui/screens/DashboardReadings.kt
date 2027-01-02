@@ -3,7 +3,9 @@ package io.github.kernelpilot.ui.screens
 import io.github.kernelpilot.core.io.KernelIo
 import io.github.kernelpilot.core.io.ReadIssue
 import io.github.kernelpilot.core.shell.RootState
+import io.github.kernelpilot.kernel.Bus
 import io.github.kernelpilot.kernel.KernelInfo
+import io.github.kernelpilot.monitor.BusSample
 import io.github.kernelpilot.monitor.CpuSample
 import io.github.kernelpilot.monitor.GpuSample
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +79,12 @@ internal fun resumeDashboardGpu(previous: GpuSample?, sample: GpuSample?): GpuSa
     return if (sample.freqKhz == null && sample.frequencyIssue == ReadIssue.IO) {
         sample.copy(freqKhz = previousClock, frequencyIssue = null)
     } else sample
+}
+
+internal fun dashboardMaxDataRate(nodes: Bus.Nodes, sample: BusSample?): Long? {
+    // A provider refresh can replace the table while the dashboard is open.
+    val source = sample?.nodes?.takeIf { it.dataRatePath == nodes.dataRatePath } ?: nodes
+    return source.maxDataRate?.takeIf { it >= (sample?.dataRate ?: 0L) }
 }
 
 /** Combined utilization across RAM and ZRAM when ZRAM is present; otherwise RAM alone. */

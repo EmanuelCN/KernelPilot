@@ -139,6 +139,41 @@ class ControlFollowUpTest {
         assertFalse(minimum.canApplyOnBoot)
     }
 
+    @Test fun mediaTekDdrMaximumUsesTheHardwareTableWithoutDevfreqOrWritableControls() = runTest {
+        kernel.file("/sys/kernel/thermal/dram_data_rate", "4266")
+            .file("/sys/kernel/helio-dvfsrc/dvfsrc_ddr_opp_table", "800000000 10667000000 8533000000 \n")
+        val nodes = requireNotNull(Bus.discover(kernel.io(direct = false)))
+        assertTrue(nodes.hasPrimaryReading)
+        assertEquals(10667L, nodes.maxDataRate)
+        assertEquals(null, nodes.hardwareMax)
+    }
+
+    @Test fun mediaTekDdrMaximumUsesTheDramColumnOfBothDetailedTables() = runTest {
+        val table = "/sys/bus/platform/devices/1c100000.dvfsrc:dvfsrc-helper/dvfsrc_opp_table"
+        val header = "NUM_VCORE_OPP : 4\nNUM_DDR_OPP : 2\nNUM_DVFSRC_OPP : 2\n\n"
+        kernel.file("/sys/kernel/thermal/dram_data_rate", "3200")
+            .file(table, header + "[0  ]:750000, 9600  Mbps [4800]\n[1  ]:650000, 3200  Mbps [1600]")
+        val io = kernel.io(direct = false)
+        assertEquals(9600L, Bus.discover(io)?.maxDataRate)
+        kernel.file(table, header + "[OPP0 ]: 750000   uv 8533000  kbps\n[OPP1 ]: 650000   uv 3200000  kbps")
+        assertEquals(8533L, Bus.discover(io)?.maxDataRate)
+    }
+
+    @Test fun mediaTekDdrMaximumIgnoresVotesAndInvalidOrInconsistentTables() = runTest {
+        val devfreq = "/sys/class/devfreq/mtk-dvfsrc-devfreq"
+        kernel.file("/sys/kernel/thermal/dram_data_rate", "4266")
+            .file("/sys/kernel/helio-dvfsrc/dvfsrc_ddr_opp_table", "6400000000 error")
+            .file("$devfreq/cur_freq", "7500000000")
+            .file("$devfreq/max_freq", "9000000000")
+            .file("$devfreq/available_frequencies", "800000000 3200000000")
+        val io = kernel.io(kernel.shell(root = false))
+        val nodes = requireNotNull(Bus.discover(io))
+        assertTrue(nodes.isDvfsrc)
+        assertEquals(null, nodes.maxDataRate)
+        kernel.file("$devfreq/available_frequencies", "800000000 3200000000 8533000000")
+        assertEquals(8533L, Bus.discover(io)?.maxDataRate)
+    }
+
     @Test fun mediaTekGkiUsesTelemetryAndItsOwnReleaseValue() = runTest {
         val dir = "/sys/bus/platform/devices/1c00f000.dvfsrc"
         val devfreq = "/sys/class/devfreq/mtk-dvfsrc-devfreq"
@@ -257,6 +292,7 @@ class ControlFollowUpTest {
         val io = kernel.io(kernel.shell(), direct = false)
         val repo = TunableRepository(io)
         val nodes = requireNotNull(Bus.discover(io))
+        assertEquals(2133L, nodes.maxDataRate)
         val clock = nodes.clocks.single()
         assertEquals(Bus.ClockDomain.CCI, clock.domain)
         assertEquals(806000L, clock.khz(kernel.read(clock.path)))

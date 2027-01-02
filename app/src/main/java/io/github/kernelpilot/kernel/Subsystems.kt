@@ -577,6 +577,7 @@ object Bus {
         val clocks: List<Clock> = emptyList(),
         val qualcomm: List<QualcommBus.Domain> = emptyList(),
         val fallbackCur: String? = null,
+        val maxDataRate: Long? = null, // MT/s, like dram_data_rate
     ) {
         val isMif: Boolean get() = name == "MIF"
         val isDramController: Boolean get() = name == "DRAM controller"
@@ -810,10 +811,42 @@ object Bus {
         return size?.takeIf { it in 4..256 && it % 4 == 0 }?.div(4)
     }
 
+    private const val dvfsrcDir = "/sys/kernel/helio-dvfsrc"
+    private const val ddrTable = "$dvfsrcDir/dvfsrc_ddr_opp_table"
+    private val dvfsrcDirs = listOf(dvfsrcDir, "/sys/devices/platform/*dvfsrc*/helio-dvfsrc",
+        "/sys/bus/platform/devices/*dvfsrc*")
+    private val kbpsOpp = Regex("""\[OPP\s*\d+\s*]:\s*\d+\s*uv\s+(\d+)\s+kbps""")
+    private val mbpsOpp = Regex("""\[\d+\s*]:\s*\d+,\s*(\d+)\s+Mbps\s+\[\d+]""")
+
+    // Both the compact DDR table and mtk-dvfsrc-devfreq OPPs export firmware
+    // dram_kbps * 1000. cur_freq and max_freq are requests, not hardware rates.
+    private fun maxDdrRate(raw: String?): Long? =
+        Parse.words(raw).map { it.toLongOrNull() ?: return null }.maxOrNull()?.div(1_000_000)
+
+    private fun maxOppRate(raw: String?): Long? = raw?.lineSequence()?.mapNotNull { line ->
+        val row = line.trim()
+        // The bracketed value after Mbps is the EMI rate.
+        mbpsOpp.matchEntire(row)?.groupValues?.get(1)?.toLongOrNull()
+            ?: kbpsOpp.matchEntire(row)?.groupValues?.get(1)?.toLongOrNull()?.div(1000)
+            ?: legacyOpp.matchEntire(row)?.groupValues?.get(2)?.toLongOrNull()?.div(1000)
+    }?.maxOrNull()
+
+    private suspend fun maxDataRate(io: KernelIo, current: Long, compact: String?, devfreq: String?): Long? {
+        fun Long?.valid() = this?.takeIf { it in current..30_000L }
+        maxDdrRate(compact).valid()?.let { return it }
+        maxDdrRate(devfreq).valid()?.let { return it }
+
+        // Older helpers and kernels without the /sys/kernel link expose the
+        // tables on the platform device. No writable floor control is required.
+        val paths = io.scan(dvfsrcDirs.flatMap { listOf("$it/dvfsrc_ddr_opp_table", "$it/dvfsrc_opp_table") })
+            .map { it.path }.filterNot { it == ddrTable }
+        return io.readMany(paths, bounded = true, classified = true).firstNotNullOfOrNull { (path, raw) ->
+            if (path.endsWith("/dvfsrc_ddr_opp_table")) maxDdrRate(raw).valid() else maxOppRate(raw).valid()
+        }
+    }
+
     private suspend fun oppFloor(io: KernelIo): TunableSpec? {
-        val dirs = listOf("/sys/kernel/helio-dvfsrc", "/sys/devices/platform/*dvfsrc*/helio-dvfsrc",
-            "/sys/bus/platform/devices/*dvfsrc*")
-        val candidates = io.scan(dirs.map { "$it/dvfsrc_req_ddr_opp" })
+        val candidates = io.scan(dvfsrcDirs.map { "$it/dvfsrc_req_ddr_opp" })
         for (node in candidates) {
             val path = node.path
             val dir = path.substringBeforeLast('/')
@@ -853,10 +886,11 @@ object Bus {
         }
 
         val standard = findNodes(io, devices)
-        val ratePath = if (standard == null || standard.isDvfsrc) {
+        val rate = if (standard == null || standard.isDvfsrc) {
             val readings = io.readMany(dramRatePaths)
-            dramRatePaths.firstOrNull { parseDataRate(readings[it]) != null }
+            dramRatePaths.firstNotNullOfOrNull { path -> parseDataRate(readings[path])?.let { path to it } }
         } else null
+        val ratePath = rate?.first
         val intDevs = devices.filter { intDevice.matches(it) || tensorIntFabric.matches(it) }
         val dsuDevs = devices.filter(dsuDevice::matches)
         val devfreqClockPaths = (intDevs + dsuDevs).distinct().flatMap { dev ->
@@ -876,9 +910,13 @@ object Bus {
         val cciPath = "/proc/cpufreq/MT_CPU_DVFS_CCI/cpufreq_freq"
         val nodes = standard ?: Nodes("DDR", ratePath, null, null, null, false)
         val values = io.readMany(
-            listOfNotNull(nodes.available, nodes.min, nodes.max, nodes.mifFloor, nodes.mifCeiling, nodes.fallbackCur) +
-                devfreqClockPaths + cciPath,
+            listOfNotNull(nodes.available, nodes.min, nodes.max, nodes.mifFloor, nodes.mifCeiling, nodes.fallbackCur,
+                ddrTable.takeIf { rate != null }) + devfreqClockPaths + cciPath,
         )
+        val maxRate = rate?.let { (_, current) ->
+            val devfreq = values[nodes.available].takeIf { nodes.name == "mtk-dvfsrc-devfreq" }
+            maxDataRate(io, current, values[ddrTable], devfreq)
+        }
         fun devfreqClock(domain: ClockDomain, dev: String, defaultUnit: FreqUnit): Clock? {
             val dir = "/sys/class/devfreq/$dev"
             val getFreq = "$dir/exynos_data/exynos_devfreq_get_freq"
@@ -926,8 +964,8 @@ object Bus {
         }
         val allClocks = (clocks + extraClocks).distinctBy { it.domain }
         if (nodes.cur == null && allClocks.isEmpty() && qualcomm.isEmpty()) return@batch null
-        nodes.copy(availableFrequencies = frequencyTable(values[nodes.available]), dataRatePath = ratePath, clocks = allClocks,
-            qualcomm = qualcomm,
+        nodes.copy(availableFrequencies = frequencyTable(values[nodes.available]), dataRatePath = ratePath,
+            maxDataRate = maxRate, clocks = allClocks, qualcomm = qualcomm,
             min = nodes.min?.takeIf { values[it]?.toLongOrNull() != null },
             max = nodes.max?.takeIf { values[it]?.toLongOrNull() != null },
             mifFloor = nodes.mifFloor?.takeIf { values[it]?.toLongOrNull() != null },
