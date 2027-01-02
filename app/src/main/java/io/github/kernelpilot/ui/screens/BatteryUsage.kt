@@ -796,13 +796,49 @@ internal fun BatterySessionsScreen(onSelected: () -> Unit) {
     val view = rememberBatteryView()
     val visit by BatterySelection.visit.collectAsStateWithLifecycle()
     val sessions = view?.sessions.orEmpty()
-    val dates = remember(sessions) {
+    var hideShort by rememberSaveable { mutableStateOf(true) }
+    val shortCount = remember(sessions, visit.session?.start) {
+        sessions.count { s ->
+            !s.ongoing && s.start != visit.session?.start &&
+                (s.end - s.start) < 60_000L && kotlin.math.abs(s.endLevel - s.startLevel) < 1f
+        }
+    }
+    val canHideShort = shortCount > 0 && shortCount < sessions.size
+    val shown = remember(sessions, hideShort, canHideShort, visit.session?.start) {
+        if (!hideShort || !canHideShort) sessions
+        else sessions.filter { s ->
+            s.ongoing || s.start == visit.session?.start ||
+                (s.end - s.start) >= 60_000L || kotlin.math.abs(s.endLevel - s.startLevel) >= 1f
+        }
+    }
+    val dates = remember(shown) {
         val format = localizedDate("yMMMd")
-        sessions.groupBy { format.format(Date(it.start)) }
+        shown.groupBy { format.format(Date(it.start)) }
     }
     LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
-        item("heading") { SubmenuHeading(stringResource(R.string.charging_history), bottomPadding = Space.xl) }
-        if (sessions.isEmpty()) item("empty") {
+        item("heading") {
+            SubmenuHeading(
+                stringResource(R.string.charging_history),
+                bottomPadding = if (canHideShort) Space.s else Space.xl,
+            )
+        }
+        if (canHideShort) item("short-filter") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(bottom = Space.m)) {
+                FilterChip(
+                    selected = hideShort,
+                    onClick = { hideShort = !hideShort },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (hideShort) R.string.battery_hide_short_sessions else R.string.battery_show_all_sessions,
+                                shortCount,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+        if (shown.isEmpty()) item("empty") {
             BatteryListMessage(historyStatus(view) ?: stringResource(R.string.battery_sessions_empty))
         }
         dates.entries.forEachIndexed { index, (date, group) ->
