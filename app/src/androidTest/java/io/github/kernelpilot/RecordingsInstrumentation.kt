@@ -143,6 +143,7 @@ class RecordingsInstrumentation : Instrumentation() {
             check(summary.frames.averageFps == 60.0 && summary.frames.count == 120L)
             check(summary.frames.minFps == 59 && summary.frames.maxFps == 61)
             check(summary.frames.low1?.let { abs(it - 60.0) < .001 } == true && summary.frames.low01 == null)
+            check(summary.frames.low1Fps?.let { abs(it - 60.0) < .001 } == true && summary.frames.low01Fps == null)
             check(summary.power.joules == 6.0 && summary.energyPerFrameMj == 50.0)
             check(summary.averages["temp.cpu"] == 42.5 && summary.peaks["temp.battery"] == 29.0)
             val plots = recovered.details(summary, 0, 2000)
@@ -151,6 +152,31 @@ class RecordingsInstrumentation : Instrumentation() {
             recovered.delete(first)
             check(recovered.history().single().id == unfinished)
             check(recovered.distribution(first).counts.sum() == 0L)
+
+            // Verify 1% low averages the slowest 1% of intervals and never exceeds average FPS even when <1% stutter.
+            val stuttered = recovered.begin(app, 44, "Fixture", 10, 20)
+            val stutteredFrames = ArrayList<RecordedFrame>(201)
+            var t = 0L
+            val frameStep = SECOND_NS / 120
+            for (i in 0 until 201) {
+                val dt = when (i) {
+                    0 -> null
+                    100 -> 250_000_000L
+                    else -> frameStep
+                }
+                if (dt != null) t += dt
+                stutteredFrames += RecordedFrame(t, dt)
+            }
+            val stutterDuration = t + frameStep
+            recovered.append(stuttered, listOf(FrameBatch(FrameSegment(0, stutterDuration), stutteredFrames)), "Fixture", emptyList())
+            recovered.finish(stuttered, stutterDuration, RecordingEnd.SAVED, "Fixture")
+            val stutterSummary = recovered.history().first { it.id == stuttered }
+            val avg = checkNotNull(stutterSummary.frames.averageFps)
+            val low1 = checkNotNull(stutterSummary.frames.low1)
+            // P99 stays at ~8.33ms (~120 FPS > avg), while true 1% low (slowest 2 of 200 intervals) is ~7.7 FPS < avg.
+            check(stutterSummary.frames.p99Ms!! < 9.0 && low1 < avg && low1 < 15.0) {
+                "Expected low1 < avg < 120, got avg=$avg low1=$low1 p99Ms=${stutterSummary.frames.p99Ms}"
+            }
         }
     }
 }

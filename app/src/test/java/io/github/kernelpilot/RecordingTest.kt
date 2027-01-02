@@ -250,12 +250,40 @@ class RecordingTest {
         assertEquals(98L, percentileIndex(100, .99, 100))
         assertEquals(null, percentileIndex(999, .999, 1000))
         assertEquals(998L, percentileIndex(1000, .999, 1000))
+        assertEquals(null, lowSampleCount(99, .01, 100))
+        assertEquals(1L, lowSampleCount(100, .01, 100))
+        assertEquals(282L, lowSampleCount(28164, .01, 100))
+        assertEquals(null, lowSampleCount(999, .001, 1000))
+        assertEquals(1L, lowSampleCount(1000, .001, 1000))
+        assertEquals(29L, lowSampleCount(28164, .001, 1000))
         assertEquals(60.0, FrameStats(count = 90, measuredNs = 1_500_000_000L).averageFps!!, 0.0001)
         val stats = FrameStats(p50Ms = 10.0, p95Ms = 30.0, p99Ms = 40.0, p999Ms = 80.0)
         assertEquals(25.0, stats.low1!!, 0.0001)
         assertEquals(12.5, stats.low01!!, 0.0001)
         assertEquals(20.0, stats.spreadMs!!, 0.0001)
         assertNull(FrameStats().averageFps)
+
+        // When <1% of frames stutter on a 120Hz lock, P99 stays at 8.33ms (120 FPS) while
+        // average FPS drops below 120; low1/low01 use the slowest-interval average and never exceed averageFps.
+        val stuttered = FrameStats(
+            count = 28269,
+            measuredNs = 238_500_000_000L,
+            p99Ms = 8.33,
+            p999Ms = 25.0,
+            low1Fps = 51.9,
+            low01Fps = 10.1,
+        )
+        assertEquals(51.9, stuttered.low1!!, 0.0001)
+        assertEquals(10.1, stuttered.low01!!, 0.0001)
+        assertTrue(stuttered.low01!! <= stuttered.low1!! && stuttered.low1!! <= stuttered.averageFps!!)
+
+        // Legacy summaries without low1Fps and zero-stutter boundary runs still uphold low01 <= low1 <= averageFps.
+        val legacy = FrameStats(count = 28269, measuredNs = 238_500_000_000L, p99Ms = 8.33, p999Ms = 8.33)
+        assertEquals(legacy.averageFps!!, legacy.low1!!, 0.0001)
+        assertEquals(legacy.low1!!, legacy.low01!!, 0.0001)
+        val boundaryLock = FrameStats(count = 240, measuredNs = 2_008_000_000L, low1Fps = 120.0, low01Fps = 120.0)
+        assertEquals(boundaryLock.averageFps!!, boundaryLock.low1!!, 0.0001)
+        assertEquals(boundaryLock.low1!!, boundaryLock.low01!!, 0.0001)
     }
 
     @Test fun frameTimelineIsolatesDroppedFramesAlignsBoundariesAndKeepsSurfaceViewSticky() {

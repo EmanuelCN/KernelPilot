@@ -46,15 +46,22 @@ internal data class FrameStats(
     val longFrames: Long? = null,
     val longFrameMs: Double? = null,
     val longestMs: Double? = null,
+    val low1Fps: Double? = null,
+    val low01Fps: Double? = null,
 ) {
     val averageFps get() = if (measuredNs > 0) count.toDouble() * SECOND_NS / measuredNs else null
-    val low1 get() = p99Ms?.let { 1000 / it }
-    val low01 get() = p999Ms?.let { 1000 / it }
+    val low1 get() = (low1Fps ?: p99Ms?.let { 1000 / it })?.let { rate -> averageFps?.let { minOf(rate, it) } ?: rate }
+    val low01 get() = (low01Fps ?: p999Ms?.let { 1000 / it })?.let { rate ->
+        (low1 ?: averageFps)?.let { minOf(rate, it) } ?: rate
+    }
     val spreadMs get() = if (p95Ms != null && p50Ms != null) p95Ms - p50Ms else null
 }
 
 internal fun percentileIndex(size: Long, percentile: Double, minimum: Long): Long? =
     if (size >= minimum && size > 0) (ceil(size * percentile).toLong() - 1).coerceIn(0, size - 1) else null
+
+internal fun lowSampleCount(size: Long, fraction: Double, minimum: Long): Long? =
+    if (size >= minimum && size > 0) ceil(size * fraction).toLong().coerceIn(1, size) else null
 
 @Serializable
 internal data class PowerStats(

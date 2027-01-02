@@ -325,7 +325,7 @@ private fun RecordingHistoryCard(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                 RecordingMetric("Average FPS", recordingNumber(session.frames.averageFps), Modifier.weight(1f))
-                if (!latest) RecordingMetric("1% low (P99)", recordingNumber(session.frames.low1), Modifier.weight(1f))
+                if (!latest) RecordingMetric("1% low", recordingNumber(session.frames.low1), Modifier.weight(1f))
                 RecordingMetric("Average power", recordingMeasure(session.power.averageWatts, "W", 2), Modifier.weight(1f))
             }
         }
@@ -361,7 +361,7 @@ private fun RecordingActions(canCompare: Boolean, onCompare: () -> Unit, onDelet
 }
 
 private enum class RecordingOrder(val label: String) {
-    NEWEST("Newest"), LONGEST("Longest"), FPS("Highest FPS"), LOWS("Best 1% low (P99)");
+    NEWEST("Newest"), LONGEST("Longest"), FPS("Highest FPS"), LOWS("Best 1% low");
 
     fun apply(values: List<RecordingSummary>) = when (this) {
         NEWEST -> values.sortedByDescending { it.createdAt }

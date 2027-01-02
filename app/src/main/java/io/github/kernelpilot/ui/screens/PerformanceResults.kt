@@ -210,12 +210,12 @@ private fun SessionMetrics(session: RecordingSummary, data: Map<String, Series>?
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            RecordingMetric("1% low (P99)", recordingNumber(frames.low1), Modifier.weight(1f))
-            RecordingMetric("0.1% low (P99.9)", recordingNumber(frames.low01), Modifier.weight(1f))
+            RecordingMetric("1% low", recordingNumber(frames.low1), Modifier.weight(1f))
+            RecordingMetric("0.1% low", recordingNumber(frames.low01), Modifier.weight(1f))
             RecordingMetric("Min / max FPS", frames.minFps?.let { "$it / ${frames.maxFps}" } ?: "—", Modifier.weight(1f))
         }
         if (frames.low1 != null || frames.low01 != null) {
-            Text("FPS lows are the inverse of the frame-time percentiles.", style = MaterialTheme.typography.labelSmall)
+            Text("FPS lows are the average rate of the slowest 1% and 0.1% of frame intervals.", style = MaterialTheme.typography.labelSmall)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             val coverage = if (session.durationNs > 0) " · ${(100.0 * frames.measuredNs / session.durationNs).toInt()}% coverage" else ""
@@ -502,8 +502,8 @@ internal fun PerformanceComparisonScreen(first: Long, second: Long) {
                 AnalysisPanel("Frame performance") {
                     ReadingRow("", "First", "Second", header = true)
                     ReadingRow("Average FPS", recordingNumber(a.frames.averageFps), recordingNumber(b.frames.averageFps))
-                    ReadingRow("1% low (P99)", recordingNumber(a.frames.low1), recordingNumber(b.frames.low1))
-                    ReadingRow("0.1% low (P99.9)", recordingNumber(a.frames.low01), recordingNumber(b.frames.low01))
+                    ReadingRow("1% low", recordingNumber(a.frames.low1), recordingNumber(b.frames.low1))
+                    ReadingRow("0.1% low", recordingNumber(a.frames.low01), recordingNumber(b.frames.low01))
                     ReadingRow("Frame-time spread", frameTimeSpread(a.frames.spreadMs), frameTimeSpread(b.frames.spreadMs))
                     ReadingRow("Longest interval", recordingMeasure(a.frames.longestMs, "ms"), recordingMeasure(b.frames.longestMs, "ms"))
                 }

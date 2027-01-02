@@ -16,7 +16,7 @@ internal data class TelemetryPoint(val timeNs: Long, val values: Map<String, Dou
 
 internal class RecordingStore(
     context: Context, name: String = "performance_recordings.db",
-) : SQLiteOpenHelper(context, name, null, 1) {
+) : SQLiteOpenHelper(context, name, null, 2) {
     private val changeCounter = MutableStateFlow(0L)
     val changes = changeCounter.asStateFlow()
     private val db: SQLiteDatabase by lazy {
@@ -38,7 +38,28 @@ internal class RecordingStore(
         db.execSQL("CREATE TABLE telemetry (session INTEGER REFERENCES sessions ON DELETE CASCADE, t INTEGER, metrics TEXT NOT NULL, PRIMARY KEY(session,t)) WITHOUT ROWID")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.transaction {
+                val rows = rawQuery("SELECT id,summary FROM sessions WHERE active=0", null).use { cursor ->
+                    buildList { while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getString(1)) }
+                }
+                for ((id, json) in rows) {
+                    val summary = runCatching { AppJson.decodeFromString<RecordingSummary>(json) }.getOrNull() ?: continue
+                    val intervals = rawQuery("SELECT COUNT(dt) FROM frames WHERE session=?", args(id)).use {
+                        it.moveToFirst(); it.getLong(0)
+                    }
+                    val updated = summary.copy(frames = summary.frames.copy(
+                        low1Fps = lowFps(this, id, intervals, 0.01, 100),
+                        low01Fps = lowFps(this, id, intervals, 0.001, 1000),
+                    ))
+                    execSQL("UPDATE sessions SET summary=? WHERE id=?", arrayOf<Any>(
+                        AppJson.encodeToString(RecordingSummary.serializer(), updated), id,
+                    ))
+                }
+            }
+        }
+    }
 
     fun begin(
         target: RecordingTarget, created: Long, device: String, monotonicNs: Long, bootNs: Long,
@@ -245,6 +266,8 @@ internal class RecordingStore(
         val frameStats = FrameStats(
             frames, covered, minFps, maxFps, median, percentile(0.95, 20), percentile(0.99, 100), percentile(0.999, 1000),
             long?.first, long?.second?.toDouble()?.div(MILLI_NS), percentile(1.0),
+            low1Fps = lowFps(database, id, intervals, 0.01, 100),
+            low01Fps = lowFps(database, id, intervals, 0.001, 1000),
         )
         val integration = PowerIntegration()
         var batteryStart: Pair<Long, Double>? = null
@@ -311,6 +334,15 @@ internal class RecordingStore(
             val known = span && coverage.getLong(0) <= start && coverage.getLong(1) >= end
             accept(start + SECOND_NS / 2, if (!known) null else if (frames && presents.getLong(0) == bin) presents.getInt(1) else 0)
         }
+    }
+
+    private fun lowFps(database: SQLiteDatabase, id: Long, intervals: Long, fraction: Double, min: Long): Double? {
+        val sample = lowSampleCount(intervals, fraction, min) ?: return null
+        val totalNs = database.rawQuery(
+            "SELECT SUM(dt) FROM (SELECT dt FROM frames WHERE session=? AND dt IS NOT NULL ORDER BY dt DESC LIMIT ?)",
+            args(id, sample),
+        ).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L }
+        return if (totalNs > 0) sample.toDouble() * SECOND_NS / totalNs else null
     }
 
     private fun args(vararg numbers: Long) = numbers.map(Long::toString).toTypedArray()
