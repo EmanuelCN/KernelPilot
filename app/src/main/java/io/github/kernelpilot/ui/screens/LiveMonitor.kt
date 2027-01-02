@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -790,20 +791,31 @@ private fun MonitorPlotPanel(anchor: String? = null, content: @Composable Column
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
             color = searchCardColor(colors.surfaceContainer),
-            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.44f)),
         ) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(Space.xxs), content = content)
+            Column(Modifier.padding(horizontal = Space.m, vertical = Space.s),
+                verticalArrangement = Arrangement.spacedBy(Space.xs), content = content)
         }
     }
 }
 
 @Composable
-private fun MonitorPlotHeading(title: String, highlight: String) {
+private fun MonitorPlotHeading(title: String, highlight: String, accentColor: Color = Color.Unspecified, dotColor: Color? = null) {
     val style = MaterialTheme.typography.titleSmallEmphasized
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(title, Modifier.semantics { heading() }, style = style)
-        Text(highlight, style = style.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
+    val resolvedAccent = if (accentColor == Color.Unspecified) MaterialTheme.colorScheme.primary else accentColor
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            if (dotColor != null) Box(Modifier.size(6.dp).background(dotColor, CircleShape))
+            Text(title, Modifier.semantics { heading() }, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(highlight, style = style.copy(fontFeatureSettings = "tnum"), color = resolvedAccent)
     }
 }
 
@@ -842,6 +854,19 @@ private fun MetricChartCard(
 }
 
 @Composable
+private fun monitorClusterColor(cluster: String?): Color {
+    val colors = MaterialTheme.colorScheme
+    val ext = AppTheme.ext
+    val lower = cluster.orEmpty().lowercase(java.util.Locale.US)
+    return when {
+        "prime" in lower -> ext.chartAlternate
+        "big" in lower || "mid" in lower || "perf" in lower -> colors.primary
+        "little" in lower || "small" in lower || "eff" in lower -> colors.secondary
+        else -> ext.chartLine
+    }
+}
+
+@Composable
 private fun CompactUtilizationPlot(
     title: String,
     utilization: String,
@@ -849,19 +874,20 @@ private fun CompactUtilizationPlot(
     history: Series,
     window: Long,
     cluster: String? = null,
-    plotHeight: Dp = 69.dp,
+    plotHeight: Dp = 66.dp,
     anchor: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
+    val seriesColor = if (cluster != null) monitorClusterColor(cluster) else AppTheme.ext.chartLine
     val extraPlotHeight = 48.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
     MonitorPlotPanel(anchor) {
-        MonitorPlotHeading(title, utilization)
+        MonitorPlotHeading(title, utilization, accentColor = seriesColor, dotColor = if (cluster != null) seriesColor else null)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(frequency, style = type.labelLarge.copy(fontFeatureSettings = "tnum"), color = colors.onSurfaceVariant)
             cluster?.let { Text(it, style = type.labelMedium, color = colors.onSurfaceVariant) }
         }
-        LineChart(title, listOf(line(stringResource(R.string.usage)) { history }), ChartUnit.PERCENT, window,
+        LineChart(title, listOf(ChartLine(stringResource(R.string.usage), seriesColor) { history }), ChartUnit.PERCENT, window,
             Modifier.fillMaxWidth().height(plotHeight + extraPlotHeight), compact = true,
             showSummary = false, sampleAnimationMs = 160)
     }
@@ -948,8 +974,19 @@ private fun CpuGpuTab(compact: Boolean, onToggleCompact: () -> Unit) {
             Modifier.fillMaxWidth().padding(start = Space.gutter + Space.xs, end = Space.gutter, top = Space.xxs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(if (compact) R.string.chart_utilization_history else R.string.monitor_utilization),
-                Modifier.weight(1f).searchAnchor("cpu_monitor").semantics { heading() }, style = MaterialTheme.typography.titleSmallEmphasized)
+            Column(Modifier.weight(1f).searchAnchor("cpu_monitor")) {
+                Text(stringResource(if (compact) R.string.chart_utilization_history else R.string.monitor_utilization),
+                    Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmallEmphasized)
+                if (compact) {
+                    val windowSec = (window / 1000L).coerceAtLeast(1L)
+                    val windowLabel = if (windowSec >= 120L && windowSec % 60L == 0L) "${windowSec / 60L}m" else "${windowSec}s"
+                    Text(
+                        stringResource(R.string.chart_compact_scale_window, windowLabel),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             CompactModeButton(compact, stringResource(if (compact) R.string.chart_show_detailed else R.string.chart_show_compact),
                 onClick = onToggleCompact)
         }
@@ -1105,8 +1142,9 @@ private fun MemoryMonitorTab() {
                     add(GraphDetail(stringResource(R.string.zram_compression_algorithm), algorithms))
                 }
             }
+            val swapColor = if (device.kind == SwapKind.ZRAM) AppTheme.ext.chartAlternate else AppTheme.ext.chartLine
             MetricChartCard(stringResource(label), Format.percent(device.usedKb * 100f / device.totalKb),
-                listOf(line(usedLabel) { device.history }), ChartUnit.PERCENT, window, details, plotHeight = plotHeight, anchor = device.kind.name)
+                listOf(ChartLine(usedLabel, swapColor) { device.history }), ChartUnit.PERCENT, window, details, plotHeight = plotHeight, anchor = device.kind.name)
         }
         if (hasZswap) item("zswap", contentType = if (cache?.poolBytes != null) "metric_chart" else "notice") {
             val title = stringResource(R.string.zswap_cache_title)

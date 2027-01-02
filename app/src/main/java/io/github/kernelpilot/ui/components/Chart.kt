@@ -256,24 +256,25 @@ internal fun LineChart(
                     }
 
                     val labelHeight = measurer.measure("0", labelStyle).size.height
-                    val bottom = labelHeight * 1.5f + 4.dp.toPx()
-                    val top = labelHeight / 2f + 2.dp.toPx()
+                    val bottom = if (compact) 3.dp.toPx() else labelHeight * 1.5f + 4.dp.toPx()
+                    val top = if (compact) 3.dp.toPx() else labelHeight / 2f + 2.dp.toPx()
                     val h = size.height - bottom - top
                     if (h <= 0) return@drawWithCache onDrawBehind {}
                     val budgetLabels = if (frameTimeBudgets) {
                         ChartMath.frameBudgetLabels(axis, (axis.max - axis.min) * (labelHeight + 2.dp.toPx()) / h)
                     } else null
                     val yLabels = axis.ticks.mapIndexed { index, tick ->
-                        val labeled = budgetLabels?.contains(tick) ?: (!compact || index % 2 == 0 || index == axis.ticks.lastIndex)
+                        val simplifiedPercent = unit == ChartUnit.PERCENT && axis.ticks.size == 5 && index % 2 != 0
+                        val labeled = !compact && !simplifiedPercent && (budgetLabels?.contains(tick) ?: true)
                         val label = if (labeled) measurer.measure(ChartMath.label(axis, tick), labelStyle) else null
                         tick to label
                     }
                     val clockStyle = labelStyle.copy(color = frequencyLine?.color ?: labelStyle.color)
-                    val clockLabels = clockAxis?.let { freq ->
+                    val clockLabels = if (compact) emptyList() else clockAxis?.let { freq ->
                         freq.ticks.map { it to measurer.measure(ChartMath.label(freq, it), clockStyle) }
                     }.orEmpty()
-                    val left = (yLabels.maxOfOrNull { it.second?.size?.width ?: 0 } ?: 0) + 6.dp.toPx()
-                    val rightGutter = (clockLabels.maxOfOrNull { it.second.size.width } ?: 0) + 4.dp.toPx()
+                    val left = if (compact) 2.dp.toPx() else (yLabels.maxOfOrNull { it.second?.size?.width ?: 0 } ?: 0) + 6.dp.toPx()
+                    val rightGutter = if (compact) 3.dp.toPx() else (clockLabels.maxOfOrNull { it.second.size.width } ?: 0) + 4.dp.toPx()
                     val w = size.width - left - rightGutter
                     if (w <= 0) return@drawWithCache onDrawBehind {}
                     inspectionBounds[0] = left
@@ -288,15 +289,35 @@ internal fun LineChart(
 
                     // Axes stay fixed while the cached paths move through the time window.
                     fun DrawScope.drawAxes() {
-                        val minorGrid = ext.chartGrid.copy(alpha = ext.chartGrid.alpha * 0.55f)
+                        val minorGrid = ext.chartGrid.copy(alpha = ext.chartGrid.alpha * 0.45f)
                         if (compact) {
-                            val center = left + w / 2f
-                            drawLine(minorGrid, Offset(center, top), Offset(center, top + h), strokeWidth = 1.dp.toPx())
+                            val midY = top + h / 2f
+                            drawLine(
+                                minorGrid,
+                                Offset(left, midY),
+                                Offset(left + w, midY),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+                            )
+                            drawLine(
+                                minorGrid,
+                                Offset(left, top + h),
+                                Offset(left + w, top + h),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                            return
                         }
-                        yLabels.forEach { (v, label) ->
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                        yLabels.forEachIndexed { index, (v, label) ->
+                            if (label == null && unit == ChartUnit.PERCENT && axis.ticks.size == 5) return@forEachIndexed
                             val yy = y(v, axis)
-                            drawLine(if (label == null) minorGrid else ext.chartGrid,
-                                Offset(left, yy), Offset(left + w, yy), strokeWidth = 1.dp.toPx())
+                            drawLine(
+                                if (label == null) minorGrid else ext.chartGrid.copy(alpha = ext.chartGrid.alpha * 0.5f),
+                                Offset(left, yy),
+                                Offset(left + w, yy),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = if (index == 0) null else dash,
+                            )
                             if (label != null) {
                                 drawText(label, topLeft = Offset(left - label.size.width - 4.dp.toPx(), yy - label.size.height / 2f))
                             }
@@ -305,7 +326,6 @@ internal fun LineChart(
                             drawText(label, topLeft = Offset(left + w + 3.dp.toPx(), y(v, clockAxis) - label.size.height / 2f))
                         }
                         timeLabels(width, from.takeIf { elapsedRange != null }).forEach { (frac, label) ->
-                            if (compact && frac == 0.5f) return@forEach
                             val m = measurer.measure(label, labelStyle)
                             val xx = left + w * frac
                             if (m.size.width <= w / 2f) {
