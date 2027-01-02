@@ -273,13 +273,20 @@ fun AppSwitch(
             }
         },
         colors = SwitchDefaults.colors(
-            checkedTrackColor = colors.onSurface,
-            checkedThumbColor = colors.surface,
-            checkedIconColor = colors.onSurface,
-            uncheckedTrackColor = colors.surfaceContainerLow,
+            checkedTrackColor = colors.primary,
+            checkedThumbColor = colors.onPrimary,
+            checkedIconColor = colors.primary,
+            uncheckedTrackColor = colors.surfaceContainerHighest,
             uncheckedThumbColor = colors.outline,
             uncheckedBorderColor = colors.outline,
-            uncheckedIconColor = colors.surface,
+            uncheckedIconColor = colors.surfaceContainerHighest,
+            disabledCheckedTrackColor = colors.onSurface.copy(alpha = 0.14f),
+            disabledCheckedThumbColor = colors.surface,
+            disabledCheckedIconColor = colors.onSurface.copy(alpha = 0.38f),
+            disabledUncheckedTrackColor = colors.surfaceContainerLow,
+            disabledUncheckedThumbColor = colors.onSurface.copy(alpha = 0.34f),
+            disabledUncheckedBorderColor = colors.onSurface.copy(alpha = 0.2f),
+            disabledUncheckedIconColor = colors.surfaceContainerLow,
         ),
     )
 }
@@ -289,9 +296,13 @@ fun SwitchSegment(
     index: Int, count: Int, headline: String, checked: Boolean, onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier, supporting: String? = null, enabled: Boolean = true, horizontalPadding: Dp = Space.gutter,
 ) {
-    Segment(index, count, headline, modifier = modifier, supporting = supporting,
-        enabled = enabled, onClick = { onChange(!checked) }, horizontalPadding = horizontalPadding,
-        trailing = { AppSwitch(checked = checked, onCheckedChange = null, enabled = enabled) })
+    // Keep the card and its explanation readable when unavailable; only disable the toggle action.
+    Segment(
+        index, count, headline, modifier = modifier, supporting = supporting,
+        enabled = true, onClick = if (enabled) ({ onChange(!checked) }) else null,
+        horizontalPadding = horizontalPadding,
+        trailing = { AppSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
+    )
 }
 
 /** Tunable row: value as supporting text, apply-on-boot as a shape-morphing toggle. */
@@ -321,10 +332,14 @@ fun TunableSegment(
     Segment(
         index, count, title,
         supportingContent = {
-            ResolvedText(supporting, pending && t.raw == null)
+            ResolvedText(
+                supporting,
+                pending && t.raw == null,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            )
         },
-        enabled = enabled,
-        onClick = onClick,
+        enabled = true,
+        onClick = if (enabled) onClick else null,
         trailing = {
             when {
                 progress != null -> androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -350,8 +365,18 @@ fun TunableSegment(
 @Composable
 fun BootToggle(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val label = stringResource(R.string.apply_on_boot)
+    val colors = MaterialTheme.colorScheme
     FilledTonalIconToggleButton(
-        checked = checked, onCheckedChange = onChange, enabled = enabled, shapes = IconButtonDefaults.toggleableShapes(),
+        checked = checked,
+        onCheckedChange = onChange,
+        enabled = enabled,
+        shapes = IconButtonDefaults.toggleableShapes(),
+        colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+            containerColor = colors.surfaceContainerHigh,
+            contentColor = colors.onSurfaceVariant,
+            checkedContainerColor = colors.primaryContainer,
+            checkedContentColor = colors.onPrimaryContainer,
+        ),
         modifier = Modifier.semantics { contentDescription = label },
     ) { Icon(Icons.Rounded.RestartAlt, contentDescription = null) }
 }

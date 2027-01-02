@@ -61,8 +61,13 @@ internal fun AccentSelection(selected: Accent, dynamic: Boolean, onSelect: (Acce
                 LauncherIcon(44.dp)
             }
             val accents = Accent.entries
+            val swatchAlpha = animateFloatAsState(
+                targetValue = if (dynamic) 0.42f else 1f,
+                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                label = "Accent swatch availability",
+            )
             FlexBox(
-                Modifier.fillMaxWidth().selectableGroup(),
+                Modifier.fillMaxWidth().selectableGroup().graphicsLayer { alpha = swatchAlpha.value },
                 config = {
                     val width = constraints.maxWidth.toDp()
                     val capacity = ((width + Space.xxs) / (SwatchTarget + Space.xxs)).toInt().coerceIn(1, 6)

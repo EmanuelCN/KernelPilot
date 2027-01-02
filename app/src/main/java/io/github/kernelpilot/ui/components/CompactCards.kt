@@ -61,7 +61,7 @@ internal fun CompactCards(
 @Composable
 internal fun CompactMetricCard(title: String, value: String, detail: String? = null, uniform: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = searchCardColor(colors.surfaceContainer)) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = searchCardColor(colors.surfaceContainer)) {
         Column(Modifier.padding(horizontal = Space.m, vertical = Space.s)) {
             val overflow = if (uniform) TextOverflow.Ellipsis else TextOverflow.Clip
             Text(title, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
