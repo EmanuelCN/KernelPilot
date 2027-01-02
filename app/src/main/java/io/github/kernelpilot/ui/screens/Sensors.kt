@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -43,6 +44,7 @@ import io.github.kernelpilot.ui.components.EmptyState
 import io.github.kernelpilot.ui.components.FilterMenu
 import io.github.kernelpilot.ui.components.Loading
 import io.github.kernelpilot.ui.components.ResultTransition
+import io.github.kernelpilot.ui.theme.AppTheme
 import io.github.kernelpilot.ui.theme.Space
 import io.github.kernelpilot.ui.nav.LocalSearchLanding
 import io.github.kernelpilot.ui.search.RevealSearchPosition
@@ -50,7 +52,36 @@ import io.github.kernelpilot.ui.search.SearchAnchoredCard
 import io.github.kernelpilot.ui.search.searchCardColor
 import kotlinx.coroutines.flow.first
 
-private data class SensorView(val compact: Boolean, val category: Thermal.Category?, val order: TemperatureOrder)
+private sealed interface SensorFilter {
+    data object All : SensorFilter
+    data class Category(val category: Thermal.Category) : SensorFilter
+    data object Unavailable : SensorFilter
+
+    companion object {
+        val Saver = Saver<SensorFilter, String>(
+            save = {
+                when (it) {
+                    All -> "all"
+                    Unavailable -> "unavailable"
+                    is Category -> "cat:${it.category.name}"
+                }
+            },
+            restore = {
+                when {
+                    it == "unavailable" -> Unavailable
+                    it.startsWith("cat:") -> Thermal.Category.entries
+                        .firstOrNull { category -> category.name == it.removePrefix("cat:") }
+                        ?.let(::Category) ?: All
+                    else -> All
+                }
+            },
+        )
+    }
+}
+
+private fun ThermalReading.isUnavailable(): Boolean = celsius == null && raw == null
+
+private data class SensorView(val compact: Boolean, val filter: SensorFilter, val order: TemperatureOrder)
 
 @Composable
 internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: () -> Unit) {
@@ -65,17 +96,28 @@ internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: 
         EmptyState(Icons.Rounded.Thermostat, stringResource(R.string.no_thermal), Modifier.fillMaxSize())
         return
     }
-    var category by rememberSaveable { mutableStateOf<Thermal.Category?>(null) }
-    var order by rememberSaveable { mutableStateOf(TemperatureOrder.DEFAULT) }
-    val list = rememberLazyGridState()
     val target = LocalSearchLanding.current?.anchor?.toIntOrNull()
     val byId = remember(readings) { readings.associateBy { it.zone.index } }
-    val zones = remember(readings) { readings.map { it.zone } }
-    val categories = remember(zones) {
-        val present = zones.mapTo(HashSet()) { it.category }
-        listOf(null) + Thermal.Category.entries.filter { it in present }
+    val initialFilter = remember(target) {
+        if (target != null && byId[target]?.isUnavailable() == true) SensorFilter.Unavailable else SensorFilter.All
     }
-    var appliedFilter by remember { mutableStateOf(category to order) }
+    var filter by rememberSaveable(stateSaver = SensorFilter.Saver) { mutableStateOf(initialFilter) }
+    var order by rememberSaveable { mutableStateOf(TemperatureOrder.DEFAULT) }
+    val list = rememberLazyGridState()
+    val availableCategories = remember(readings) {
+        readings.filterNot(ThermalReading::isUnavailable).mapTo(HashSet()) { it.zone.category }
+    }
+    val hasUnavailable = remember(readings) { readings.any(ThermalReading::isUnavailable) }
+    val filters = remember(availableCategories, hasUnavailable, filter) {
+        buildList<SensorFilter> {
+            add(SensorFilter.All)
+            Thermal.Category.entries
+                .filter { it in availableCategories || (filter as? SensorFilter.Category)?.category == it }
+                .forEach { add(SensorFilter.Category(it)) }
+            if (hasUnavailable || filter == SensorFilter.Unavailable) add(SensorFilter.Unavailable)
+        }
+    }
+    var appliedFilter by remember { mutableStateOf(filter to order) }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.xxs),
@@ -84,20 +126,26 @@ internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: 
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.s),
                 verticalArrangement = Arrangement.spacedBy(Space.xxs),
             ) {
-                FilterMenu(Icons.Rounded.FilterList, category.label(), categories, category, { it.label() }) { category = it }
+                FilterMenu(Icons.Rounded.FilterList, filter.label(), filters, filter, { it.label() }) { filter = it }
                 FilterMenu(Icons.AutoMirrored.Rounded.Sort, order.label(), TemperatureOrder.entries, order, { it.label() }) { order = it }
             }
             CompactModeButton(compact, stringResource(if (compact) R.string.sensor_show_list else R.string.sensor_show_grid),
                 onClick = onToggleCompact)
         }
-        ResultTransition(SensorView(compact, category, order), Modifier.weight(1f)) { view, _ ->
-            val (grid, filter, sort) = view
-            val filtered = remember(readings, filter) {
-                if (filter == null) readings else readings.filter { it.zone.category == filter }
+        ResultTransition(SensorView(compact, filter, order), Modifier.weight(1f)) { view, _ ->
+            val (grid, activeFilter, sort) = view
+            val filtered = remember(readings, activeFilter) {
+                when (activeFilter) {
+                    SensorFilter.All -> readings.filterNot(ThermalReading::isUnavailable)
+                    is SensorFilter.Category -> readings.filter {
+                        !it.isUnavailable() && it.zone.category == activeFilter.category
+                    }
+                    SensorFilter.Unavailable -> readings.filter(ThermalReading::isUnavailable)
+                }
             }
             val ranked = remember(filtered, sort) { sort.readings(filtered).map { it.zone.index } }
-            var shown by remember(filter, sort) { mutableStateOf(ranked) }
-            val requestedFilter = filter to sort
+            var shown by remember(activeFilter, sort) { mutableStateOf(ranked) }
+            val requestedFilter = activeFilter to sort
             LaunchedEffect(requestedFilter) {
                 if (appliedFilter != requestedFilter) {
                     list.requestScrollToItem(0)
@@ -112,10 +160,14 @@ internal fun ThermalTab(fahrenheit: Boolean, compact: Boolean, onToggleCompact: 
                 }
             }
             if (target != null) RevealSearchPosition(shown.indexOf(target)) { list.scrollToItem(it) }
-            CompactCards(grid, list) {
-                itemsIndexed(shown, key = { _, id -> id }) { index, id ->
-                    byId[id]?.let {
-                        SearchAnchoredCard(id.toString()) { SensorItem(it, index, shown.size, grid, fahrenheit) }
+            if (shown.isEmpty()) {
+                EmptyState(Icons.Rounded.Thermostat, stringResource(R.string.no_thermal), Modifier.fillMaxSize())
+            } else {
+                CompactCards(grid, list) {
+                    itemsIndexed(shown, key = { _, id -> id }) { index, id ->
+                        byId[id]?.let {
+                            SearchAnchoredCard(id.toString()) { SensorItem(it, index, shown.size, grid, fahrenheit) }
+                        }
                     }
                 }
             }
@@ -135,17 +187,25 @@ private fun SensorItem(reading: ThermalReading, index: Int, count: Int, compact:
             }
         } ?: stringResource(R.string.unavailable)
     val colors = MaterialTheme.colorScheme
+    val ext = AppTheme.ext
     val type = MaterialTheme.typography
+    val celsius = reading.celsius
+    val valueColor = when {
+        celsius != null && celsius >= 55f -> colors.error
+        celsius != null && celsius >= 42f -> ext.warning
+        compact -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
     val card = if (compact) Modifier else Modifier.padding(horizontal = Space.gutter)
         .padding(bottom = if (index < count - 1) Space.segment else 0.dp)
     Surface(
         modifier = card.fillMaxWidth(),
-        shape = if (compact) MaterialTheme.shapes.medium else ListItemDefaults.segmentedShapes(index, count).shape,
+        shape = if (compact) MaterialTheme.shapes.large else ListItemDefaults.segmentedShapes(index, count).shape,
         color = searchCardColor(colors.surfaceContainer),
     ) {
         Row(
-            Modifier.heightIn(min = if (compact) 36.dp else 48.dp)
-                .padding(horizontal = if (compact) Space.s else Space.gutter, vertical = if (compact) Space.xs else Space.s),
+            Modifier.heightIn(min = if (compact) 42.dp else 48.dp)
+                .padding(horizontal = if (compact) Space.m else Space.gutter, vertical = Space.s),
             horizontalArrangement = Arrangement.spacedBy(if (compact) Space.xs else Space.m),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -153,25 +213,28 @@ private fun SensorItem(reading: ThermalReading, index: Int, count: Int, compact:
                 color = if (compact) colors.onSurfaceVariant else colors.onSurface,
                 maxLines = if (compact) 1 else Int.MAX_VALUE,
                 overflow = if (compact) TextOverflow.MiddleEllipsis else TextOverflow.Clip)
-            Text(value, style = if (compact) type.titleMediumEmphasized else type.titleMedium,
-                color = if (compact) colors.primary else colors.onSurfaceVariant,
+            Text(value, style = (if (compact) type.titleMediumEmphasized else type.titleMedium).copy(fontFeatureSettings = "tnum"),
+                color = valueColor,
                 maxLines = if (compact) 1 else Int.MAX_VALUE, softWrap = !compact)
         }
     }
 }
 
 @Composable
-private fun Thermal.Category?.label(): String = stringResource(when (this) {
-    null -> R.string.all_sensors
-    Thermal.Category.CPU -> R.string.tab_cpu
-    Thermal.Category.GPU -> R.string.tab_gpu
-    Thermal.Category.MEMORY -> R.string.sensor_memory
-    Thermal.Category.BATTERY -> R.string.sensor_battery
-    Thermal.Category.SOC -> R.string.sensor_soc
-    Thermal.Category.CAMERA -> R.string.sensor_camera
-    Thermal.Category.MODEM -> R.string.sensor_modem
-    Thermal.Category.POWER -> R.string.sensor_power
-    Thermal.Category.OTHER -> R.string.sensor_other
+private fun SensorFilter.label(): String = stringResource(when (this) {
+    SensorFilter.All -> R.string.all_sensors
+    SensorFilter.Unavailable -> R.string.unavailable
+    is SensorFilter.Category -> when (category) {
+        Thermal.Category.CPU -> R.string.tab_cpu
+        Thermal.Category.GPU -> R.string.tab_gpu
+        Thermal.Category.MEMORY -> R.string.sensor_memory
+        Thermal.Category.BATTERY -> R.string.sensor_battery
+        Thermal.Category.SOC -> R.string.sensor_soc
+        Thermal.Category.CAMERA -> R.string.sensor_camera
+        Thermal.Category.MODEM -> R.string.sensor_modem
+        Thermal.Category.POWER -> R.string.sensor_power
+        Thermal.Category.OTHER -> R.string.sensor_other
+    }
 })
 
 @Composable
