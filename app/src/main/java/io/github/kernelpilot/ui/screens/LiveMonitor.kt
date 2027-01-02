@@ -87,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
@@ -705,12 +706,18 @@ private fun CpuStatsTab() {
     val showRare = pref(Settings.statsShowRare)
     val openOptions = LocalSearchLanding.current?.anchor == "cpu_stats_options"
     var sheet by rememberSaveable { mutableStateOf(openOptions) }
+    var settingsActive by rememberSaveable { mutableStateOf(openOptions) }
     var tick by remember { mutableIntStateOf(0) }
     val clusters = topo?.clusters.orEmpty()
     val pager = rememberPagerState { clusters.size.coerceAtLeast(1) }
-    Column(Modifier.fillMaxSize()) {
+    val clearance = LocalToolbarClearance.current
+    val density = LocalDensity.current
+    var selectorHeightPx by remember { mutableIntStateOf(0) }
+    val selectorHeight = if (selectorHeightPx > 0) with(density) { selectorHeightPx.toDp() } else 48.dp
+    val listBottomPadding = clearance + selectorHeight + Space.l
+    Box(Modifier.fillMaxSize()) {
         HorizontalPager(
-            pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = false,
+            pager, Modifier.fillMaxSize(), userScrollEnabled = false,
             key = { clusters.getOrNull(it)?.key.orEmpty() },
         ) { page ->
             val cluster = clusters.getOrNull(page)
@@ -726,13 +733,28 @@ private fun CpuStatsTab() {
             }
             val reading = states
             if (reading == null) Loading(Modifier.fillMaxSize())
-            else CpuResidency(cluster, reading, showDeep, showRare)
+            else CpuResidency(cluster, reading, showDeep, showRare, bottomPadding = listBottomPadding)
         }
-        ClusterSelector(clusters.map { it.name }, pager, sheet, onSettings = { sheet = true },
-            modifier = Modifier.padding(bottom = LocalToolbarClearance.current).padding(Space.m))
+        ClusterSelector(
+            clusters.map { it.name }, pager, settingsActive,
+            onSettings = {
+                settingsActive = true
+                sheet = true
+            },
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(horizontal = Space.gutter)
+                .padding(bottom = clearance + Space.s)
+                .onSizeChanged { selectorHeightPx = it.height },
+        )
     }
     if (sheet) {
-        AppSheet({ sheet = false }) { close ->
+        AppSheet(
+            onDismiss = {
+                sheet = false
+                settingsActive = false
+            },
+            onTargetOpenChange = { open -> settingsActive = open },
+        ) { close ->
             Column(Modifier.navigationBarsPadding().padding(bottom = Space.l)) {
                 Segment(0, 3, stringResource(R.string.reset_cluster_stats), modifier = Modifier.searchDetail(R.string.reset_cluster_stats), supporting = stringResource(R.string.reset_cluster_stats_hint), onClick = {
                     close {}

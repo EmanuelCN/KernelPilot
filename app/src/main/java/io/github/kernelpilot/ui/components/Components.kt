@@ -448,14 +448,27 @@ fun AppSheet(
     onDismiss: () -> Unit,
     allowPartialExpansion: Boolean = false,
     properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
+    onTargetOpenChange: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.(close: (after: () -> Unit) -> Unit) -> Unit,
 ) {
     val state = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = if (allowPartialExpansion) SheetValue.entries.toSet() else setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+    if (onTargetOpenChange != null) {
+        var opened by remember { mutableStateOf(false) }
+        LaunchedEffect(state.targetValue) {
+            if (state.targetValue != SheetValue.Hidden) {
+                opened = true
+                onTargetOpenChange(true)
+            } else if (opened) {
+                onTargetOpenChange(false)
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
     val close: (() -> Unit) -> Unit = { after ->
+        onTargetOpenChange?.invoke(false)
         scope.launch {
             state.hide()
             if (!state.isVisible) {

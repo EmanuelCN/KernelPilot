@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.kernelpilot.R
 import io.github.kernelpilot.core.parse.Format
@@ -42,7 +43,13 @@ private data class ResidencyState(val khz: Long?, val elapsedMs: Long) {
 }
 
 @Composable
-internal fun CpuResidency(cluster: CpuCluster?, stats: List<Pair<Long, Long>>, showDeepSleep: Boolean, showRareStates: Boolean) {
+internal fun CpuResidency(
+    cluster: CpuCluster?,
+    stats: List<Pair<Long, Long>>,
+    showDeepSleep: Boolean,
+    showRareStates: Boolean,
+    bottomPadding: Dp = Space.s,
+) {
     val deepSleepMs = if (showDeepSleep) SystemClock.elapsedRealtime() - SystemClock.uptimeMillis() else null
     val rows = remember(stats, deepSleepMs) {
         buildList {
@@ -59,7 +66,8 @@ internal fun CpuResidency(cluster: CpuCluster?, stats: List<Pair<Long, Long>>, s
     val visible = if (showRareStates) rows else rows.filter { it.elapsedMs * 1000 / denominator >= 5 }
 
     LazyColumn(
-        Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = Space.gutter, vertical = Space.s),
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.s, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
         item(key = "residency-overview") {
