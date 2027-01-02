@@ -73,7 +73,6 @@ import io.github.kernelpilot.ui.nav.Route
 import io.github.kernelpilot.ui.nav.SchedulerTunables
 import io.github.kernelpilot.ui.kernelSectionSpecs
 import io.github.kernelpilot.ui.theme.Space
-import kotlinx.coroutines.launch
 
 internal val kernelTabs = listOf(
     KernelPage.CPU to R.string.tab_cpu,
@@ -151,25 +150,7 @@ private fun MemoryCleanupPanel() {
         modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.xs)) {
         val latest = report
         if (!busy && latest != null) {
-            val delta = latest.changeMiB
-            Text(
-                if (delta == null) stringResource(R.string.flush_memory_no_reading)
-                else stringResource(R.string.flush_memory_change, requireNotNull(latest.beforeMiB), requireNotNull(latest.afterMiB), delta),
-                style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.primary,
-            )
-            val processes = latest.apps.processes?.let { pluralStringResource(R.plurals.flush_memory_processes, it, it) }
-                ?: stringResource(R.string.flush_memory_processes_unknown)
-            val cards = latest.apps.cards?.let { pluralStringResource(R.plurals.flush_memory_cards, it, it) }
-                ?: stringResource(R.string.flush_memory_cards_unknown)
-            val cache = stringResource(when (latest.cache) {
-                MemoryFlush.Cache.REQUESTED -> R.string.flush_memory_requested
-                MemoryFlush.Cache.NO_ROOT -> R.string.root_required_message
-                MemoryFlush.Cache.UNAVAILABLE -> R.string.flush_memory_unavailable
-                MemoryFlush.Cache.UNCONFIRMED -> R.string.flush_memory_unconfirmed
-                MemoryFlush.Cache.FAILED -> R.string.flush_memory_failed
-            })
-            Text("$processes · $cards\n$cache", modifier = Modifier.padding(top = Space.xs),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            MemoryCleanupReport(latest)
         } else {
             val hint = when (root) {
                 RootState.GRANTED, RootState.UNKNOWN, RootState.CHECKING -> R.string.flush_memory_summary
@@ -186,18 +167,46 @@ private fun MemoryCleanupPanel() {
             Text(stringResource(if (busy) R.string.flush_memory_running else R.string.flush_memory))
         }
     }
-    if (confirm && enabled) AppDialog(
-        onDismissRequest = { confirm = false },
+    if (confirm && enabled) ConfirmMemoryCleanup(
+        onDismiss = { confirm = false },
+        onConfirm = {
+            confirm = false
+            flush.request(graph.scope)
+        },
+    )
+}
+
+@Composable
+internal fun MemoryCleanupReport(latest: MemoryFlush.Report) {
+    val delta = latest.changeMiB
+    Text(
+        if (delta == null) stringResource(R.string.flush_memory_no_reading)
+        else stringResource(R.string.flush_memory_change, requireNotNull(latest.beforeMiB), requireNotNull(latest.afterMiB), delta),
+        style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.primary,
+    )
+    val processes = latest.apps.processes?.let { pluralStringResource(R.plurals.flush_memory_processes, it, it) }
+        ?: stringResource(R.string.flush_memory_processes_unknown)
+    val cards = latest.apps.cards?.let { pluralStringResource(R.plurals.flush_memory_cards, it, it) }
+        ?: stringResource(R.string.flush_memory_cards_unknown)
+    val cache = stringResource(when (latest.cache) {
+        MemoryFlush.Cache.REQUESTED -> R.string.flush_memory_requested
+        MemoryFlush.Cache.NO_ROOT -> R.string.root_required_message
+        MemoryFlush.Cache.UNAVAILABLE -> R.string.flush_memory_unavailable
+        MemoryFlush.Cache.UNCONFIRMED -> R.string.flush_memory_unconfirmed
+        MemoryFlush.Cache.FAILED -> R.string.flush_memory_failed
+    })
+    Text("$processes · $cards\n$cache", modifier = Modifier.padding(top = Space.xs),
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun ConfirmMemoryCleanup(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AppDialog(
+        onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.flush_memory)) },
         text = { Text(stringResource(R.string.flush_memory_prompt)) },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
-        confirmButton = {
-            Button(onClick = {
-                confirm = false
-                // Keep the measurement and report if the user leaves this tab.
-                graph.scope.launch { flush.request() }
-            }) { Text(stringResource(R.string.flush_memory)) }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = { Button(onClick = onConfirm) { Text(stringResource(R.string.flush_memory)) } },
     )
 }
 

@@ -30,13 +30,14 @@ automatic value loading. The vendor `/proc/sys/vm/kcompressd` entry in
 Memory requires an explicit read because its read handler can reboot
 affected devices.
 
-Kernel settings → Memory → Flush memory is a one-time root action for
-benchmarks. After confirmation, KernelPilot stops background user apps in
-the current profile, including apps running services, and removes their
-Recents cards even if their processes have already exited. It skips system
-apps, visible apps, the launcher, enabled keyboards, KernelPilot, and apps
-sharing their UIDs. Save your work first. Playback and downloads can stop,
-and unsaved changes can be lost. Android can restart apps later.
+Kernel settings → Memory → Flush memory and the Flush RAM home screen
+widget run the same one-time root action. After confirmation, KernelPilot
+stops background user apps in the current profile, including apps running
+services, and removes their Recents cards even if their processes have
+already exited. It skips system apps, visible apps, the launcher, enabled
+keyboards, KernelPilot, and apps sharing their UIDs. Save your work first.
+Playback and downloads can stop, and unsaved changes can be lost. Android
+can restart apps later.
 
 The panel counts processes and cards that disappear from Android’s lists.
 Devices that restrict these checks can show unconfirmed results.

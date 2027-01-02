@@ -11,6 +11,7 @@ import android.os.Build
 import android.view.ViewTreeObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import android.os.Bundle
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.core.view.WindowCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.graphics.drawable.toDrawable
+import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -200,14 +202,7 @@ class MainActivity : ComponentActivity() {
             val appearance by remember(preferences) {
                 derivedStateOf(structuralEqualityPolicy()) {
                     val saved = preferences.value ?: return@derivedStateOf null
-                    Appearance(
-                        theme = ThemeMode.fromId(saved[Settings.theme.key]),
-                        dynamic = saved[Settings.dynamicColor.key] ?: Settings.dynamicColor.default,
-                        accent = Accent.fromId(saved[Settings.accentColor.key]),
-                        reduceMotion = saved[Settings.reduceAppMotion.key] ?: Settings.reduceAppMotion.default,
-                        predictiveBack = saved[Settings.predictiveBackAnimations.key]
-                            ?: Settings.predictiveBackAnimations.default,
-                    )
+                    saved.appearance()
                 }
             }
             val (theme, dynamic, accent, reduceAppMotion, predictiveBack) = appearance ?: return@setContent
@@ -228,12 +223,7 @@ class MainActivity : ComponentActivity() {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     notify.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            val effective = when (theme) {
-                ThemeMode.AMOLED -> ThemeAppearance.Amoled
-                ThemeMode.DARK -> ThemeAppearance.Dark
-                ThemeMode.LIGHT -> ThemeAppearance.Light
-                ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) ThemeAppearance.Dark else ThemeAppearance.Light
-            }
+            val effective = theme.effectiveAppearance()
             KernelTheme(
                 effective, dynamic, accent, wallpaperRevision, reduceAppMotion,
                 motionScale.scaleFactor == 0f, predictiveBack,
@@ -287,10 +277,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Appearance(
+internal data class Appearance(
     val theme: ThemeMode,
     val dynamic: Boolean,
     val accent: Accent,
     val reduceMotion: Boolean,
     val predictiveBack: Boolean,
 )
+
+internal fun Preferences.appearance() = Appearance(
+    theme = ThemeMode.fromId(this[Settings.theme.key]),
+    dynamic = this[Settings.dynamicColor.key] ?: Settings.dynamicColor.default,
+    accent = Accent.fromId(this[Settings.accentColor.key]),
+    reduceMotion = this[Settings.reduceAppMotion.key] ?: Settings.reduceAppMotion.default,
+    predictiveBack = this[Settings.predictiveBackAnimations.key]
+        ?: Settings.predictiveBackAnimations.default,
+)
+
+@Composable
+internal fun ThemeMode.effectiveAppearance() = when (this) {
+    ThemeMode.AMOLED -> ThemeAppearance.Amoled
+    ThemeMode.DARK -> ThemeAppearance.Dark
+    ThemeMode.LIGHT -> ThemeAppearance.Light
+    ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) ThemeAppearance.Dark else ThemeAppearance.Light
+}

@@ -7,7 +7,10 @@ import io.github.kernelpilot.core.shell.ShellResult
 import io.github.kernelpilot.core.shell.onLane
 import io.github.kernelpilot.core.shell.q
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -33,12 +36,14 @@ internal class MemoryFlush(private val io: KernelIo, private val cleanup: suspen
         null
     }
 
-    suspend fun request() {
-        if (!running.compareAndSet(false, true)) return
-        try {
-            if (!io.priv.isRoot) {
+    // Claim the run before returning to either UI. Both can observe the same
+    // pending root request and neither needs to replay it after recreation.
+    fun request(scope: CoroutineScope): Job? {
+        if (!running.compareAndSet(false, true)) return null
+        return scope.launch {
+            if (!io.priv.request()) {
                 last.value = Report(CleanupCounts(null, null), Cache.NO_ROOT, null, null)
-                return
+                return@launch
             }
             val before = availableMiB()
             val apps = try {
@@ -52,9 +57,7 @@ internal class MemoryFlush(private val io: KernelIo, private val cleanup: suspen
             // Task removal and process teardown can finish after the Binder calls return.
             delay(500)
             last.value = Report(apps, cache, before, availableMiB())
-        } finally {
-            running.value = false
-        }
+        }.also { job -> job.invokeOnCompletion { running.value = false } }
     }
 
     private suspend fun dropCaches(): Cache {

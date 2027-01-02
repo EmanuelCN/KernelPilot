@@ -9,7 +9,7 @@ import io.github.kernelpilot.kernel.MemoryFlush
 import io.github.kernelpilot.kernel.MemoryFlush.Cache
 import io.github.kernelpilot.kernel.NodePolicy
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.*
@@ -47,7 +47,7 @@ class MemoryFlushTest {
         assertEquals(NodePolicy.Access.NEVER, NodePolicy.access(path))
         assertFalse(NodePolicy.allowsBoot(path))
         assertNull(flush.report.value)
-        io.batch { flush.request() }
+        io.batch { coroutineScope { requireNotNull(flush.request(this)).join() } }
         val report = requireNotNull(flush.report.value)
         assertEquals(CleanupCounts(7, 3), report.apps)
         assertEquals(512L, report.beforeMiB)
@@ -66,28 +66,51 @@ class MemoryFlushTest {
         var calls = 0
         val flush = MemoryFlush(io) { calls++; CleanupCounts(0, 2) }
         root.revoke()
-        flush.request()
+        requireNotNull(flush.request(this)).join()
         assertEquals(Cache.NO_ROOT, flush.report.value?.cache)
         assertEquals(0, calls)
         root.grant()
-        flush.request()
+        requireNotNull(flush.request(this)).join()
         assertEquals(Cache.UNAVAILABLE, flush.report.value?.cache)
         assertEquals(CleanupCounts(0, 2), flush.report.value?.apps)
         assertNull(flush.report.value?.changeMiB)
         assertFalse(io.file(path).exists())
 
         kernel.file(path, "0", writable = false)
-        flush.request()
+        requireNotNull(flush.request(this)).join()
         assertEquals(Cache.UNAVAILABLE, flush.report.value?.cache)
         assertEquals(2, calls)
         assertFalse(syncLog.exists())
         assertEquals("0", kernel.read(path))
     }
 
+    @Test fun coldStartClaimsTheRunWhileRootIsPending() = runTest {
+        val shell = shell().also { it.revoke() }
+        val grant = CompletableDeferred<Unit>()
+        val root = object : Privileged by shell {
+            override suspend fun request(): Boolean {
+                grant.await()
+                shell.grant()
+                return true
+            }
+        }
+        var calls = 0
+        val flush = MemoryFlush(kernel.io(root)) { calls++; CleanupCounts(2, 1) }
+        val job = requireNotNull(flush.request(this))
+        assertTrue(flush.busy.value)
+        assertNull(flush.request(this))
+        assertEquals(0, calls)
+        grant.complete(Unit)
+        job.join()
+        assertFalse(flush.busy.value)
+        assertEquals(1, calls)
+        assertEquals(CleanupCounts(2, 1), flush.report.value?.apps)
+    }
+
     @Test fun failedSyncLeavesTheTriggerUntouchedAndKeepsAppCounts() = runTest {
         kernel.file(path, "0")
         val flush = MemoryFlush(kernel.io(shell("return 1"))) { CleanupCounts(4, 1) }
-        flush.request()
+        requireNotNull(flush.request(this)).join()
         assertEquals(Cache.FAILED, flush.report.value?.cache)
         assertEquals(CleanupCounts(4, 1), flush.report.value?.apps)
         assertEquals("0", kernel.read(path))
@@ -100,11 +123,11 @@ class MemoryFlushTest {
             kernel.file(readings, "MemFree: 1024 kB\nCached: 8192 kB")
             error("Activity manager unavailable")
         }
-        flush.request()
+        requireNotNull(flush.request(this)).join()
         assertEquals(CleanupCounts(null, null), flush.report.value?.apps)
         assertEquals(Cache.REQUESTED, flush.report.value?.cache)
         assertEquals(-1L, flush.report.value?.changeMiB)
-        flush.request()
+        requireNotNull(flush.request(this)).join()
         assertEquals(0L, flush.report.value?.changeMiB)
     }
 
@@ -122,12 +145,13 @@ class MemoryFlushTest {
             }
         }
         val flush = MemoryFlush(kernel.io(root)) { cleanups++; CleanupCounts(1, 0) }
-        val first = async { flush.request() }
+        val first = requireNotNull(flush.request(this))
+        assertTrue(flush.busy.value)
         started.await()
         assertTrue(flush.busy.value)
-        flush.request()
+        assertNull(flush.request(this))
         result.complete(ShellResult(ShellResult.TIMEOUT, emptyList(), emptyList()))
-        first.await()
+        first.join()
         assertEquals(Cache.UNCONFIRMED, flush.report.value?.cache)
         assertEquals(1, attempts)
         assertEquals(1, cleanups)
