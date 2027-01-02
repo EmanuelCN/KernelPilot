@@ -695,10 +695,97 @@ private fun BatteryListMessage(message: String) {
 internal fun BatteryPowerScreen() {
     val view = rememberBatteryView()
     LazyColumn(Modifier.fillMaxSize().submenuInsets(), contentPadding = batteryListPadding()) {
-        item("heading") { SubmenuHeading(stringResource(R.string.power_estimates), periodLabel(view), bottomPadding = Space.xl) }
+        item("heading") { SubmenuHeading(stringResource(R.string.power_estimates), periodLabel(view), bottomPadding = Space.l) }
         if (view != null) {
+            item("projections") { PowerProjectionCards(view) }
             powerSection(view)
             componentSection(view.attribution)
+        }
+    }
+}
+
+@Composable
+private fun PowerProjectionCards(view: BatteryView) {
+    val stats = view.stats?.takeIf { it.observedMs > 0 } ?: return
+    val onRate = stats.screenOnRate?.takeIf { it > 0.05f }
+    val offRate = stats.screenOffRate?.takeIf { it > 0.05f }
+    if (onRate == null && offRate == null) return
+    val colors = MaterialTheme.colorScheme
+    val level = view.data.battery?.level ?: view.data.history.lastOrNull()?.level
+    fun hoursMs(percent: Float, ratePerHour: Float): Long = ((percent / ratePerHour) * 3_600_000f).toLong().coerceAtLeast(0L)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).padding(bottom = Space.l),
+        verticalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Surface(
+                Modifier.weight(1f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = colors.surfaceContainer,
+            ) {
+                Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Text(stringResource(R.string.power_full_screen_on), style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant)
+                    Text(
+                        onRate?.let { Format.duration(hoursMs(100f, it), compact = true) } ?: "—",
+                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFeatureSettings = "tnum"),
+                        color = colors.primary,
+                    )
+                    if (onRate != null) {
+                        Text(
+                            stringResource(R.string.power_at_rate, drainRate(onRate.toDouble())),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Surface(
+                Modifier.weight(1f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = colors.surfaceContainer,
+            ) {
+                Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Text(stringResource(R.string.power_full_standby), style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant)
+                    Text(
+                        offRate?.let { Format.duration(hoursMs(100f, it), compact = true) } ?: "—",
+                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFeatureSettings = "tnum"),
+                        color = AppTheme.ext.chartAlternate,
+                    )
+                    if (offRate != null) {
+                        Text(
+                            stringResource(R.string.power_at_rate, drainRate(offRate.toDouble())),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (level != null && level > 0f && (onRate != null || offRate != null)) {
+            Surface(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = colors.surfaceContainer,
+            ) {
+                Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Text(
+                        stringResource(R.string.power_remaining_at, Format.percent(level)),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        stringResource(
+                            R.string.power_remaining_summary,
+                            onRate?.let { Format.duration(hoursMs(level, it), compact = true) } ?: "—",
+                            offRate?.let { Format.duration(hoursMs(level, it), compact = true) } ?: "—",
+                        ),
+                        style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFeatureSettings = "tnum"),
+                        color = colors.onSurface,
+                    )
+                }
+            }
         }
     }
 }

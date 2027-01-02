@@ -1535,4 +1535,9 @@
     <string name="bus_aggregated_freq">Aggregated freq</string>
     <string name="bus_min_freq">Min freq</string>
     <string name="bus_max_freq">Max freq</string>
+    <string name="power_full_screen_on">Full screen-on life</string>
+    <string name="power_full_standby">Full standby life</string>
+    <string name="power_at_rate">at %1$s</string>
+    <string name="power_remaining_at">Remaining at %1$s</string>
+    <string name="power_remaining_summary">%1$s screen-on · %2$s standby</string>
 </resources>
