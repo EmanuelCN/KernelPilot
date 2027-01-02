@@ -1527,4 +1527,5 @@
     </plurals>
     <string name="backup_delete_many_text">This permanently deletes %1$s of saved backups.</string>
     <string name="dock_find_destination">Find a destination or setting</string>
+    <string name="all_tabs">All tabs</string>
 </resources>

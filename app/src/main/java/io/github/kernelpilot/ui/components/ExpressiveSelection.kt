@@ -44,6 +44,7 @@ internal fun DrawScope.drawExpressiveSelection(
     val top = lerp(from.top, to.top, fraction) + verticalInset
     val bottom = lerp(from.bottom, to.bottom, fraction) - verticalInset
     if (right > left && bottom > top) {
-        drawRoundRect(color, Offset(left, top), Size(right - left, bottom - top), CornerRadius(12.dp.toPx()))
+        val radius = (bottom - top) / 2f
+        drawRoundRect(color, Offset(left, top), Size(right - left, bottom - top), CornerRadius(radius))
     }
 }
